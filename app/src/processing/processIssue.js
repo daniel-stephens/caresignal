@@ -21,6 +21,7 @@
 import { shouldEscalate, hasCrisis } from '../detection/rules.js';
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
+import { suggestPsr } from '../detection/psr.js';
 import { adfToText } from './adf.js';
 import { MODERATED_TEXT, SUBJECT_PREFIX, isModerated, isModerationOnly, signalTitle } from '../shared/status.js';
 
@@ -35,6 +36,10 @@ export const PROPERTY_KEY = 'caresignal';
 // #19), and `subjectEvidence`: quotes found only in the ticket summary (issue
 // #20). Older readers ignore unknown fields, so these did not need a new
 // version.
+// Issue #25 added `psr`: suggested Priority Services Register needs, as
+// [{ id, need, code?, why, summary? }]. It is a new field that older readers
+// ignore, so the version stays 3. A property written before #25 has no
+// `psr`; the panel then works the suggestions out from the stored signals.
 export const PROPERTY_VERSION = 3;
 
 // Statuses that mean a person has already made a decision. Re-processing must
@@ -296,18 +301,30 @@ const crisisLine = (signals) => {
   return ['', realCrisis ? NOTE_CRISIS : NOTE_MODERATED_CRISIS];
 };
 
+// The Priority Services Register line (issue #25): one line naming the
+// suggested needs, or nothing when there are none. The need names are our own
+// text, but they are escaped like customer text anyway, so a future need name
+// with a "-" or "*" cannot change how the note looks.
+const NOTE_PSR_PREFIX = 'Possible Priority Services Register needs to discuss with the customer (only register with their consent)';
+const psrLine = (psr) => {
+  const needs = (Array.isArray(psr) ? psr : []).filter((p) => p && typeof p.need === 'string' && p.need);
+  return needs.length ? ['', `${NOTE_PSR_PREFIX}: ${needs.map((p) => escapeWiki(p.need)).join('; ')}`] : [];
+};
+
 /**
  * Plain-text body of the internal note: the categories found, the evidence
- * phrases, a crisis line when any signal carries `crisis`, and a pointer to
- * the CareSignal panel. Evidence is quoted exactly as detected (short
- * snippets, never the full ticket).
+ * phrases, a crisis line when any signal carries `crisis`, a Priority
+ * Services Register line when `psr` has suggestions, and a pointer to the
+ * CareSignal panel. Evidence is quoted exactly as detected (short snippets,
+ * never the full ticket).
  */
-export const buildNoteText = (signals) =>
+export const buildNoteText = (signals, { psr } = {}) =>
   [
     `${NOTE_MARKER}: ${NOTE_INTRO}`,
     ...crisisLine(signals),
     '',
     ...signals.map((s) => `* ${signalLine(s)}`),
+    ...psrLine(psr),
     '',
     NOTE_OUTRO,
   ].join('\n');
@@ -361,10 +378,10 @@ const deleteComment = async (requestJira, issueId, commentId) => {
  * code `comment-not-internal`. The caller stores that code so we never try
  * again on this ticket.
  */
-export const addInternalNote = async (requestJira, issueId, signals) => {
+export const addInternalNote = async (requestJira, issueId, signals, { psr } = {}) => {
   const response = await requestJira(
     `/rest/servicedeskapi/request/${encodeURIComponent(issueId)}/comment`,
-    jsonInit('POST', { body: buildNoteText(signals), public: false })
+    jsonInit('POST', { body: buildNoteText(signals, { psr }), public: false })
   );
   if (!response.ok) throw await failure('Adding internal note', response);
 
@@ -434,6 +451,9 @@ const writeProperty = async (requestJira, issueId, value) => {
  *                                       // snippets only, never the full text;
  *                                       // quotes found only in the summary
  *                                       // are in `subjectEvidence`
+ *     psr: [{ id, need, code?, why, summary? }],  // suggested Priority
+ *                                       // Services Register needs; `why` is
+ *                                       // the evidence quote behind each
  *     llmStatus: "off" | "ok" | "failed" | "skipped",  // skipped: no time left
  *     llmError: string | null,          // short code when llmStatus is failed
  *     status: "pending" | "clear" | "confirmed" | "dismissed",
@@ -509,6 +529,9 @@ export const processIssue = async (issueId, options = {}) => {
     crisis: bool(hasCrisis(signals)),
     categories: signals.map((s) => s.category),
     signals,
+    // Suggested Priority Services Register needs, worked out from the
+    // evidence quotes above (see ../detection/psr.js). Never a registration.
+    psr: suggestPsr(signals),
     llmStatus,
     llmError: detection.llmError || null,
     status: flagged ? 'pending' : 'clear',
@@ -557,7 +580,8 @@ export const processIssue = async (issueId, options = {}) => {
   if (!property.noteCommentId && !property.noteError) {
     try {
       property.noteCommentId =
-        (await findExistingNote(requestJira, issueId)) || (await addInternalNote(requestJira, issueId, signals));
+        (await findExistingNote(requestJira, issueId)) ||
+        (await addInternalNote(requestJira, issueId, signals, { psr: property.psr }));
     } catch (error) {
       record('comment', error);
       if (error.code === COMMENT_NOT_INTERNAL) property.noteError = COMMENT_NOT_INTERNAL;
