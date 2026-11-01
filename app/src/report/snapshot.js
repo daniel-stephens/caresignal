@@ -32,8 +32,20 @@
 // What a snapshot holds: the files (counts, durations, dates, ticket keys
 // and our own words, exactly what the report page shows; no quotes, names,
 // account ids or comment text, see ../report/figures.js), the project key,
-// the period, the generation and save times, the hashes, and the accountId
-// of the person who saved it (in the record, not in the files).
+// the period, the generation and save times, the hashes, and who saved it
+// (in the record, not in the files).
+//
+// Who saved it is a pseudonym, not an accountId (issue #62, see
+// ../privacy/staff.js), in the record and in the `by-saver` index. A
+// snapshot is written once and never changed, so this is what lets a closed
+// account be erased without touching it: erasing the pseudonym's link
+// leaves the record as it was, and the page shows "a former user". The CSV
+// files never held an accountId, so they and their sealed hashes are not
+// affected at all. The list and get functions below turn the pseudonym
+// back into an accountId (`savedBy`), or give `savedBy: null` with
+// `savedByFormer: true` once it has been erased. A snapshot saved by the
+// #55 build, before pseudonyms, holds the accountId itself; it is read as
+// it is.
 //
 // Who can read snapshots: only the person who saved it, and Jira admins
 // (the "Administer Jira" permission, the same check as the settings page),
@@ -49,6 +61,8 @@
 
 import { kvs as forgeKvs } from '@forge/kvs';
 import { sha256Hex } from '../audit/events.js';
+import { createStaffRegistry } from '../privacy/staff.js';
+import { isPseudonym, isStorableAccountId } from '../shared/accountId.js';
 import { SNAPSHOT_ENTITY } from '../audit/log.js';
 import { reportDisplay, baselineDisplay, summaryRows } from '../frontend/reportView.js';
 import { toCsv, csvField, summaryCsv, ticketsCsv, csvFileName } from '../frontend/reportCsv.js';
@@ -142,14 +156,16 @@ export const buildSnapshotFiles = ({ result, baseline, id, savedAt }) => {
 };
 
 // What the page gets for a saved report in a list: no file text.
-const metaOf = (value, { verified } = {}) => ({
+// `savedBy` is the accountId (see who() in createSnapshotStore).
+const metaOf = (value, { verified, savedBy = null, savedByFormer = false } = {}) => ({
   id: value.id,
   projectKey: value.projectKey,
   period: value.period,
   timeZone: value.timeZone || null,
   ranAt: value.ranAt,
   savedAt: value.savedAt,
-  savedBy: value.savedBy || null,
+  savedBy,
+  ...(savedByFormer ? { savedByFormer: true } : {}),
   files: ['summary', 'tickets']
     .filter((k) => value.files && value.files[k])
     .map((k) => ({ kind: k, name: value.files[k].name, sha256: value.files[k].sha256 })),
@@ -165,111 +181,146 @@ const metaOf = (value, { verified } = {}) => ({
  * @param {Function} [deps.now]       () => Date
  * @param {Function} [deps.randomId]  () => UUID string
  */
-export const createSnapshotStore = ({ kvs = forgeKvs, now = () => new Date(), randomId = () => globalThis.crypto.randomUUID() } = {}) => ({
-  /** Keep a getReport result as a draft. Returns the draft id. */
-  saveDraft: async (accountId, result) => {
-    const draftId = randomId();
-    await kvs.set(draftKey(draftId), { version: SNAPSHOT_VERSION, accountId, result }, { ttl: DRAFT_TTL });
-    return draftId;
-  },
-
-  /** The getReport result of this viewer's draft, or null. */
-  loadDraft: async (draftId, accountId) => {
-    if (!isDraftId(draftId)) return null;
-    const draft = await kvs.get(draftKey(draftId));
-    return draft && draft.accountId === accountId && draft.result && draft.result.ok ? draft.result : null;
-  },
-
-  /**
-   * Attach the baseline result to a draft of the same viewer, only when it
-   * covers the draft's own project, period and time zone, and only once
-   * (FAIL_IF_EXISTS: the first baseline stays). Returns true when stored.
-   */
-  saveBaseline: async (draftId, accountId, baseline) => {
-    if (!isDraftId(draftId)) return false;
-    const draft = await kvs.get(draftKey(draftId));
-    if (!draft || draft.accountId !== accountId || !draft.result) return false;
-    if (!baseline || !sameScope(baseline.scope, draft.result.scope)) return false;
-    try {
-      await kvs.set(baselineKey(draftId), { accountId, baseline }, { keyPolicy: 'FAIL_IF_EXISTS', ttl: DRAFT_TTL });
-      return true;
-    } catch (error) {
-      if (await kvs.get(baselineKey(draftId))) return false;
-      throw error;
+export const createSnapshotStore = ({
+  kvs = forgeKvs,
+  now = () => new Date(),
+  randomId = () => globalThis.crypto.randomUUID(),
+  staff = createStaffRegistry({ kvs, now }),
+} = {}) => {
+  // Who saved a snapshot, for the page: { savedBy, savedByFormer }. A
+  // pseudonym whose link is gone was a closed account. A read failure gives
+  // an unknown saver (null) rather than failing the whole list.
+  const who = async (stored) => {
+    if (isPseudonym(stored)) {
+      try {
+        const accountId = await staff.resolve(stored);
+        return accountId ? { savedBy: accountId } : { savedBy: null, savedByFormer: true };
+      } catch {
+        return { savedBy: null };
+      }
     }
-  },
+    // Saved before issue #62: the accountId itself.
+    return { savedBy: isStorableAccountId(stored) ? stored : null };
+  };
 
-  /**
-   * Freeze a draft. Returns { ok: true, snapshot } or { ok: false, code }
-   * with 'no-draft' (unknown, expired or someone else's).
-   * Saving the same draft twice gives the same snapshot (its id is the
-   * SHA-256 of the draft id), never a second one.
-   */
-  save: async (draftId, accountId) => {
-    if (!isDraftId(draftId)) return { ok: false, code: 'no-draft' };
-    const draft = await kvs.get(draftKey(draftId));
-    if (!draft || draft.accountId !== accountId || !draft.result || !draft.result.ok) return { ok: false, code: 'no-draft' };
-    const id = sha256Hex(`snapshot:${draftId}`);
-    const store = kvs.entity(SNAPSHOT_ENTITY);
-    const existing = await store.get(id);
-    if (existing) return { ok: true, snapshot: metaOf(existing.details), existing: true };
+  return {
+    /** Keep a getReport result as a draft. Returns the draft id. */
+    saveDraft: async (accountId, result) => {
+      const draftId = randomId();
+      await kvs.set(draftKey(draftId), { version: SNAPSHOT_VERSION, accountId, result }, { ttl: DRAFT_TTL });
+      return draftId;
+    },
 
-    const extra = await kvs.get(baselineKey(draftId));
-    const baseline =
-      extra && extra.accountId === accountId && extra.baseline && sameScope(extra.baseline.scope, draft.result.scope) ? extra.baseline : null;
-    const { result } = draft;
-    const savedAt = now().toISOString();
-    const value = {
-      version: SNAPSHOT_VERSION,
-      id,
-      projectKey: result.scope.projectKey,
-      period: { from: result.scope.period.from, to: result.scope.period.to },
-      timeZone: result.scope.timeZone || null,
-      ranAt: result.ranAt,
-      savedAt,
-      savedBy: accountId,
-      files: buildSnapshotFiles({ result, baseline, id, savedAt }),
-    };
-    await store.set(
-      id,
-      { projectKey: value.projectKey, savedAt, savedBy: accountId, details: value },
-      { keyPolicy: 'FAIL_IF_EXISTS' }
-    );
-    return { ok: true, snapshot: metaOf(value) };
-  },
+    /** The getReport result of this viewer's draft, or null. */
+    loadDraft: async (draftId, accountId) => {
+      if (!isDraftId(draftId)) return null;
+      const draft = await kvs.get(draftKey(draftId));
+      return draft && draft.accountId === accountId && draft.result && draft.result.ok ? draft.result : null;
+    },
 
-  /**
-   * The newest saved reports of a project, without file text. With
-   * `savedBy`, only that person's (the `by-saver` index); without, all of
-   * them (for Jira admins).
-   */
-  list: async (projectKey, { savedBy = null } = {}) => {
-    const page = await kvs
-      .entity(SNAPSHOT_ENTITY)
-      .query()
-      .index(savedBy ? 'by-saver' : 'by-project', { partition: savedBy ? [projectKey, savedBy] : [projectKey] })
-      .sort('DESC')
-      .limit(LIST_LIMIT)
-      .getMany();
-    return ((page && page.results) || []).map((r) => r && r.value && r.value.details).filter(Boolean).map((v) => metaOf(v));
-  },
+    /**
+     * Attach the baseline result to a draft of the same viewer, only when it
+     * covers the draft's own project, period and time zone, and only once
+     * (FAIL_IF_EXISTS: the first baseline stays). Returns true when stored.
+     */
+    saveBaseline: async (draftId, accountId, baseline) => {
+      if (!isDraftId(draftId)) return false;
+      const draft = await kvs.get(draftKey(draftId));
+      if (!draft || draft.accountId !== accountId || !draft.result) return false;
+      if (!baseline || !sameScope(baseline.scope, draft.result.scope)) return false;
+      try {
+        await kvs.set(baselineKey(draftId), { accountId, baseline }, { keyPolicy: 'FAIL_IF_EXISTS', ttl: DRAFT_TTL });
+        return true;
+      } catch (error) {
+        if (await kvs.get(baselineKey(draftId))) return false;
+        throw error;
+      }
+    },
 
-  /**
-   * One saved report with its files, exactly as stored, and whether each
-   * file's hash still matches (`verified`). Null when there is none.
-   */
-  get: async (id) => {
-    if (!isSnapshotId(id)) return null;
-    const stored = await kvs.entity(SNAPSHOT_ENTITY).get(id);
-    const value = stored && stored.details;
-    if (!value) return null;
-    const files = ['summary', 'tickets']
-      .filter((k) => value.files && value.files[k])
-      .map((k) => {
-        const file = value.files[k];
-        const check = verifyCsv(file.text);
-        return { kind: k, name: file.name, text: file.text, sha256: file.sha256, verified: check.ok && check.sha256 === file.sha256 };
-      });
-    return { ...metaOf(value, { verified: files.every((f) => f.verified) }), files };
-  },
-});
+    /**
+     * Freeze a draft. Returns { ok: true, snapshot } or { ok: false, code }
+     * with 'no-draft' (unknown, expired or someone else's).
+     * Saving the same draft twice gives the same snapshot (its id is the
+     * SHA-256 of the draft id), never a second one.
+     */
+    save: async (draftId, accountId) => {
+      if (!isDraftId(draftId)) return { ok: false, code: 'no-draft' };
+      const draft = await kvs.get(draftKey(draftId));
+      if (!draft || draft.accountId !== accountId || !draft.result || !draft.result.ok) return { ok: false, code: 'no-draft' };
+      const id = sha256Hex(`snapshot:${draftId}`);
+      const store = kvs.entity(SNAPSHOT_ENTITY);
+      const existing = await store.get(id);
+      if (existing) return { ok: true, snapshot: metaOf(existing.details, await who(existing.details.savedBy)), existing: true };
+      // Who saved it, as a pseudonym (issue #62). Throws on a KVS failure, so
+      // the save fails rather than storing the accountId.
+      const savedBy = await staff.pseudonymFor(accountId, now().toISOString());
+
+      const extra = await kvs.get(baselineKey(draftId));
+      const baseline =
+        extra && extra.accountId === accountId && extra.baseline && sameScope(extra.baseline.scope, draft.result.scope) ? extra.baseline : null;
+      const { result } = draft;
+      const savedAt = now().toISOString();
+      const value = {
+        version: SNAPSHOT_VERSION,
+        id,
+        projectKey: result.scope.projectKey,
+        period: { from: result.scope.period.from, to: result.scope.period.to },
+        timeZone: result.scope.timeZone || null,
+        ranAt: result.ranAt,
+        savedAt,
+        savedBy,
+        files: buildSnapshotFiles({ result, baseline, id, savedAt }),
+      };
+      await store.set(id, { projectKey: value.projectKey, savedAt, savedBy, details: value }, { keyPolicy: 'FAIL_IF_EXISTS' });
+      return { ok: true, snapshot: metaOf(value, { savedBy: accountId }) };
+    },
+
+    /**
+     * The newest saved reports of a project, without file text. With
+     * `savedBy`, only that person's (the `by-saver` index); without, all of
+     * them (for Jira admins).
+     */
+    list: async (projectKey, { savedBy = null } = {}) => {
+      const query = (index, partition) =>
+        kvs.entity(SNAPSHOT_ENTITY).query().index(index, { partition }).sort('DESC').limit(LIST_LIMIT).getMany();
+      const pages = [];
+      if (!savedBy) {
+        pages.push(await query('by-project', [projectKey]));
+      } else {
+        // This person's pseudonym (none yet: they have saved nothing since
+        // #62), and their accountId for snapshots saved before #62.
+        const pseudonym = await staff.lookup(savedBy);
+        if (pseudonym) pages.push(await query('by-saver', [projectKey, pseudonym]));
+        pages.push(await query('by-saver', [projectKey, savedBy]));
+      }
+      const values = pages
+        .flatMap((page) => (page && page.results) || [])
+        .map((r) => r && r.value && r.value.details)
+        .filter(Boolean)
+        .sort((a, b) => (a.savedAt < b.savedAt ? 1 : a.savedAt > b.savedAt ? -1 : 0))
+        .slice(0, LIST_LIMIT);
+      const out = [];
+      for (const value of values) out.push(metaOf(value, await who(value.savedBy)));
+      return out;
+    },
+
+    /**
+     * One saved report with its files, exactly as stored, and whether each
+     * file's hash still matches (`verified`). Null when there is none.
+     */
+    get: async (id) => {
+      if (!isSnapshotId(id)) return null;
+      const stored = await kvs.entity(SNAPSHOT_ENTITY).get(id);
+      const value = stored && stored.details;
+      if (!value) return null;
+      const files = ['summary', 'tickets']
+        .filter((k) => value.files && value.files[k])
+        .map((k) => {
+          const file = value.files[k];
+          const check = verifyCsv(file.text);
+          return { kind: k, name: file.name, text: file.text, sha256: file.sha256, verified: check.ok && check.sha256 === file.sha256 };
+        });
+      return { ...metaOf(value, { verified: files.every((f) => f.verified), ...(await who(value.savedBy)) }), files };
+    },
+  };
+};

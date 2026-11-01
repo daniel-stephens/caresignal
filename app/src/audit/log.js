@@ -22,9 +22,18 @@
 // logged as counts and error names only (for example
 // "CareSignal audit: 1 of 2 events not written (RATE_LIMIT_EXCEEDED)"),
 // never an event, an id or an accountId.
+//
+// No accountIds (issue #62): an event's `by` (the agent who decided, the
+// admin who saved) is swapped for that person's pseudonym before it is
+// written (../privacy/staff.js). If the pseudonym cannot be made (a KVS
+// failure), the event is not written and counts as failed ("pseudonym"),
+// rather than storing the accountId; the panel writes a missing decision
+// event again the next time the ticket is opened.
 
 import { kvs as forgeKvs } from '@forge/kvs';
 import { cleanEvent } from './events.js';
+import { createStaffRegistry } from '../privacy/staff.js';
+import { isPseudonym, isStorableAccountId } from '../shared/accountId.js';
 
 export const AUDIT_ENTITY = 'audit-event';
 export const SNAPSHOT_ENTITY = 'report-snapshot';
@@ -72,25 +81,40 @@ export const toRecord = (event) => ({
  * is missing. For events that are usually already there (the panel making
  * sure a stored decision has its event), so the common case is one read.
  */
-export const createAuditWriter =
-  ({ kvs = forgeKvs, logger = console } = {}) =>
-  async (input, { checkFirst = false } = {}) => {
+export const createAuditWriter = ({ kvs = forgeKvs, logger = console, staff = createStaffRegistry({ kvs }) } = {}) => {
+  // The event with `by` as a pseudonym. An accountId we do not store
+  // ("unknown", the closed-account marker, null) is dropped; a pseudonym is
+  // kept. Throws when the pseudonym cannot be made.
+  const withPseudonym = async (event) => {
+    if (event.by === undefined || event.by === null || isPseudonym(event.by)) return event;
+    const { by, ...rest } = event;
+    if (!isStorableAccountId(by)) return rest;
+    try {
+      return { ...rest, by: await staff.pseudonymFor(by, event.at) };
+    } catch {
+      throw Object.assign(new Error('pseudonym'), { code: 'pseudonym' });
+    }
+  };
+
+  return async (input, { checkFirst = false } = {}) => {
     const events = (Array.isArray(input) ? input : [input]).filter(Boolean);
     const counts = { written: 0, duplicate: 0, failed: 0 };
     const errors = new Set();
     for (const event of events) {
-      const clean = cleanEvent(event);
-      if (!clean) {
+      // A first check of the id, type and time. No event id depends on
+      // `by` (./events.js), so the duplicate check below needs no pseudonym.
+      if (!cleanEvent(event)) {
         counts.failed += 1;
         errors.add('invalid-event');
         continue;
       }
       try {
         const store = kvs.entity(AUDIT_ENTITY);
-        if (checkFirst && (await store.get(clean.id))) {
+        if (checkFirst && (await store.get(event.id))) {
           counts.duplicate += 1;
           continue;
         }
+        const clean = cleanEvent(await withPseudonym(event));
         try {
           await store.set(clean.id, toRecord(clean), { keyPolicy: 'FAIL_IF_EXISTS' });
           counts.written += 1;
@@ -111,6 +135,7 @@ export const createAuditWriter =
     }
     return counts;
   };
+};
 
 /** The retention cutoff: `now` minus `years`, as an ISO time. */
 export const retentionCutoff = (now, years) => {

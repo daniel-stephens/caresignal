@@ -49,6 +49,7 @@ import {
 import { fitProperty } from '../processing/propertySize.js';
 import { decisionEvent, noAudit } from '../audit/events.js';
 import { checkUncheckedTicket, ALREADY_CHECKED } from '../processing/checkTicket.js';
+import { CLOSED_ACCOUNT } from '../shared/accountId.js';
 
 // The panel states the frontend knows how to show.
 export const STATE = {
@@ -325,7 +326,10 @@ export const buildView = (property, { state, settings } = {}) => {
       ? { registerNote: { title: FCA_REGISTER_TITLE, text: FCA_REGISTER_TEXT } }
       : {}),
     detectedAt: property.detectedAt || null,
-    decidedBy: property.decidedBy || null,
+    // A closed account's accountId is replaced by CLOSED_ACCOUNT (issue #62);
+    // the panel then says "a former user".
+    decidedBy: property.decidedBy && property.decidedBy !== CLOSED_ACCOUNT ? property.decidedBy : null,
+    ...(property.decidedBy === CLOSED_ACCOUNT ? { decidedByFormer: true } : {}),
     decidedAt: property.decidedAt || null,
     priorityRaised: property.priorityRaised === true,
     noteAdded: Boolean(property.noteCommentId),
@@ -424,7 +428,7 @@ export const createPanelResolvers = ({
   const ensureDecisionEvent = async (issueId, property) => {
     if (!property) return;
     const decided = (entry) =>
-      entry && DECIDED_STATUSES.includes(entry.status) && typeof entry.decidedBy === 'string' && entry.decidedBy && typeof entry.decidedAt === 'string' && entry.decidedAt;
+      entry && DECIDED_STATUSES.includes(entry.status) && typeof entry.decidedBy === 'string' && entry.decidedBy && entry.decidedBy !== CLOSED_ACCOUNT && typeof entry.decidedAt === 'string' && entry.decidedAt;
     const entries = [
       ...(Array.isArray(property.history) ? property.history.filter((h) => decided(h) && h.status === 'dismissed') : []),
       ...(decided(property) ? [property] : []),
