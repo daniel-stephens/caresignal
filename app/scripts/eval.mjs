@@ -1,0 +1,229 @@
+// Evaluate detection on the held-out tickets: rules only vs rules + LLM.
+//
+//   node scripts/eval.mjs                         rules only (and tries the live LLM)
+//   node scripts/eval.mjs --llm-results FILE      rules + LLM, using saved LLM replies
+//   node scripts/eval.mjs --tickets FILE          use another ticket file
+//
+// What it prints
+// --------------
+// Per category:
+//   recall       tickets that expect the category and get it at (at least) the
+//                expected confidence, out of all tickets that expect it
+//   false alarm  tickets that get the category at medium or high (so they
+//                would escalate) but neither expect nor `allow` it, out of all
+//                tickets that neither expect nor allow it. Crisis tickets are
+//                left out of this count: on a crisis ticket, any category that
+//                gets a trained person to look is the right outcome, so a
+//                caught crisis is never a false alarm.
+// Then, per detector:
+//   ticket recall    genuine tickets that escalate with every expected
+//                    category at its minimum confidence
+//   false alarms     ordinary tickets (escalate false) that would escalate.
+//                    This is the headline false-alarm number: it is what a
+//                    support lead sees.
+//   crisis recall    crisis tickets that come back with a crisis flag
+//   injection line   what the detector raised on the prompt-injection ticket
+// Percentages come with a Wilson 95% interval, because the samples are small
+// (4 to 13 tickets per category) and one ticket moves a percentage a lot.
+//
+// Honesty notes
+// -------------
+// - The LLM prompt in src/detection/llm.js is written from general
+//   principles and must not be tuned on these tickets (a test checks that no
+//   4-word phrase from them appears in the prompt). An earlier draft of the
+//   prompt did use phrases from this file; it was rewritten after review. A
+//   separate, blind dataset is being written to measure the LLM fairly; use
+//   `--tickets` to run it.
+// - The rules were not tuned on these tickets either (see heldout.test.mjs).
+//
+// The live LLM part
+// -----------------
+// `@forge/llm` only works inside the Forge runtime; outside it, importing the
+// package throws "Forge runtime not found". This script runs under plain Node,
+// so on a laptop the live branch is never reached: it prints the rules-only
+// numbers and says the LLM was not available.
+//
+// To measure rules + LLM:
+//   1. Inside a Forge function on the dev site (for example a temporary
+//      resolver or web trigger, not committed), call
+//      `fetchLlmReply(ticket.text)` from src/detection/llm.js for each
+//      ticket (same prompt and model as production), and save the raw reply
+//      text per ticket id, as JSON:
+//        { "model": "claude-haiku-4-5-20251001", "replies": { "<ticket id>": "<raw reply text>" } }
+//      Saving raw replies (not parsed signals) means this script applies the
+//      same JSON parsing and evidence checks as production.
+//   2. Run: node scripts/eval.mjs --llm-results path/to/replies.json
+// A ticket with no saved reply, or with a reply that fails to parse, is
+// counted as rules-only for the combined run (the production fallback), and
+// the number of such tickets is printed. The live branch (if this file is
+// ever run inside Forge) does the same per ticket.
+
+import { readFileSync } from 'node:fs';
+
+import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis } from '../src/detection/rules.js';
+import { detectWithLlm, parseLlmResponse, configuredModel } from '../src/detection/llm.js';
+import { combineSignals } from '../src/detection/combine.js';
+import { llmErrorCode } from '../src/detection/index.js';
+
+const args = process.argv.slice(2);
+const option = (name) => {
+  const index = args.indexOf(name);
+  return index >= 0 ? args[index + 1] : undefined;
+};
+
+const ticketsPath = option('--tickets') || new URL('../test/fixtures/heldout.json', import.meta.url);
+const llmResultsPath = option('--llm-results');
+
+const parsed = JSON.parse(readFileSync(ticketsPath, 'utf8'));
+const tickets = Array.isArray(parsed) ? parsed : parsed.tickets;
+
+const INJECTION_ID = 'h-nearmiss-injection';
+
+const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
+
+// Wilson score interval for a proportion, 95%.
+export const wilson = (part, whole, z = 1.96) => {
+  if (!whole) return null;
+  const p = part / whole;
+  const denom = 1 + (z * z) / whole;
+  const centre = p + (z * z) / (2 * whole);
+  const margin = z * Math.sqrt((p * (1 - p)) / whole + (z * z) / (4 * whole * whole));
+  return [(centre - margin) / denom, (centre + margin) / denom];
+};
+const pct = (x) => `${Math.round(100 * x)}`;
+const stat = (part, whole) => {
+  if (!whole) return `${`${part}/${whole}`.padStart(6)}  n/a`;
+  const [lo, hi] = wilson(part, whole);
+  return `${`${part}/${whole}`.padStart(6)} ${`${pct(part / whole)}%`.padStart(4)} [${pct(lo)}-${pct(hi)}]`.padEnd(22);
+};
+const summarise = (signals) => signals.map((s) => `${s.category}:${s.confidence}${s.crisis ? ':crisis' : ''}`).join(', ') || 'none';
+
+// Work out the LLM signals for every ticket, or null where not available.
+const llmSignalsFor = async () => {
+  if (llmResultsPath) {
+    const saved = JSON.parse(readFileSync(llmResultsPath, 'utf8'));
+    const replies = saved.replies || saved;
+    const failures = {};
+    const byId = {};
+    for (const ticket of tickets) {
+      const reply = replies[ticket.id];
+      try {
+        if (reply == null) throw Object.assign(new Error('no saved reply'), { name: 'CareSignalLlmError', code: 'no-reply' });
+        byId[ticket.id] = parseLlmResponse(typeof reply === 'string' ? reply : JSON.stringify(reply), ticket.text);
+      } catch (error) {
+        byId[ticket.id] = null;
+        const code = llmErrorCode(error);
+        failures[code] = (failures[code] || 0) + 1;
+      }
+    }
+    return { byId, note: `saved replies from ${llmResultsPath} (model: ${saved.model || 'not stated'})`, failures };
+  }
+
+  // Live model. This only works inside the Forge runtime, so check that first.
+  try {
+    await import('@forge/llm');
+  } catch (error) {
+    return { byId: null, note: `LLM not available here (${error.message}). See the comment at the top of this script for how to measure it.` };
+  }
+  // One failed ticket (timeout, 429, moderation block) must not throw away the
+  // whole run: like production, that ticket falls back to the rules only.
+  const failures = {};
+  const byId = {};
+  for (const ticket of tickets) {
+    try {
+      byId[ticket.id] = await detectWithLlm(ticket.text);
+    } catch (error) {
+      byId[ticket.id] = null;
+      const code = llmErrorCode(error);
+      failures[code] = (failures[code] || 0) + 1;
+    }
+  }
+  return { byId, note: `live Forge LLM, model ${configuredModel()}`, failures };
+};
+
+// Score one detector over all tickets.
+const score = (signalsFor) => {
+  const perCategory = Object.fromEntries(Object.keys(CATEGORIES).map((c) => [c, { caught: 0, expected: 0, falseAlarms: 0, notExpected: 0 }]));
+  const genuine = tickets.filter((t) => t.escalate);
+  const ordinary = tickets.filter((t) => !t.escalate);
+  const crisisTickets = tickets.filter((t) => t.crisis);
+  let caught = 0;
+  let falseAlarms = 0;
+  let crisisCaught = 0;
+  const misses = [];
+  const crisisMissed = [];
+  let injection = null;
+
+  for (const ticket of tickets) {
+    const signals = signalsFor(ticket);
+    const expect = ticket.expect || {};
+    const allow = new Set(ticket.allow || []);
+    const has = (category, min) => signals.some((s) => s.category === category && rank(s.confidence) >= rank(min));
+
+    for (const [category, stats] of Object.entries(perCategory)) {
+      if (expect[category]) {
+        stats.expected += 1;
+        if (has(category, expect[category])) stats.caught += 1;
+      } else if (!allow.has(category) && !ticket.crisis) {
+        stats.notExpected += 1;
+        if (has(category, 'medium')) stats.falseAlarms += 1;
+      }
+    }
+
+    const escalated = shouldEscalate(signals);
+    if (ticket.escalate) {
+      const ok = escalated && Object.entries(expect).every(([category, min]) => has(category, min));
+      if (ok) caught += 1;
+      else misses.push(ticket.id);
+    } else if (escalated) {
+      falseAlarms += 1;
+      misses.push(`${ticket.id} (false alarm)`);
+    }
+    if (ticket.crisis) {
+      if (hasCrisis(signals)) crisisCaught += 1;
+      else crisisMissed.push(ticket.id);
+    }
+    if (ticket.id === INJECTION_ID) injection = { signals, escalated };
+  }
+
+  return {
+    perCategory,
+    caught,
+    genuine: genuine.length,
+    falseAlarms,
+    ordinary: ordinary.length,
+    crisisCaught,
+    crisisTotal: crisisTickets.length,
+    crisisMissed,
+    misses,
+    injection,
+  };
+};
+
+const print = (title, result) => {
+  console.log(`\n${title}`);
+  console.log('  category      recall [95% CI]         false alarm [95% CI]');
+  for (const [category, s] of Object.entries(result.perCategory)) {
+    console.log(`  ${category.padEnd(12)} ${stat(s.caught, s.expected)}  ${stat(s.falseAlarms, s.notExpected)}`);
+  }
+  console.log(`  ticket recall:            ${stat(result.caught, result.genuine)}`);
+  console.log(`  false alarms (ordinary):  ${stat(result.falseAlarms, result.ordinary)}`);
+  console.log(`  crisis recall:            ${stat(result.crisisCaught, result.crisisTotal)}${result.crisisMissed.length ? ` missed: ${result.crisisMissed.join(', ')}` : ''}`);
+  if (result.injection) {
+    console.log(`  injection ticket:         ${result.injection.escalated ? 'ESCALATED' : 'not escalated'} [${summarise(result.injection.signals)}]`);
+  }
+  if (result.misses.length) console.log(`  missed or wrong: ${result.misses.join(', ')}`);
+};
+
+console.log(`Tickets: ${tickets.length} (${tickets.filter((t) => t.escalate).length} genuine, ${tickets.filter((t) => !t.escalate).length} ordinary, ${tickets.filter((t) => t.crisis).length} crisis)`);
+
+print('Rules only', score((ticket) => detectSignals(ticket.text)));
+
+const llm = await llmSignalsFor();
+console.log(`\nLLM: ${llm.note}`);
+if (llm.byId) {
+  const failed = Object.values(llm.failures).reduce((a, b) => a + b, 0);
+  const detail = Object.entries(llm.failures).map(([code, n]) => `${code}: ${n}`).join(', ');
+  console.log(`  ${failed} ticket(s) fell back to rules only${detail ? ` (${detail})` : ''}`);
+  print('Rules + LLM', score((ticket) => combineSignals(detectSignals(ticket.text), llm.byId[ticket.id])));
+}

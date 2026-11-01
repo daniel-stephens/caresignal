@@ -4,7 +4,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { InvocationErrorCode } from '@forge/events';
 
-import { createHandler, retryLater, MAX_RETRY_AFTER } from '../src/trigger.js';
+import { createHandler, retryLater, MAX_RETRY_AFTER, llmEnabled } from '../src/trigger.js';
 import { DEFAULT_RETRY_AFTER } from '../src/processing/processIssue.js';
 
 const quietLogger = () => {
@@ -116,5 +116,20 @@ describe('retryLater', () => {
     assert.equal(retryAfterOf(retryLater(5000)), MAX_RETRY_AFTER);
     assert.equal(retryAfterOf(retryLater(0.2)), 1);
     assert.equal(retryAfterOf(retryLater(120)), 120);
+  });
+});
+
+describe('LLM flag', () => {
+  test('the LLM is on unless CARESIGNAL_LLM turns it off', () => {
+    assert.equal(llmEnabled({}), true);
+    assert.equal(llmEnabled({ CARESIGNAL_LLM: 'on' }), true);
+    for (const off of ['off', 'OFF', 'false', '0', 'no', ' off ']) assert.equal(llmEnabled({ CARESIGNAL_LLM: off }), false, off);
+  });
+
+  test('the flag is passed to processIssue', async () => {
+    const calls = [];
+    const handler = createHandler({ processIssue: async (id, options) => { calls.push(options); return { outcome: 'skipped', errors: [] }; }, requestJira: async () => ({}), logger: quietLogger(), llm: false });
+    await handler({ issue: { id: '1' } });
+    assert.equal(calls[0].llm, false);
   });
 });

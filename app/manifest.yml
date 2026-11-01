@@ -51,6 +51,13 @@ modules:
         - path: status
           type: string
           searchAlias: caresignalStatus
+  # Forge LLMs: Atlassian-hosted Claude models, so ticket text stays inside
+  # Atlassian. Adding this module is a major version upgrade, so site admins
+  # must approve the update on existing installs.
+  llm:
+    - key: caresignal-llm
+      model:
+        - claude
   function:
     - key: resolver
       handler: index.handler
