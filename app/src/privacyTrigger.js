@@ -6,7 +6,8 @@
 //                           the last one started 7 or more days ago.
 //   privacyContinueHandler  the consumer of the `caresignal-privacy` queue
 //                           (function `privacy-continue`). Carries
-//                           on a cycle that ran out of time.
+//                           on a cycle that ran out of time, or retries a
+//                           page after a 429 or 5xx.
 //
 // Both run without a signed-in user. They only read and delete CareSignal's
 // own KVS records and call Atlassian's personal data reporting API, so the
@@ -29,7 +30,9 @@ const reporter = () =>
     kvs,
     beginsWith: WhereConditions.beginsWith,
     reportPersonalData: (accounts) => privacy.reportPersonalData(accounts),
-    enqueue: (body) => new Queue({ key: PRIVACY_QUEUE_KEY }).push({ body }),
+    // delayInSeconds (at most 900) holds back a retry after a 429 or 5xx.
+    enqueue: (body, { delayInSeconds = 0 } = {}) =>
+      new Queue({ key: PRIVACY_QUEUE_KEY }).push(delayInSeconds > 0 ? { body, delayInSeconds } : { body }),
   });
 
 /** Scheduled trigger. Its return value is ignored by Forge. */
@@ -37,7 +40,11 @@ export const privacyReportHandler = async () => {
   await reporter().startCycle();
 };
 
-/** Queue consumer: the event's `body` is { cursor, cycle }. */
+/**
+ * Queue consumer: the event's `body` is { cursor, cycle, attempt }. Delivery
+ * is at least once and an invocation that times out or throws is retried, so
+ * continueCycle drops events from an earlier cycle; see ./privacy/reporter.js.
+ */
 export const privacyContinueHandler = async (event) => {
   await reporter().continueCycle(event && event.body);
 };
