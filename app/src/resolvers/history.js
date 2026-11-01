@@ -7,6 +7,23 @@
 // that CareSignal flagged, so the agent can see what the customer has
 // already told us.
 //
+// Whose history it is: the reporter's, not necessarily the customer's.
+//   - Only a `customer` (portal) reporter is looked up. An agent who raised
+//     the ticket from the Jira "Create" button or forwarded an email, and an
+//     integration user (both `atlassian` accounts), or an `app` account,
+//     report tickets about many different people. Their history would put
+//     other customers' health or crisis labels on this customer, so for them
+//     there is no search at all. A customer with a full Atlassian account
+//     loses the feature, which is the safer way to fail. This is stricter
+//     than isCustomerSide in ../processing/processComment.js, which treats
+//     the reporter as customer side whatever the account type: here that is
+//     exactly the assumption we must not make.
+//   - A `customer` account can still be shared (a debt advice charity, a
+//     social worker, a household mailbox). We cannot tell that from Jira, so
+//     when the search finds SHARED_HINT_AT or more flagged tickets the panel
+//     adds a neutral note that they may be about different people, and the
+//     wording always says "from this reporter", never "this customer".
+//
 // What it shows, and what it does not:
 //   - Up to HISTORY_LIMIT tickets, newest first: the key (a link), the
 //     created date, the category labels, the review status and a crisis
@@ -67,11 +84,34 @@ export const SEARCH_MAX_RESULTS = 10;
 
 export const SEARCH_PATH = '/rest/api/3/search/jql';
 
+// From this many flagged tickets in the result set (after filtering, before
+// the HISTORY_LIMIT cut), the panel adds the shared-account note.
+export const SHARED_HINT_AT = 5;
+
 const GET_JSON = { method: 'GET', headers: { Accept: 'application/json' } };
 
 // An empty history. `unavailable` is true when we could not look (no
 // reporter, or the search failed); the panel shows nothing in both cases.
-const empty = (unavailable = false) => ({ items: [], seenBefore: false, more: false, ...(unavailable ? { unavailable } : {}) });
+const empty = (unavailable = false) => ({
+  items: [],
+  seenBefore: false,
+  more: false,
+  shared: false,
+  ...(unavailable ? { unavailable } : {}),
+});
+
+// Atlassian accountIds only use these characters (for example
+// "712020:3f2a1b4c-..." or "557058:..."). Anything else is not an accountId
+// we expect, so the search is skipped rather than relying on JQL escapes.
+export const ACCOUNT_ID = /^[A-Za-z0-9:_-]{1,128}$/;
+
+/**
+ * Is this reporter a portal customer, whose other tickets are about the same
+ * person (as far as Jira can tell)? Only `accountType === 'customer'`; agents
+ * and integration users (`atlassian`) and apps (`app`) are never looked up.
+ */
+export const isCustomerReporter = (reporter) =>
+  Boolean(reporter) && reporter.accountType === 'customer' && typeof reporter.accountId === 'string' && reporter.accountId !== '';
 
 // Control characters (newlines, tabs, NUL and so on) have no place in an
 // accountId, and JQL has no documented escape for most of them.
@@ -101,6 +141,7 @@ const ISSUE_ID = /^\d+$/;
  * safe to use.
  */
 export const historyJql = (reporterAccountId, currentIssueId) => {
+  if (typeof reporterAccountId !== 'string' || !ACCOUNT_ID.test(reporterAccountId)) return null;
   const reporter = jqlString(reporterAccountId);
   const current = String(currentIssueId ?? '');
   if (!reporter || !ISSUE_ID.test(current)) return null;
@@ -153,7 +194,14 @@ export const historyItem = (issue) => {
  * Turn the search response body into the history the panel shows: up to
  * HISTORY_LIMIT items, newest first (the JQL already sorts them), the current
  * ticket never included. `seenBefore` is true when any earlier ticket has
- * confirmed signals; `more` when there were more than HISTORY_LIMIT.
+ * confirmed signals; `more` when there were more than HISTORY_LIMIT (or
+ * Jira has more pages). `shared` when SHARED_HINT_AT or more flagged tickets
+ * came back, so the panel can say they may be about different people.
+ *
+ * If every result is filtered out (the index lags behind dismissals) while
+ * Jira has more pages, the items are empty and `more` is true. The panel
+ * still hides the section: hiding is the harmless failure, and a second
+ * search is not worth it.
  */
 export const historyFrom = (body, currentIssueId) => {
   const issues = body && Array.isArray(body.issues) ? body.issues : [];
@@ -165,12 +213,15 @@ export const historyFrom = (body, currentIssueId) => {
     items: items.slice(0, HISTORY_LIMIT),
     seenBefore: items.some((item) => item.status === 'confirmed'),
     more: items.length > HISTORY_LIMIT || Boolean(body && body.isLast === false),
+    shared: items.length >= SHARED_HINT_AT,
   };
 };
 
 const httpError = (what, status) => Object.assign(new Error(`${what} failed with HTTP ${status}`), { status });
 
-// The reporter's accountId and the ticket's own id, read as the agent.
+// The reporter (accountId and accountType) and the ticket's own id, read as
+// the agent. The same call already returns accountType, so the customer
+// check costs nothing extra.
 const readReporter = async (requestJira, issueId) => {
   const response = await requestJira(`/rest/api/3/issue/${encodeURIComponent(issueId)}?fields=reporter`, GET_JSON);
   if (!response.ok) throw httpError('Reading reporter', response.status);
@@ -178,13 +229,13 @@ const readReporter = async (requestJira, issueId) => {
   const reporter = body.fields && body.fields.reporter;
   return {
     id: body.id != null ? String(body.id) : null,
-    accountId: reporter && typeof reporter.accountId === 'string' ? reporter.accountId : null,
+    reporter: reporter && typeof reporter === 'object' ? reporter : null,
   };
 };
 
 /**
  * Build the getHistory resolver. It resolves to { ok: true, history } with
- * history = { items, seenBefore, more, unavailable? }. Any failure (no
+ * history = { items, seenBefore, more, shared, unavailable? }. Any failure (no
  * permission, Jira busy, a bad response) gives an empty history, so the panel
  * still renders; only the consent error is rethrown, so Forge can show
  * "Allow access" (see the top of ./panel.js).
@@ -202,11 +253,13 @@ export const createHistoryResolver = ({ requestJira, logger = console } = {}) =>
       const issueId = issueIdFrom(req && req.context);
       if (!issueId) return { ok: true, history: empty(true) };
 
-      const reporter = await readReporter(requestJira, issueId);
-      const currentId = reporter.id || issueId;
-      // No reporter (for example an anonymous or deleted user): no history.
-      if (!reporter.accountId) return { ok: true, history: empty() };
-      // An accountId we cannot quote safely: skip the search, never widen it.
+      const { id, reporter } = await readReporter(requestJira, issueId);
+      const currentId = id || issueId;
+      // No reporter (an anonymous or deleted user), or a reporter who is not
+      // a portal customer (an agent, an integration user, an app): their
+      // other tickets may be about other people, so no search at all.
+      if (!isCustomerReporter(reporter)) return { ok: true, history: empty() };
+      // An accountId outside the allow-list: skip the search, never widen it.
       const jql = historyJql(reporter.accountId, currentId);
       if (!jql) return { ok: true, history: empty(true) };
 
@@ -225,9 +278,14 @@ export const createHistoryResolver = ({ requestJira, logger = console } = {}) =>
       return { ok: true, history: historyFrom(body, currentId) };
     } catch (error) {
       if (isConsentError(error)) throw error;
-      // Only the HTTP status or our code, never ticket content or the JQL
-      // (it contains the customer's accountId).
-      logger.error(`CareSignal panel: getHistory failed: ${errorSummary(error)}`);
+      // A 4xx is routine here (an agent who cannot see a ticket, a reporter
+      // Jira will not show), so it is not logged on every panel load. Only
+      // 5xx and unexpected errors are. Only the HTTP status or our code,
+      // never ticket content or the JQL (it contains the accountId).
+      const status = error && Number(error.status);
+      if (!(status >= 400 && status < 500)) {
+        logger.error(`CareSignal panel: getHistory failed: ${errorSummary(error)}`);
+      }
       return { ok: true, history: empty(true) };
     }
   };

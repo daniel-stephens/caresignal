@@ -53,6 +53,7 @@ import {
   HISTORY_SEEN_BEFORE_HELP,
   HISTORY_MORE_TEXT,
   HISTORY_CRISIS_TEXT,
+  HISTORY_SHARED_TEXT,
   historyDisplay,
   showsHistory,
 } from './view.js';
@@ -73,13 +74,15 @@ const call = async (name, payload) => {
   }
 };
 
-// Earlier flagged tickets from the same customer (issue #31). It calls its
+// Earlier flagged tickets from the same reporter (issue #31). Only for a
+// portal customer reporter; see ../resolvers/history.js. It calls its
 // own resolver (getHistory, ../resolvers/history.js) once, after the main
 // panel has loaded, so a slow or failed search never holds up the panel.
 // Shows nothing when there are no earlier tickets or the search failed.
 // Only labels and the status are shown, never text from the other tickets;
 // the key links to the ticket (a relative /browse/KEY link, so it stays on
-// this Jira site) for an agent who needs to read more.
+// this Jira site) for an agent who needs to read more. Links open in a new
+// tab, so the agent keeps their place (and any unsent reply) on this ticket.
 const HistorySection = () => {
   const [history, setHistory] = useState(null);
 
@@ -103,11 +106,14 @@ const HistorySection = () => {
       </Inline>
       <Text color="color.text.subtle">{HISTORY_INTRO_TEXT}</Text>
       {history.seenBefore ? <Text>{HISTORY_SEEN_BEFORE_HELP}</Text> : null}
+      {history.shared ? <Text color="color.text.subtle">{HISTORY_SHARED_TEXT}</Text> : null}
       {history.items.map((item) => (
         <Stack key={item.key} space="space.050">
           <Inline space="space.100" alignBlock="center" shouldWrap>
             <Text>
-              <Link href={item.href}>{item.key}</Link>
+              <Link href={item.href} openNewTab>
+                {item.key}
+              </Link>
             </Text>
             {item.date ? <Text color="color.text.subtle">{item.date}</Text> : null}
             <Lozenge appearance={item.status.appearance}>{item.status.text}</Lozenge>

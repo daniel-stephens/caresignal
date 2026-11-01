@@ -11,13 +11,24 @@ import {
   historyItem,
   historyFrom,
   HISTORY_LIMIT,
+  SHARED_HINT_AT,
+  ACCOUNT_ID,
+  isCustomerReporter,
   SEARCH_MAX_RESULTS,
   SEARCH_PATH,
 } from '../src/resolvers/history.js';
 import { PROPERTY_KEY } from '../src/processing/processIssue.js';
 import { MODERATED_LABEL } from '../src/shared/status.js';
 import { MODERATION_SIGNAL } from '../src/detection/index.js';
-import { historyDisplay, showsHistory, formatDate, HISTORY_TITLE } from '../src/frontend/view.js';
+import {
+  historyDisplay,
+  showsHistory,
+  formatDate,
+  HISTORY_TITLE,
+  HISTORY_INTRO_TEXT,
+  HISTORY_SEEN_BEFORE_HELP,
+  HISTORY_SHARED_TEXT,
+} from '../src/frontend/view.js';
 
 const ISSUE_ID = '10001';
 const REPORTER = '712020:3f2a1b4c-9d8e-4f00-a1b2-c3d4e5f60718';
@@ -53,7 +64,7 @@ const request = () => ({ payload: {}, context: { accountId: 'agent', extension: 
  * A fake Jira for the two history calls. `issues` is the search result;
  * `fail` maps 'reporter' / 'search' to an HTTP status. Every call is recorded.
  */
-const fakeJira = ({ issues = [], reporter = { accountId: REPORTER }, fail = {}, isLast = true } = {}) => {
+const fakeJira = ({ issues = [], reporter = { accountId: REPORTER, accountType: 'customer' }, fail = {}, isLast = true } = {}) => {
   const calls = [];
   const requestJira = async (path, init = {}) => {
     calls.push({ path, init });
@@ -82,13 +93,19 @@ describe('JQL quoting', () => {
 
   test('escapes backslashes and double quotes', () => {
     assert.equal(jqlString('a"b\\c'), '"a\\"b\\\\c"');
-    // An attempt to close the string and widen the query stays inside it.
-    const jql = historyJql('x" OR reporter is not EMPTY OR reporter = "y', ISSUE_ID);
-    assert.equal(
-      jql,
-      'reporter = "x\\" OR reporter is not EMPTY OR reporter = \\"y" AND caresignalFlagged = "true" ' +
-        'AND caresignalStatus != "dismissed" AND issue != 10001 ORDER BY created DESC'
-    );
+  });
+
+  test('an accountId outside the allow-list gives no JQL at all', () => {
+    // An attempt to close the string and widen the query never reaches JQL.
+    assert.equal(historyJql('x" OR reporter is not EMPTY OR reporter = "y', ISSUE_ID), null);
+    for (const bad of ['a b', 'a\\b', 'a"b', 'a;b', 'a'.repeat(129), '', '\u00e9']) {
+      assert.equal(ACCOUNT_ID.test(bad), false, bad);
+      assert.equal(historyJql(bad, ISSUE_ID), null, bad);
+    }
+    for (const good of [REPORTER, '557058:f58131cb-b67d-43c7-b30d-6b58d40bd077', 'qm:abc_DEF-1', 'a'.repeat(128)]) {
+      assert.equal(ACCOUNT_ID.test(good), true, good);
+      assert.ok(historyJql(good, ISSUE_ID), good);
+    }
   });
 
   test('refuses values that cannot be quoted safely', () => {
@@ -115,7 +132,7 @@ describe('getHistory', () => {
     const jira = fakeJira();
     const getHistory = createHistoryResolver({ requestJira: jira.requestJira, logger: quietLogger() });
     const result = await getHistory(request());
-    assert.deepEqual(result, { ok: true, history: { items: [], seenBefore: false, more: false } });
+    assert.deepEqual(result, { ok: true, history: { items: [], seenBefore: false, more: false, shared: false } });
     assert.deepEqual(
       jira.calls.map((c) => c.path),
       [REPORTER_PATH, SEARCH_PATH]
@@ -161,6 +178,7 @@ describe('getHistory', () => {
       ],
       seenBefore: true,
       more: false,
+      shared: false,
     });
     assert.ok(!JSON.stringify(history).includes('a quote'));
   });
@@ -182,30 +200,86 @@ describe('getHistory', () => {
     assert.equal(history.seenBefore, false);
   });
 
-  test('a permission error gives an empty section and logs only the status', async () => {
-    for (const fail of [{ search: 403 }, { search: 400 }, { search: 503 }, { reporter: 404 }, { reporter: 401 }]) {
+  const unavailable = { items: [], seenBefore: false, more: false, shared: false, unavailable: true };
+
+  test('a routine 4xx gives an empty section and is not logged', async () => {
+    for (const fail of [{ search: 403 }, { search: 400 }, { search: 429 }, { reporter: 404 }, { reporter: 401 }]) {
       const logger = quietLogger();
       const jira = fakeJira({ fail });
       const getHistory = createHistoryResolver({ requestJira: jira.requestJira, logger });
       const result = await getHistory(request());
-      assert.deepEqual(result, { ok: true, history: { items: [], seenBefore: false, more: false, unavailable: true } }, JSON.stringify(fail));
+      assert.deepEqual(result, { ok: true, history: unavailable }, JSON.stringify(fail));
+      assert.deepEqual(logger.lines, [], JSON.stringify(fail));
+    }
+  });
+
+  test('a 5xx gives an empty section and logs only the status', async () => {
+    for (const fail of [{ search: 503 }, { search: 500 }, { reporter: 502 }]) {
+      const logger = quietLogger();
+      const jira = fakeJira({ fail });
+      const getHistory = createHistoryResolver({ requestJira: jira.requestJira, logger });
+      const result = await getHistory(request());
+      assert.deepEqual(result, { ok: true, history: unavailable }, JSON.stringify(fail));
       assert.equal(logger.lines.length, 1);
-      assert.match(logger.lines[0], /HTTP \d+$/);
+      assert.match(logger.lines[0], /HTTP 5\d\d$/);
       assert.ok(!logger.lines[0].includes('secret'));
       assert.ok(!logger.lines[0].includes(REPORTER));
     }
   });
 
-  test('a thrown network error also gives an empty section', async () => {
+  test('a thrown network error gives an empty section and is logged', async () => {
+    const logger = quietLogger();
     const getHistory = createHistoryResolver({
       requestJira: async () => {
         throw new Error('socket hang up');
       },
-      logger: quietLogger(),
+      logger,
     });
     const result = await getHistory(request());
     assert.equal(result.ok, true);
     assert.deepEqual(result.history.items, []);
+    assert.equal(logger.lines.length, 1);
+  });
+
+  for (const accountType of ['atlassian', 'app']) {
+    test(`an ${accountType} reporter (agent, integration or app): no search, section hidden`, async () => {
+      const prop = property([signal('medical', 'Serious illness or medical dependency')], { status: 'confirmed' });
+      const jira = fakeJira({
+        reporter: { accountId: REPORTER, accountType },
+        issues: [searchIssue('10050', 'SUP-50', '2026-10-20T10:00:00.000+0000', prop)],
+      });
+      const getHistory = createHistoryResolver({ requestJira: jira.requestJira, logger: quietLogger() });
+      const result = await getHistory(request());
+      assert.deepEqual(result, { ok: true, history: { items: [], seenBefore: false, more: false, shared: false } });
+      assert.deepEqual(
+        jira.calls.map((c) => c.path),
+        [REPORTER_PATH]
+      );
+      assert.equal(historyDisplay(result), null);
+    });
+  }
+
+  test('a reporter with no accountType is not treated as a customer', async () => {
+    const jira = fakeJira({ reporter: { accountId: REPORTER } });
+    const getHistory = createHistoryResolver({ requestJira: jira.requestJira, logger: quietLogger() });
+    await getHistory(request());
+    assert.equal(jira.calls.length, 1);
+    assert.equal(isCustomerReporter({ accountId: REPORTER, accountType: 'customer' }), true);
+    assert.equal(isCustomerReporter({ accountId: '', accountType: 'customer' }), false);
+    assert.equal(isCustomerReporter(null), false);
+  });
+
+  test('every result filtered out while Jira has more: section hidden, marked more', async () => {
+    const jira = fakeJira({
+      isLast: false,
+      issues: [
+        searchIssue('10060', 'SUP-60', '2026-10-25T10:00:00.000+0000', property([signal('medical', 'Serious illness or medical dependency')], { status: 'dismissed' })),
+      ],
+    });
+    const getHistory = createHistoryResolver({ requestJira: jira.requestJira, logger: quietLogger() });
+    const result = await getHistory(request());
+    assert.deepEqual(result.history, { items: [], seenBefore: false, more: true, shared: false });
+    assert.equal(historyDisplay(result), null);
   });
 
   test('the consent error is rethrown so Forge can show "Allow access"', async () => {
@@ -230,8 +304,8 @@ describe('getHistory', () => {
     );
   });
 
-  test('an accountId that cannot be quoted safely: no search', async () => {
-    const jira = fakeJira({ reporter: { accountId: 'bad\nid' } });
+  test('an accountId outside the allow-list: no search', async () => {
+    const jira = fakeJira({ reporter: { accountId: 'bad\nid', accountType: 'customer' } });
     const getHistory = createHistoryResolver({ requestJira: jira.requestJira, logger: quietLogger() });
     const result = await getHistory(request());
     assert.equal(result.history.unavailable, true);
@@ -260,6 +334,19 @@ describe('historyFrom and historyItem', () => {
     assert.equal(historyFrom({ issues: issues.slice(0, 2), isLast: false }, ISSUE_ID).more, true);
   });
 
+  test('marks a possible shared account from SHARED_HINT_AT flagged tickets', () => {
+    const make = (n) =>
+      Array.from({ length: n }, (_, i) =>
+        searchIssue(String(30000 + i), `SUP-${200 - i}`, '2026-10-01T00:00:00.000Z', property([signal('medical', 'Serious illness or medical dependency')]))
+      );
+    assert.equal(historyFrom({ issues: make(SHARED_HINT_AT - 1), isLast: true }, ISSUE_ID).shared, false);
+    assert.equal(historyFrom({ issues: make(SHARED_HINT_AT), isLast: true }, ISSUE_ID).shared, true);
+    // Dismissed tickets do not count towards it.
+    const mixed = make(SHARED_HINT_AT);
+    mixed[0].properties[PROPERTY_KEY].status = 'dismissed';
+    assert.equal(historyFrom({ issues: mixed, isLast: true }, ISSUE_ID).shared, false);
+  });
+
   test('never includes the current ticket', () => {
     const issues = [searchIssue(ISSUE_ID, 'SUP-9', '2026-10-01T00:00:00.000Z', property([signal('medical', 'Serious illness or medical dependency')]))];
     assert.deepEqual(historyFrom({ issues }, ISSUE_ID).items, []);
@@ -271,7 +358,7 @@ describe('historyFrom and historyItem', () => {
     assert.equal(historyItem({ id: '1', key: 'SUP-1', fields: {} }), null);
     assert.equal(historyItem(searchIssue('1', 'SUP-1', null, property([]))), null);
     assert.equal(historyItem(null), null);
-    assert.deepEqual(historyFrom(null, ISSUE_ID), { items: [], seenBefore: false, more: false });
+    assert.deepEqual(historyFrom(null, ISSUE_ID), { items: [], seenBefore: false, more: false, shared: false });
   });
 
   test('a blocked AI check shows as "AI check blocked", not as a category or a crisis', () => {
@@ -314,6 +401,8 @@ describe('history view helpers', () => {
     assert.equal(shown.items[1].status.text, 'Pending review');
     assert.equal(shown.seenBefore, true);
     assert.equal(shown.more, false);
+    assert.equal(shown.shared, false);
+    assert.equal(historyDisplay({ ok: true, history: { ...result.history, shared: true } }).shared, true);
   });
 
   test('historyDisplay shows nothing for no history, a failure or an old resolver', () => {
@@ -329,7 +418,14 @@ describe('history view helpers', () => {
     for (const body of ['loading', 'error', 'not-service-desk']) assert.equal(showsHistory(body), false, body);
   });
 
-  test('the heading matches the issue', () => {
-    assert.equal(HISTORY_TITLE, 'Earlier tickets from this customer');
+  test('the wording says "this reporter", never asserts the same customer', () => {
+    assert.equal(HISTORY_TITLE, 'Earlier flagged tickets from this reporter');
+    assert.equal(HISTORY_SEEN_BEFORE_HELP, 'An agent confirmed signals on an earlier ticket from this reporter.');
+    assert.match(HISTORY_INTRO_TEXT, /this reporter/);
+    for (const text of [HISTORY_TITLE, HISTORY_INTRO_TEXT, HISTORY_SEEN_BEFORE_HELP]) assert.doesNotMatch(text, /this customer|same customer/);
+    assert.equal(
+      HISTORY_SHARED_TEXT,
+      'This reporter has raised several flagged tickets. If this is a shared or organisation account, these may be about different people.'
+    );
   });
 });

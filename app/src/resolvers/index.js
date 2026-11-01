@@ -53,7 +53,7 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   resolver.define('getPanel', getPanel);
   resolver.define('decide', decide);
   resolver.define('check', check);
-  // Earlier flagged tickets from the same customer (issue #31). Its own
+  // Earlier flagged tickets from the same reporter (issue #31). Its own
   // resolver, so the search never slows down getPanel; see ./history.js.
   resolver.define(
     'getHistory',

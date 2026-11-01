@@ -239,12 +239,16 @@ export const decisionText = (view, locale) => {
 };
 
 // Customer history section (issue #31): earlier tickets from the same
-// customer that CareSignal flagged. Labels only, never quotes from them.
-export const HISTORY_TITLE = 'Earlier tickets from this customer';
+// reporter that CareSignal flagged. Labels only, never quotes from them.
+// The wording says "reporter", not "customer": Jira only tells us who raised
+// the ticket, and a shared account can raise tickets for several people.
+export const HISTORY_TITLE = 'Earlier flagged tickets from this reporter';
 export const HISTORY_INTRO_TEXT =
-  'CareSignal flagged these earlier tickets from the same customer. Open one to read what they already told us, so they do not have to explain again.';
+  'CareSignal flagged these earlier tickets from this reporter. Open one to see what has already been shared, so the customer does not have to explain again.';
 export const HISTORY_SEEN_BEFORE_TEXT = 'Seen before';
-export const HISTORY_SEEN_BEFORE_HELP = 'An agent confirmed signals on an earlier ticket from this customer.';
+export const HISTORY_SEEN_BEFORE_HELP = 'An agent confirmed signals on an earlier ticket from this reporter.';
+export const HISTORY_SHARED_TEXT =
+  'This reporter has raised several flagged tickets. If this is a shared or organisation account, these may be about different people.';
 export const HISTORY_MORE_TEXT = 'Only the newest 5 are shown.';
 export const HISTORY_CRISIS_TEXT = 'Crisis';
 
@@ -276,7 +280,7 @@ export const showsHistory = (body) => ['signals', 'clear', 'not-checked', 'check
 /**
  * What the history section shows, from the getHistory result, or null to
  * show nothing: no earlier tickets, the search failed, or the call itself
- * failed. Returns { items, seenBefore, more }; each item is
+ * failed. Returns { items, seenBefore, more, shared }; each item is
  *   { key, href, date, labels, status: { text, appearance }, crisis }.
  * `href` is a relative /browse/<key> link, so it stays on this Jira site.
  */
@@ -295,5 +299,5 @@ export const historyDisplay = (result, locale) => {
       crisis: item.crisis === true,
     }));
   if (items.length === 0) return null;
-  return { items, seenBefore: history.seenBefore === true, more: history.more === true };
+  return { items, seenBefore: history.seenBefore === true, more: history.more === true, shared: history.shared === true };
 };

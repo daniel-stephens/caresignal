@@ -83,7 +83,7 @@ describe('defineResolvers', () => {
   test('getHistory runs its Jira calls through asUser only', async () => {
     const api = mockApi((who, path) => {
       if (path.endsWith('?fields=reporter')) {
-        return response(200, { id: ISSUE_ID, fields: { reporter: { accountId: '712020:abc' } } });
+        return response(200, { id: ISSUE_ID, fields: { reporter: { accountId: '712020:abc', accountType: 'customer' } } });
       }
       if (path === '/rest/api/3/search/jql') return response(200, { issues: [], isLast: true });
       return response(404, null);
