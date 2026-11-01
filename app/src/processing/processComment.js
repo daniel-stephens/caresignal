@@ -154,6 +154,7 @@ import {
   COMMENT_NOTE_MARKER,
   COMMENT_NOT_INTERNAL,
   PROPERTY_VERSION,
+  firstDetectedAtFor,
 } from './processIssue.js';
 
 // At most this many comments WITH signals are recorded on one ticket.
@@ -404,6 +405,9 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     comments: [...recordsOf(current), record],
     // Issue #39: the outcome after this comment.
     outcome,
+    // Set once (issue #46): this comment's time when it brings the ticket's
+    // first signal; otherwise whatever was stored (see firstDetectedAtFor).
+    ...firstDetectedAtFor(current, merged.signals.length > 0, at),
   }, current, merged.signals, texts, needs);
 
   if (reopened) {

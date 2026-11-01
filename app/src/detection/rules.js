@@ -253,7 +253,7 @@ CRISIS_RULES.push({
 // `adjustable` marks a rule whose match may describe a need that only calls
 // for an adjustment (issue #39): a disability, or a long-term condition or
 // piece of equipment at home. Such a match can count as a "support" need,
-// but only under the strict conditions in supportMarker below. Every other
+// but only under the strict conditions in scanRules below. Every other
 // rule (crisis, abuse, scams, money, bereavement, acute illness, not coping)
 // is always "priority".
 const RULES = [

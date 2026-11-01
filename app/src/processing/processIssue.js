@@ -73,6 +73,10 @@ export const PROPERTY_KEY = 'caresignal';
 //   `escalated` keeps its meaning for JQL: the outcome is priority or crisis.
 //   A property written before #39 has no `outcome`; readers work it out from
 //   the signals (see outcomeFromProperty).
+// Issue #46 (compliance report) added `firstDetectedAt`, when the first
+// signal was found, set once, and `firstDetectedAtFrom: 'detectedAt'` when
+// it was copied from a pre-#46 `detectedAt` (see firstDetectedAtFor). No
+// new version.
 // Every write goes through fitProperty (./propertySize.js), which keeps the
 // value well under Jira's 32 KB limit.
 export const PROPERTY_VERSION = 3;
@@ -592,6 +596,42 @@ export const writeProperty = async (requestJira, issueId, value) => {
 // ---------------------------------------------------------------------------
 
 /**
+ * The `firstDetectedAt` field for a property this run writes (issue #46), as
+ * an object to spread: { firstDetectedAt }, or {} for a ticket with no
+ * signal yet.
+ *
+ * Why: `detectedAt` is rewritten every time processIssue runs (a trigger
+ * retry, the panel's "Check this ticket"), so a time measured from it would
+ * shift after a re-run. `firstDetectedAt` is set once and never moved:
+ *   - already set: kept as it is, with its `firstDetectedAtFrom` marker
+ *     when it has one;
+ *   - not set, but the stored property is already flagged (written before
+ *     #46): its `detectedAt`, the earliest time we still know, with
+ *     `firstDetectedAtFrom: 'detectedAt'`. That `detectedAt` is the last
+ *     run's time, which an earlier re-run may already have moved, so the
+ *     marker lets the report keep counting the ticket as a fallback ("may
+ *     be shorter than it really was"; decisionStart in ../report/figures.js);
+ *   - not set, and this run finds the first signal: this run's time, with
+ *     no marker (it is the real first detection).
+ * A later customer comment that brings the first signal sets it too (see
+ * mergeCommentIntoProperty in ./processComment.js). Both fields are small
+ * top-level values, which fitProperty (./propertySize.js) never trims.
+ */
+export const FIRST_DETECTED_FROM_DETECTED_AT = 'detectedAt';
+export const firstDetectedAtFor = (prior, flagged, detectedAt) => {
+  const isTime = (value) => typeof value === 'string' && value !== '';
+  if (prior && isTime(prior.firstDetectedAt)) {
+    return {
+      firstDetectedAt: prior.firstDetectedAt,
+      ...(prior.firstDetectedAtFrom === FIRST_DETECTED_FROM_DETECTED_AT ? { firstDetectedAtFrom: FIRST_DETECTED_FROM_DETECTED_AT } : {}),
+    };
+  }
+  if (!flagged) return {};
+  const earlier = prior && isTrue(prior.flagged) && isTime(prior.detectedAt) ? prior.detectedAt : null;
+  return earlier ? { firstDetectedAt: earlier, firstDetectedAtFrom: FIRST_DETECTED_FROM_DETECTED_AT } : { firstDetectedAt: detectedAt };
+};
+
+/**
  * Detect, store and act on one issue.
  *
  * @param {string|number} issueId  Issue id or key.
@@ -642,7 +682,11 @@ export const writeProperty = async (requestJira, issueId, value) => {
  *     llmStatus: "off" | "ok" | "failed" | "skipped",  // skipped: no time left
  *     llmError: string | null,          // short code when llmStatus is failed
  *     status: "pending" | "clear" | "confirmed" | "dismissed",
- *     detectedAt: ISO timestamp,
+ *     detectedAt: ISO timestamp,        // this run; rewritten on every run
+ *     firstDetectedAt?: ISO timestamp,  // first signal found; set once
+ *                                       // (issue #46, firstDetectedAtFor)
+ *     firstDetectedAtFrom?: "detectedAt", // firstDetectedAt was copied from
+ *                                       // a pre-#46 detectedAt
  *     priorityChecked: boolean,         // we made our one priority decision;
  *                                       // never evaluated again, so a later
  *                                       // manual lowering is respected
@@ -741,6 +785,7 @@ export const processIssue = async (issueId, options = {}) => {
   const outcome = outcomeOf(signals);
   const escalated = isEscalatedOutcome(outcome);
 
+  const detectedAt = now().toISOString();
   // A v1 property has no priorityChecked. If we raised the priority then, we
   // clearly checked it then.
   const property = {
@@ -774,7 +819,9 @@ export const processIssue = async (issueId, options = {}) => {
     llmStatus,
     llmError: detection.llmError || null,
     status: flagged ? 'pending' : 'clear',
-    detectedAt: now().toISOString(),
+    detectedAt,
+    // Set once, when the first signal is found (issue #46).
+    ...firstDetectedAtFor(prior, flagged, detectedAt),
     priorityChecked: prior.priorityChecked === true || prior.priorityRaised === true,
     priorityRaised: prior.priorityRaised === true,
     ...(prior.crisisPriorityChecked === true ? { crisisPriorityChecked: true } : {}),

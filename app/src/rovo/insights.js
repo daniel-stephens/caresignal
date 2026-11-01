@@ -242,10 +242,12 @@ const readScope = (payload, { withPeriod = true } = {}) => {
  * @param {object} [deps.logger]
  * @param {Function} [deps.sleep]  (ms) => Promise, for the 429 retry (tests).
  * @param {Function} [deps.now]  () => ms, for the backlog age (tests).
+ * @param {string} [deps.source]  The caller's name in log lines: "Rovo", or
+ *   "MCP" for the MCP tools (./mcp.js).
  */
-export const createInsightsActions = ({ requestJira, logger = console, sleep, now = Date.now } = {}) => {
+export const createInsightsActions = ({ requestJira, logger = console, sleep, now = Date.now, source = 'Rovo' } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createInsightsActions needs requestJira');
-  const deps = { requestJira, logger, sleep, source: 'Rovo' };
+  const deps = { requestJira, logger, sleep, source };
   const getDashboard = createDashboardResolver(deps);
   const { count, projectFound, oldest, decision } = createDashboardQueries(deps);
 

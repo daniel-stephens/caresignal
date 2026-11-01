@@ -184,11 +184,45 @@ export const waitingScopeJql = ({ projectKey, days } = {}) => {
 };
 
 const FLAGGED = 'caresignalFlagged = "true"';
+// The one place that says what "escalated" means in JQL. The gadget, the
+// Rovo actions and the compliance report (issue #46) all count it from
+// here, so a later switch (for example to an `outcome` field, issue #39)
+// is one change.
 const ESCALATED = 'caresignalEscalated = "true"';
+const CRISIS = 'caresignalCrisis = "true"';
+// A support need (issue #39): recorded, not escalated.
+const SUPPORT = 'caresignalOutcome = "support"';
 const status = (value) => `caresignalStatus = "${value}"`;
 // One category. Only ever called with one of CATEGORY_KEYS, never with
 // text from the user.
 const inCategory = (category) => `caresignalCategory = "${category}"`;
+
+/**
+ * The JQL clauses above, for the compliance report (issue #46,
+ * ../report/source.js), which adds them to its own date scope. `status`
+ * and `inCategory` must only be given our own values (a status name, one
+ * of CATEGORY_KEYS), never user text.
+ */
+export const CLAUSES = Object.freeze({ FLAGGED, ESCALATED, CRISIS, SUPPORT, status, inCategory });
+
+/**
+ * The per-period figures for one scope (the period and project, as JQL),
+ * by name: flagged, escalated, crisis, pending, confirmed, dismissed and
+ * one `category:<key>` per category. Shared by countQueries (the gadget,
+ * the Rovo actions) and the compliance report, so they always count the
+ * same way.
+ */
+export const periodQueries = (scope) => ({
+  flagged: `${scope} AND ${FLAGGED}`,
+  escalated: `${scope} AND ${ESCALATED}`,
+  // ANDed with FLAGGED like every other figure. Crisis implies flagged
+  // today, but this keeps all counts on the same rule (review item 9).
+  crisis: `${scope} AND ${FLAGGED} AND ${CRISIS}`,
+  pending: `${scope} AND ${FLAGGED} AND ${status('pending')}`,
+  confirmed: `${scope} AND ${FLAGGED} AND ${status('confirmed')}`,
+  dismissed: `${scope} AND ${FLAGGED} AND ${status('dismissed')}`,
+  ...Object.fromEntries(CATEGORY_KEYS.map((category) => [`category:${category}`, `${scope} AND ${FLAGGED} AND ${inCategory(category)}`])),
+});
 
 /**
  * The JQL for every count, by name. Returns null when the config is not
@@ -198,27 +232,24 @@ export const countQueries = (config) => {
   const scope = scopeJql(config);
   const wide = waitingScopeJql(config);
   if (!scope || !wide) return null;
-  const queries = {
-    flagged: `${scope} AND ${FLAGGED}`,
-    escalated: `${scope} AND ${ESCALATED}`,
+  const { flagged, escalated, crisis, pending, confirmed, dismissed, ...categories } = periodQueries(scope);
+  return {
+    flagged,
+    escalated,
+    crisis,
+    pending,
+    confirmed,
+    dismissed,
     // Support needs (issue #39): recorded, but not escalated. The alias is
     // caresignalOutcome from the jira:entityProperty module. A ticket stored
     // before #39 has no `outcome`, so it never counts here; none of those
-    // were support needs.
-    support: `${scope} AND ${FLAGGED} AND caresignalOutcome = "support"`,
-    // ANDed with FLAGGED like every other figure. Crisis implies flagged
-    // today, but this keeps all counts on the same rule (review item 9).
-    crisis: `${scope} AND ${FLAGGED} AND caresignalCrisis = "true"`,
-    pending: `${scope} AND ${FLAGGED} AND ${status('pending')}`,
-    confirmed: `${scope} AND ${FLAGGED} AND ${status('confirmed')}`,
-    dismissed: `${scope} AND ${FLAGGED} AND ${status('dismissed')}`,
+    // were support needs. Not in periodQueries, so the compliance report
+    // (issue #46) runs the same searches as before.
+    support: `${scope} AND ${FLAGGED} AND ${SUPPORT}`,
     // The wide bound, not the period (see WAITING_DAYS).
     waiting: `${wide} AND ${ESCALATED} AND ${status('pending')}`,
+    ...categories,
   };
-  for (const category of CATEGORY_KEYS) {
-    queries[`category:${category}`] = `${scope} AND ${FLAGGED} AND ${inCategory(category)}`;
-  }
-  return queries;
 };
 
 /**
@@ -323,7 +354,15 @@ export const retryWaitMs = (response, nowMs = Date.now()) => {
 // The Jira calls and error handling that the gadget's resolvers and the Rovo
 // actions (../rovo/insights.js) share. `source` names the caller in the logs
 // ("dashboard" or "Rovo").
-const dashboardJira = ({ requestJira, logger, sleep, source }) => {
+// Thrown when a 429 retry is skipped because its wait would cross the
+// caller's deadline (the compliance report, issue #46). Tagged so the report
+// can count the figure as timed out rather than failed.
+export const DEADLINE_CODE = 'caresignal-deadline';
+export const isDeadlineError = (error) => Boolean(error) && error.code === DEADLINE_CODE;
+const deadlineError = (name) =>
+  Object.assign(new Error(`${name} skipped its 429 retry: the report reached its time limit`), { code: DEADLINE_CODE });
+
+const dashboardJira = ({ requestJira, logger, sleep, source, retryAllowed = () => true }) => {
   // Log a failed figure without the JQL (it holds the project key) or any
   // ticket content. A routine 4xx (for example a project the user cannot
   // see, which Jira reports as a JQL error) is not logged; a 429, a 5xx and
@@ -337,17 +376,22 @@ const dashboardJira = ({ requestJira, logger, sleep, source }) => {
     return null;
   };
 
-  // One POST, retried once on a 429 after a short, capped wait (review
+  // One request, retried once on a 429 after a short, capped wait (review
   // item 3). The retry is logged with the figure's name and the wait only.
-  const post = async (name, path, body) => {
-    const init = POST_JSON(body);
+  // `retryAllowed(waitMs)` false (the report's deadline would pass during
+  // the wait) skips the retry and throws a deadline error instead.
+  const request = async (name, path, init) => {
     const response = await requestJira(path, init);
     if (!response || response.status !== 429) return response;
     const waitMs = retryWaitMs(response);
+    if (!retryAllowed(waitMs)) throw deadlineError(name);
     logger.error(`CareSignal ${source}: ${name} rate limited (HTTP 429), retrying once in ${waitMs} ms`);
     await sleep(waitMs);
     return requestJira(path, init);
   };
+
+  const post = (name, path, body) => request(name, path, POST_JSON(body));
+  const get = (name, path) => request(name, path, { method: 'GET', headers: { Accept: 'application/json' } });
 
   const search = async (name, body) => {
     const response = await post(name, SEARCH_PATH, body);
@@ -355,7 +399,41 @@ const dashboardJira = ({ requestJira, logger, sleep, source }) => {
     return (await response.json()) || {};
   };
 
-  return { fail, post, search };
+  // Pages through a search (the enhanced search's nextPageToken) until `cap`
+  // issues, in pages of at most `pageSize`. Resolves to { issues, capped }:
+  // `capped` is true when Jira had more than `cap`, so a cap is never silent.
+  // A failed page throws; the caller decides what that figure shows.
+  //
+  // `stop()` (the compliance report's deadline) is checked before every
+  // page. Once it is true, or a page's 429 retry was skipped for the
+  // deadline, paging ends with what was read so far and the result also has
+  // `timedOut: true` (and `capped: true`: there may be more).
+  const searchPages = async (name, body, { cap, pageSize, stop = () => false }) => {
+    const issues = [];
+    let nextPageToken;
+    let more = true;
+    while (more && issues.length < cap) {
+      if (stop()) return { issues: issues.slice(0, cap), capped: true, timedOut: true };
+      let page;
+      try {
+        page = await search(name, {
+          ...body,
+          maxResults: Math.min(pageSize, cap - issues.length),
+          ...(nextPageToken ? { nextPageToken } : {}),
+        });
+      } catch (error) {
+        if (isDeadlineError(error)) return { issues: issues.slice(0, cap), capped: true, timedOut: true };
+        throw error;
+      }
+      const found = Array.isArray(page.issues) ? page.issues : [];
+      issues.push(...found);
+      nextPageToken = typeof page.nextPageToken === 'string' ? page.nextPageToken : null;
+      more = Boolean(nextPageToken) && page.isLast !== true && found.length > 0;
+    }
+    return { issues: issues.slice(0, cap), capped: more };
+  };
+
+  return { fail, post, get, search, searchPages };
 };
 
 const checkDeps = (name, requestJira) => {
@@ -379,17 +457,29 @@ const checkDeps = (name, requestJira) => {
  *   decision(config, category)  { medianMs, sample, capped } for decided
  *                               tickets (in one category, if one is given),
  *                               or null.
+ *   get(name, path)             a GET, retried once on a 429 (throws
+ *                               nothing itself; check `response.ok`);
+ *   searchPages(name, body, { cap, pageSize, stop })
+ *                               { issues, capped, timedOut? }; throws on
+ *                               failure;
+ *   fail(name, error)           logs a failure and gives null.
  *
- * @param {object} deps  Same as createDashboardResolver.
+ * The compliance report (issue #46) uses the last three.
+ *
+ * @param {object} deps  Same as createDashboardResolver, plus
+ * @param {Function} [deps.retryAllowed]  (waitMs) => boolean: false skips a
+ *   429 retry and throws a deadline error (isDeadlineError). Always true by
+ *   default; the compliance report passes its deadline.
  */
 export const createDashboardQueries = ({
   requestJira,
   logger = console,
   sleep = defaultSleep,
   source = 'dashboard',
+  retryAllowed,
 } = {}) => {
   checkDeps('createDashboardQueries', requestJira);
-  const { fail, post, search } = dashboardJira({ requestJira, logger, sleep, source });
+  const { fail, post, get, search, searchPages } = dashboardJira({ requestJira, logger, sleep, source, retryAllowed });
 
   // Resolves to { count, status }: status is the HTTP status of a failed
   // call (or null), so the caller can spot "every count was a 400".
@@ -420,15 +510,8 @@ export const createDashboardQueries = ({
   const projectFound = async (projectKey) => {
     const path = projectPath(projectKey);
     if (!path) return false;
-    const init = { method: 'GET', headers: { Accept: 'application/json' } };
     try {
-      let response = await requestJira(path, init);
-      if (response && response.status === 429) {
-        const waitMs = retryWaitMs(response);
-        logger.error(`CareSignal ${source}: project lookup rate limited (HTTP 429), retrying once in ${waitMs} ms`);
-        await sleep(waitMs);
-        response = await requestJira(path, init);
-      }
+      const response = await get('project lookup', path);
       if (response.ok) return true;
       if (response.status === 404 || response.status === 403) return false;
       throw httpError('Looking up the project', response.status);
@@ -453,30 +536,23 @@ export const createDashboardQueries = ({
     const jql = decidedJql(config, category);
     if (!jql) return null;
     try {
-      const issues = [];
-      let nextPageToken;
-      let more = true;
-      while (more && issues.length < DECISION_CAP) {
-        const body = await search('decision time', {
-          jql,
-          fields: ['created'],
-          properties: [PROPERTY_KEY],
-          maxResults: Math.min(DECISION_PAGE_SIZE, DECISION_CAP - issues.length),
-          ...(nextPageToken ? { nextPageToken } : {}),
-        });
-        const page = Array.isArray(body.issues) ? body.issues : [];
-        issues.push(...page);
-        nextPageToken = typeof body.nextPageToken === 'string' ? body.nextPageToken : null;
-        more = Boolean(nextPageToken) && body.isLast !== true && page.length > 0;
-      }
-      const times = decisionTimes(issues.slice(0, DECISION_CAP));
-      return { medianMs: median(times), sample: times.length, capped: more };
+      const { issues, capped } = await searchPages(
+        'decision time',
+        { jql, fields: ['created'], properties: [PROPERTY_KEY] },
+        { cap: DECISION_CAP, pageSize: DECISION_PAGE_SIZE }
+      );
+      const times = decisionTimes(issues);
+      return { medianMs: median(times), sample: times.length, capped };
     } catch (error) {
       return fail('decision time', error);
     }
   };
 
-  return { count, projectFound, oldest, decision };
+  // `get` and `searchPages` are for the compliance report (issue #46,
+  // ../report/source.js), so it shares the 429 retry, the paging and the
+  // error logging instead of copying them. Both throw on failure; `fail`
+  // turns an error into null (and rethrows the consent error).
+  return { count, projectFound, oldest, decision, get, searchPages, fail };
 };
 
 /**

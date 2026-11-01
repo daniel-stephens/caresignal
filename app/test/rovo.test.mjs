@@ -540,7 +540,9 @@ describe('data minimisation', () => {
 describe('manifest', () => {
   const manifest = yaml.load(readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8'));
   const [agent] = manifest.modules['rovo:agent'];
-  const actions = manifest.modules.action;
+  // The agent's actions. The MCP tools (issue #47) are actions too; they
+  // are checked in mcp.test.mjs.
+  const actions = manifest.modules.action.filter((a) => !a.key.startsWith('caresignal_'));
   const entrySource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
 
   test('one CareSignal Insights agent, with the demo question as a starter', () => {
