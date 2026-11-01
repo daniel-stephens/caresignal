@@ -159,6 +159,32 @@ So "last month" is the last 30 days, not the previous calendar month, and the an
 
 **How it works.** The `rovo:agent` module and three `action` modules are in `app/manifest.yml`; each action has its own Forge function in `app/src/rovo/`, because the Forge docs do not say whether a function is told which action called it. The actions reuse the gadget's code: `get-overview` calls the gadget's `getDashboard` resolver, and the other two use its query builders and query functions (`createDashboardQueries` in `app/src/resolvers/dashboard.js`), with the same retry on HTTP 429. The category median adds the category's clause to the gadget's decided-ticket JQL. The actions are read-only (`actionVerb: GET`), need only `read:jira-work`, and add no scope; they run on Forge functions, so the app stays eligible for Runs on Atlassian. Rovo must be enabled on the site.
 
+## MCP tools
+
+The same figures are also available as **MCP tools**, so a team lead can ask from an MCP client such as Claude, or from a custom agent in Rovo Studio, as well as from the CareSignal Insights agent. CareSignal uses Forge's `rovo:mcp` module, which Atlassian lists as **Preview** (supported, but it may change at shorter notice).
+
+| Tool | Inputs | Gives (same as) |
+|---|---|---|
+| `caresignal_overview` | `period` (7, 30 or 90; default 30), `projectKey` (optional) | flagged, escalated and crisis counts, flagged per category, review status and dismiss rate (`get-overview`) |
+| `caresignal_category_stats` | `category` (required: `medical`, `bereavement`, `financial`, `disability`, `abuse` or `scams`), `period`, `projectKey` | flagged count and median time to decision for one category (`get-category-stats`) |
+| `caresignal_review_backlog` | `projectKey` (optional) | escalated tickets waiting for review, and the oldest one's key and age; tickets created in the last 12 months (`get-review-backlog`) |
+
+`period` is a number of days counted back from now (tickets **created** in that period): 7, 30 or 90 (as a number), default 30. `projectKey` is a Jira project key such as `ES` (an uppercase letter, then uppercase letters, digits or `_`), not a project name; leave it out for every service desk project you can see. Each tool returns JSON text: `{ ok, scope, figures, notes }`, or `{ ok: false, error, message }` for a bad input or a project you can't see. All three are read-only; no tool changes a ticket.
+
+**Connecting a client** (as the Forge docs describe it; third-party clients are Preview):
+
+1. A site or org admin turns the tools on. External MCP access is off by default: in **Atlassian Administration**, open **Apps > Sites >** your site **> Connected apps**, select **CareSignal**, and under **Tools** turn on the tools to expose. This is per site.
+2. Add CareSignal's MCP server to your client: `https://mcp.atlassian.com/forge/5b9e2e81-0c6b-4cae-9900-0fa45d45343f` (the UUID is the app ID in `app/manifest.yml`). For example, in Claude Code: `claude mcp add --transport http caresignal https://mcp.atlassian.com/forge/5b9e2e81-0c6b-4cae-9900-0fa45d45343f`, then `/mcp` to connect.
+3. The client opens an Atlassian consent screen. Choose your site (only sites with CareSignal installed and the tools turned on are listed), review the scopes and tools, and approve.
+
+In Rovo Studio, create or edit a custom agent and add the CareSignal tools under **Connected apps**.
+
+Atlassian notes a known issue: from a third-party client, a tool that runs as the user can fail unless you have a consent entry for the app in your Atlassian account's [Connected apps](https://id.atlassian.com/manage-profile/apps). The docs don't say how to get one. Allowing CareSignal access in Jira should create it, so if a tool fails this way, open the CareSignal overview gadget in Jira once, choose **Allow access** if asked, and try again (not yet checked on a live site). Atlassian's suggested workaround is to run the tools as the app; CareSignal does not, because then a lead could count tickets they cannot browse.
+
+**Data rules.** The same as the gadget and the Rovo agent. Each tool runs as the person calling it (`asUser()`), so Jira only counts tickets they can browse, and a project they can't see gets "not found, or you can't see it" and no figures. Outputs hold counts, ticket keys and durations only: no quotes, summaries, customer names or comment text. A figure whose query failed is "couldn't get this figure", never 0, and every answer has a `scope` saying which project and period it covers.
+
+**How it works.** The `rovo:mcp` module in `app/manifest.yml` lists three `action` modules (`caresignal_*`), each with its own Forge function. `app/src/rovo/mcp.js` wraps the Rovo agent's code in `app/src/rovo/insights.js`, so a tool and the matching agent action give the same answer for the same input (checked in `app/test/mcp.test.mjs`); the only difference is that a tool returns the answer as JSON text. The tools have their own actions, with descriptions and inputs written for any client's model, so the CareSignal Insights agent and its actions are unchanged. They need only `read:jira-work` and add no scope, and run on Forge functions, so the app stays eligible for Runs on Atlassian.
+
 ## My support preferences (customer portal)
 
 CareSignal guesses at needs from what customers write. The more respectful way is to ask. In the help centre, customers can tell us how they want to be supported, in their own words and in their own time, and they can change it or delete it whenever they like ("tell us once"). The customer UI never says "flagged", "detected", "vulnerable" or "risk": it talks about support and preferences. Nothing is pre-ticked, everything is optional, and the tests check the wording (including GOV.UK style: no contractions such as "don't").

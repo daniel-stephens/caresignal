@@ -17,9 +17,21 @@
 
 import { userRequester } from '../resolvers/index.js';
 import { createInsightsActions } from './insights.js';
+import { createMcpTools } from './mcp.js';
 
 const actions = createInsightsActions({ requestJira: userRequester() });
 
 export const overviewAction = (payload) => actions.getOverview(payload);
 export const categoryStatsAction = (payload) => actions.getCategoryStats(payload);
 export const reviewBacklogAction = (payload) => actions.getReviewBacklog(payload);
+
+// The same insights as MCP tools (issue #47; see the `rovo:mcp` module in
+// manifest.yml and ./mcp.js), also as the person calling the tool. The
+// Forge "Read Jira issues with a Rovo MCP tool" tutorial calls
+// api.asUser() from an MCP tool function in the same way. Each tool has its
+// own function entry, like the actions above.
+const tools = createMcpTools({ requestJira: userRequester() });
+
+export const overviewTool = (payload) => tools.caresignal_overview(payload);
+export const categoryStatsTool = (payload) => tools.caresignal_category_stats(payload);
+export const reviewBacklogTool = (payload) => tools.caresignal_review_backlog(payload);
