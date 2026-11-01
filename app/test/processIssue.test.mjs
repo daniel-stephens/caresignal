@@ -602,6 +602,61 @@ describe('processIssue', () => {
   });
 });
 
+// --- Priority Services Register (issue #25) -----------------------------------
+
+describe('processIssue: Priority Services Register suggestions', () => {
+  test('stores PSR suggestions with the quote behind each, and lists them in the note', async () => {
+    const jira = fakeJira({
+      description: adf('I am on oxygen at home and my husband passed away last week. I cannot pay the bill.'),
+    });
+    await run(jira);
+    const prop = jira.state.property;
+    assert.equal(prop.version, 3);
+    assert.ok(Array.isArray(prop.psr));
+    const needs = prop.psr.map((p) => p.need);
+    assert.ok(needs.includes('Oxygen use'));
+    assert.ok(needs.includes('Temporary – Life changes (such as recent bereavement or redundancy)'));
+    for (const p of prop.psr) {
+      assert.equal(typeof p.why, 'string');
+      // Every quote is one of the stored evidence quotes, never new text.
+      assert.ok(prop.signals.some((s) => s.evidence.includes(p.why)));
+      // No code numbers until two official sources agree (see psr.js).
+      assert.equal(p.code, undefined);
+    }
+
+    const note = callsTo(jira, 'POST', /comment/)[0].body.body;
+    assert.match(note, /Possible Priority Services Register needs to discuss with the customer \(only register with their consent\): .*Oxygen use/);
+    // One line only.
+    assert.equal(note.split('\n').filter((l) => l.includes('Priority Services Register')).length, 1);
+  });
+
+  test('a ticket with no PSR need stores an empty list and the note has no PSR line', async () => {
+    const jira = fakeJira({ description: adf('I am in arrears and the bailiffs have written to me.') });
+    await run(jira);
+    assert.deepEqual(jira.state.property.psr, []);
+    const note = callsTo(jira, 'POST', /comment/)[0].body.body;
+    assert.doesNotMatch(note, /Priority Services Register/);
+  });
+
+  test('a clear ticket stores an empty list', async () => {
+    const jira = fakeJira({ description: adf('Please update my email address.') });
+    await run(jira);
+    assert.deepEqual(jira.state.property.psr, []);
+  });
+
+  test('the PSR line escapes wiki markup in need names', () => {
+    const signal = { category: 'medical', label: 'Medical', confidence: 'high', crisis: false, evidence: ['x'] };
+    const text = buildNoteText([signal], { psr: [{ need: 'Oxygen *use* [x] -y-', why: 'x' }, { need: 'Blind', why: 'y' }] });
+    assert.match(text, /: Oxygen \\\*use\\\* \\\[x\\\] \\-y\\-; Blind$/m);
+    // The line is never a bullet, so it cannot be mistaken for a signal.
+    assert.doesNotMatch(text, /^\* .*Priority Services Register/m);
+    // No psr, or an empty or broken one, adds no line.
+    for (const psr of [undefined, [], 'nope', [null, { need: '' }]]) {
+      assert.doesNotMatch(buildNoteText([signal], { psr }), /Priority Services Register/);
+    }
+  });
+});
+
 // --- LLM wiring ---------------------------------------------------------------
 
 describe('processIssue with the Forge LLM', () => {

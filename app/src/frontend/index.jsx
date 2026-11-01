@@ -37,11 +37,19 @@ import {
   decisionText,
   panelBody,
   noticeFor,
+  PSR_TITLE,
+  PSR_INTRO_TEXT,
+  PSR_CONSENT_TEXT,
+  PSR_COPY_TITLE,
+  PSR_COPY_HELP,
+  psrDisplay,
 } from './view.js';
 
 // Links the "Suggested reply" heading to the text area, so a screen reader
 // reads the heading as the field's name.
 const REPLY_HEADING_ID = 'caresignal-reply-heading';
+// The same for the "Copy PSR summary" heading and its text area.
+const PSR_SUMMARY_HEADING_ID = 'caresignal-psr-summary-heading';
 
 // Call a resolver and always get { ok, ... } back, even if invoke rejects.
 const call = async (name, payload) => {
@@ -83,6 +91,52 @@ const SignalItem = ({ signal }) => {
       ))}
       {shown.note ? <Text>{shown.note}</Text> : null}
       {shown.emptyText ? <Text color="color.text.subtle">{shown.emptyText}</Text> : null}
+    </Stack>
+  );
+};
+
+// Priority Services Register suggestions (issue #25): each suggested need
+// with the quote behind it, the consent line, and a read-only text area with
+// a summary the agent can copy into their CRM. Nothing is shown when there
+// are no suggestions.
+const PsrSection = ({ view }) => {
+  const items = psrDisplay(view);
+  if (items.length === 0) return null;
+  return (
+    <Stack space="space.100">
+      <Heading size="small">{PSR_TITLE}</Heading>
+      <Text color="color.text.subtle">{PSR_INTRO_TEXT}</Text>
+      {items.map((item) => (
+        <Stack key={item.key} space="space.050">
+          <Strong>{item.need}</Strong>
+          {item.why ? (
+            <Text>
+              {item.prefix ? `${item.prefix}: ` : ''}
+              <Em>“{item.why}”</Em>
+            </Text>
+          ) : null}
+        </Stack>
+      ))}
+      <SectionMessage appearance="information">
+        <Text>{PSR_CONSENT_TEXT}</Text>
+      </SectionMessage>
+      {view.psrSummary ? (
+        <Stack space="space.050">
+          <Heading size="xsmall" id={PSR_SUMMARY_HEADING_ID}>
+            {PSR_COPY_TITLE}
+          </Heading>
+          <TextArea
+            aria-labelledby={PSR_SUMMARY_HEADING_ID}
+            value={view.psrSummary}
+            isReadOnly
+            minimumRows={4}
+            resize="vertical"
+          />
+          <Text size="small" color="color.text.subtle">
+            {PSR_COPY_HELP}
+          </Text>
+        </Stack>
+      ) : null}
     </Stack>
   );
 };
@@ -151,6 +205,8 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
           </List>
         </Stack>
       ) : null}
+
+      <PsrSection view={view} />
 
       {view.reply ? (
         <Stack space="space.100">

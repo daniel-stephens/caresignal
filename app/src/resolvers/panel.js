@@ -34,6 +34,7 @@
 // guidance wording shows on old tickets too.
 
 import { buildGuidance, CRISIS_STEP } from '../detection/guidance.js';
+import { suggestPsr, cleanPsr, psrSummaryText } from '../detection/psr.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 import {
   processIssue as defaultProcessIssue,
@@ -232,7 +233,12 @@ export const buildView = (property, { state } = {}) => {
   if (signals.length === 0) {
     return { state: STATE.CLEAR, detectedAt: property.detectedAt || null, revision: revisionOf(property) };
   }
-  const guidance = buildGuidance(signals);
+  // Priority Services Register suggestions (issue #25). A property stored
+  // before #25 has no `psr`, so they are worked out from its stored signals
+  // (the matching is deterministic, so this gives what processIssue would
+  // have stored).
+  const psr = cleanPsr(property.psr) ?? suggestPsr(signals);
+  const guidance = buildGuidance(signals, { psr });
   const crisis = isTrue(property.crisis) || guidance.crisis;
   return {
     state: STATE.SIGNALS,
@@ -249,6 +255,10 @@ export const buildView = (property, { state } = {}) => {
     signals,
     nextSteps: guidance.nextSteps,
     reply: guidance.reply,
+    // [{ need, why, summary? }] and the text for "Copy PSR summary" ('' when
+    // there are no suggestions).
+    psr,
+    psrSummary: psrSummaryText(psr),
     detectedAt: property.detectedAt || null,
     decidedBy: property.decidedBy || null,
     decidedAt: property.decidedAt || null,

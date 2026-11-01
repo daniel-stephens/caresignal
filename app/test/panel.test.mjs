@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { detectSignals } from '../src/detection/rules.js';
 import { buildGuidance, CRISIS_STEP, MODERATED_STEP } from '../src/detection/guidance.js';
 import { detect } from '../src/detection/index.js';
+import { suggestPsr } from '../src/detection/psr.js';
 import { signalDisplay, crisisBanner } from '../src/frontend/view.js';
 import { PROPERTY_KEY } from '../src/processing/processIssue.js';
 import {
@@ -224,7 +225,9 @@ describe('buildView', () => {
   test('signals come with guidance built from the stored signals', () => {
     const property = storedProperty(MEDICAL);
     const view = buildView(property);
-    const guidance = buildGuidance(property.signals);
+    // This stored property has no `psr` (as before issue #25), so the panel
+    // works the PSR suggestions out from the signals.
+    const guidance = buildGuidance(property.signals, { psr: suggestPsr(property.signals) });
     assert.equal(view.state, STATE.SIGNALS);
     assert.equal(view.status, 'pending');
     assert.equal(view.crisis, false);

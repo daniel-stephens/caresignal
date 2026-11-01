@@ -56,6 +56,16 @@ export const CRISIS_REPLY =
   'You don\'t have to deal with this on your own. Samaritans are there to listen any time, day or night. ' +
   'We\'d like to help with your account too. Is now a good time for us to talk?';
 
+// Added as the last paragraph of the suggested reply when there are Priority
+// Services Register suggestions (see ./psr.js). It offers the register as an
+// option, says nothing about why, and makes clear it is the customer's
+// choice. Never added to a crisis reply, or when abuse was found (the abuse
+// reply must stay neutral in case someone else reads it).
+export const PSR_REPLY =
+  'If it would help, we can add your household to our free Priority Services Register, ' +
+  'which gives extra support such as advance notice of planned power cuts. ' +
+  'We\'ll only do this if you\'d like us to, so just let us know.';
+
 // Per-category guidance. Each reply is the body only: buildGuidance adds the
 // greeting, and the agent's own sign-off is added when they send it.
 export const GUIDANCE = {
@@ -184,8 +194,14 @@ const isConfident = (s) => s.confidence !== 'low';
  * merged into a signal the rules really found (it has evidence), that
  * category's steps and reply stay, but the crisis step is still
  * MODERATED_STEP and there is still no CRISIS_REPLY.
+ *
+ * Priority Services Register: pass `psr` (the suggestions from ./psr.js).
+ * When there is at least one, STEP_PSR is added to the next steps (if it is
+ * not there already), and PSR_REPLY is added as the last paragraph of the
+ * reply. PSR_REPLY is never added when any signal has the crisis flag
+ * (including a blocked AI check) or when abuse was found.
  */
-export const buildGuidance = (signals, { customerName } = {}) => {
+export const buildGuidance = (signals, { customerName, psr } = {}) => {
   // Accept signal objects or plain category keys; ignore unknown categories
   // and anything that is not a list.
   const all = (Array.isArray(signals) ? signals : [])
@@ -209,8 +225,12 @@ export const buildGuidance = (signals, { customerName } = {}) => {
     }
   }
 
+  const hasPsr = Array.isArray(psr) && psr.length > 0 && found.length > 0;
+  if (hasPsr && !nextSteps.includes(STEP_PSR)) nextSteps.push(STEP_PSR);
+
   const category = confident[0] || found[0] || null;
   const body = realCrisis && category !== 'abuse' ? CRISIS_REPLY : category && GUIDANCE[category].reply;
-  const reply = category ? `${greeting(customerName)}\n\n${body}` : '';
+  const offerPsr = hasPsr && !crisis && !found.includes('abuse');
+  const reply = category ? `${greeting(customerName)}\n\n${body}${offerPsr ? `\n\n${PSR_REPLY}` : ''}` : '';
   return { category, crisis, moderatedOnly, crisisStep, nextSteps, reply };
 };

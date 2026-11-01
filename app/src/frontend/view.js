@@ -161,6 +161,30 @@ export const noticeFor = (action, result) => {
   return { appearance: 'success', text: action === 'confirm' ? 'Signals confirmed.' : 'Signals dismissed.' };
 };
 
+// Priority Services Register section (issue #25). The intro and consent
+// lines live in ../detection/psr.js next to the matching, so the wording is
+// kept in one place.
+export { PSR_CONSENT_TEXT, PSR_INTRO_TEXT } from '../detection/psr.js';
+export const PSR_TITLE = 'Priority Services Register';
+export const PSR_COPY_TITLE = 'Copy PSR summary';
+export const PSR_COPY_HELP =
+  'Select all of the summary (Ctrl+A or Cmd+A) and paste it into your CRM. Nothing is registered automatically.';
+
+/**
+ * The PSR suggestions to show, from a panel view: [{ key, need, why, prefix }]
+ * where `prefix` is "Summary" for a quote from the ticket summary, or null.
+ * Returns [] when there are none (older views have no `psr` at all).
+ */
+export const psrDisplay = (view) =>
+  (Array.isArray(view && view.psr) ? view.psr : [])
+    .filter((p) => p && typeof p.need === 'string' && p.need)
+    .map((p, i) => ({
+      key: `${p.id || 'psr'}-${i}`,
+      need: p.need,
+      why: typeof p.why === 'string' ? p.why : '',
+      prefix: p.summary === true ? SUBJECT_PREFIX : null,
+    }));
+
 export const REPLY_HELP =
   'Edit the reply here, then select all of it (Ctrl+A or Cmd+A) and copy it into your response. Nothing is sent automatically.';
 
