@@ -168,5 +168,20 @@ export const dateWords = (date) => {
   return `${Number(match[3])} ${MONTHS[Number(match[2]) - 1]} ${match[1]}`;
 };
 
+/**
+ * Whole minutes as "45 min", "3 h 5 min" or "2 days 4 h", or null when it
+ * is not a whole number of minutes (0 or more). The report page shows
+ * response times this way (../frontend/reportView.js), and the Rovo action
+ * and MCP tool for response times (issue #54) use the same words, so an
+ * answer can be checked against the page.
+ */
+export const minutesWords = (minutes) => {
+  if (!Number.isInteger(minutes) || minutes < 0) return null;
+  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+  const days = Math.floor(minutes / (24 * 60));
+  return `${days} days ${Math.floor((minutes % (24 * 60)) / 60)} h`;
+};
+
 /** "1 Oct 2026 to 31 Oct 2026". */
 export const periodWords = ({ from, to }) => `${dateWords(from)} to ${dateWords(to)}`;
