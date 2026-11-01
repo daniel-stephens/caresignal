@@ -1,11 +1,16 @@
 modules:
+  # Agent panel. `jira:issuePanel` shows only in the Jira issue view (for
+  # JSM, the agent view), never in the customer portal: the Forge docs list
+  # it under modules "rendered on Jira Service Management Agent View", and
+  # portal customers can only reach modules that set `unlicensedAccess` with
+  # `customer`. Do not add `unlicensedAccess` here.
   jira:issuePanel:
-    - key: caresignal-hello-world-issue-panel
+    - key: caresignal-agent-panel
       resource: main
       resolver:
         function: resolver
       render: native
-      title: caresignal
+      title: CareSignal
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
   # Runs detection on every newly created issue. The handler itself skips
   # anything that is not a Jira Service Management (service_desk) project.
