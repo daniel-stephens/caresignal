@@ -49,6 +49,38 @@ modules:
         function: status-glance
       displayConditions:
         projectType: service_desk
+  # Team-lead overview on a Jira dashboard (issue #33). Counts of flagged,
+  # escalated and crisis tickets, the review status, the dismiss rate and
+  # the oldest escalated ticket waiting for review, for one project or all
+  # service desk projects, over 7, 30 or 90 days. Aggregates and ticket keys
+  # only, never ticket text.
+  #
+  # One UI Kit resource serves both the view and the edit mode
+  # (`render: native` on both, as the Forge jira:dashboardGadget docs say;
+  # the app checks `extension.entryPoint === 'edit'`). The edit mode saves
+  # the configuration with view.submit. The getDashboard resolver runs JQL
+  # counts as the signed-in user (`asUser()`), so a lead only ever counts
+  # tickets they can browse; see src/resolvers/dashboard.js.
+  #
+  # Scopes: search and approximate-count need only read:jira-work, which the
+  # app already has. Runs on Atlassian: a UI Kit module with a Forge function
+  # resolver (no `remote`, no egress) keeps the app eligible.
+  #
+  # Note: Atlassian has announced that jira:dashboardGadget will be
+  # deprecated by 17 May 2027 in favour of `dashboards:widget`. The issue asks
+  # for this module; moving to the new one is a later change.
+  jira:dashboardGadget:
+    - key: caresignal-overview
+      title: CareSignal overview
+      description: Vulnerable-customer signals in your service desk tickets, for team leads. Counts and ticket keys only.
+      thumbnail: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      resource: dashboard
+      render: native
+      resolver:
+        function: resolver
+      edit:
+        resource: dashboard
+        render: native
   # Runs detection on every newly created issue. The handler itself skips
   # anything that is not a Jira Service Management (service_desk) project.
   #
@@ -134,6 +166,8 @@ resources:
     path: src/frontend/index.jsx
   - key: status
     path: src/frontend/status.jsx
+  - key: dashboard
+    path: src/frontend/dashboard.jsx
 permissions:
   scopes:
     # Read issue fields, issue properties, edit metadata (the priorities this

@@ -74,10 +74,10 @@ describe('userRequester and appRequester', () => {
 });
 
 describe('defineResolvers', () => {
-  test('defines getPanel, decide, check and getHistory', () => {
+  test('defines getPanel, decide, check, getHistory and getDashboard', () => {
     const resolver = fakeResolver();
     defineResolvers(resolver, { requestJira: async () => ({}), appRequestJira: async () => ({}) });
-    assert.deepEqual(Object.keys(resolver.defs).sort(), ['check', 'decide', 'getHistory', 'getPanel']);
+    assert.deepEqual(Object.keys(resolver.defs).sort(), ['check', 'decide', 'getDashboard', 'getHistory', 'getPanel']);
   });
 
   test('getHistory runs its Jira calls through asUser only', async () => {
@@ -100,6 +100,22 @@ describe('defineResolvers', () => {
         ['user', 'POST'],
       ]
     );
+    assert.equal(api.calls.asApp, 0);
+  });
+
+  test('getDashboard runs its Jira calls through asUser only (issue #33)', async () => {
+    const api = mockApi((who, path) => {
+      if (path === '/rest/api/3/search/approximate-count') return response(200, { count: 2 });
+      if (path === '/rest/api/3/search/jql') return response(200, { issues: [], isLast: true });
+      return response(404, null);
+    });
+    const resolver = fakeResolver();
+    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), logger: { error() {} } });
+    const result = await resolver.defs.getDashboard({ payload: { days: 7 }, context: {} });
+    assert.equal(result.ok, true);
+    assert.equal(result.overview.flagged, 2);
+    assert.ok(api.calls.requests.length > 0);
+    assert.ok(api.calls.requests.every((r) => r.who === 'user' && r.init.method === 'POST'));
     assert.equal(api.calls.asApp, 0);
   });
 
