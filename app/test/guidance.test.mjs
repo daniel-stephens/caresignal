@@ -5,9 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CATEGORIES, detectSignals } from '../src/detection/rules.js';
-import { GUIDANCE, PRIORITY, CRISIS_STEP, buildGuidance } from '../src/detection/guidance.js';
+import { GUIDANCE, PRIORITY, CRISIS_STEP, CRISIS_REPLY, buildGuidance } from '../src/detection/guidance.js';
 
-const signal = (category, evidence = []) => ({ category, label: CATEGORIES[category], confidence: 'high', evidence });
+const signal = (category, evidence = [], extra = {}) => ({ category, label: CATEGORIES[category], confidence: 'high', crisis: false, evidence, ...extra });
 
 test('every category has next steps and a reply', () => {
   assert.deepEqual(Object.keys(GUIDANCE).sort(), Object.keys(CATEGORIES).sort());
@@ -51,7 +51,7 @@ test('missing or blank customer name falls back to "Hi there,"', () => {
 
 test('no signals, or only unknown categories, give empty guidance', () => {
   for (const signals of [[], undefined, null, [{ category: 'nonsense' }]]) {
-    assert.deepEqual(buildGuidance(signals), { category: null, nextSteps: [], reply: '' });
+    assert.deepEqual(buildGuidance(signals), { category: null, crisis: false, nextSteps: [], reply: '' });
   }
 });
 
@@ -64,6 +64,9 @@ test('works with real detectSignals output', () => {
   const result = buildGuidance(signals, { customerName: 'Jo' });
   assert.equal(result.category, 'bereavement');
   assert.ok(result.nextSteps.some((s) => s.includes('StepChange')));
+  // Review item 8: bereavement and financial share one "pause" step.
+  assert.equal(result.nextSteps.filter((s) => /^Pause\b/.test(s)).length, 1);
+  assert.equal(result.nextSteps.filter((s) => /collections/i.test(s)).length, 1);
 });
 
 test('replies never label the customer', () => {
@@ -95,22 +98,25 @@ test('category next steps cover UK practice', () => {
   assert.match(all('medical'), /disconnected/);
   assert.match(all('medical'), /medical equipment/);
   assert.match(all('bereavement'), /specialist bereavement team/);
-  assert.match(all('bereavement'), /Pause bills and collections/);
+  assert.match(all('bereavement'), /Pause collections/);
+  assert.match(all('bereavement'), /Hold off sending new bills/);
   assert.match(all('bereavement'), /Do not ask for documents/);
   assert.match(all('financial'), /Pause collections/);
   assert.match(all('financial'), /payment plan/);
   for (const org of ['StepChange', 'National Debtline', 'Citizens Advice']) assert.match(all('financial'), new RegExp(org));
   assert.match(all('scams'), /Stop any pending account changes or payments/);
   assert.match(all('scams'), /contact details already held/);
-  assert.match(all('scams'), /Action Fraud/);
+  assert.match(all('scams'), /Report Fraud \(the service that replaced Action Fraud\)/);
+  assert.match(all('scams'), /Police Scotland/);
   assert.match(all('scams'), /trusted person/);
   assert.match(all('disability'), /communication needs/);
   assert.match(all('disability'), /Priority Services Register/);
   assert.match(all('disability'), /reasonable adjustments/);
 });
 
-test('crisis step comes first when medical evidence mentions suicide or self-harm', () => {
-  const crisis = buildGuidance([signal('financial'), signal('medical', ['Some days I don\'t want to be here anymore.'])]);
+test('crisis step comes first when a signal has the crisis flag', () => {
+  const crisis = buildGuidance([signal('financial'), signal('medical', [], { crisis: true })]);
+  assert.equal(crisis.crisis, true);
   assert.equal(crisis.nextSteps[0], CRISIS_STEP);
   assert.match(CRISIS_STEP, /Samaritans/);
   assert.match(CRISIS_STEP, /24\/7/);
@@ -118,16 +124,101 @@ test('crisis step comes first when medical evidence mentions suicide or self-har
   const fromText = buildGuidance(detectSignals('I have thought about self-harm since the bills started.'));
   assert.equal(fromText.nextSteps[0], CRISIS_STEP);
 
-  const noCrisis = buildGuidance([signal('medical', ['I am on dialysis at home.'])]);
-  assert.ok(!noCrisis.nextSteps.includes(CRISIS_STEP));
+  // The flag decides, not the evidence text.
+  const noFlag = buildGuidance([signal('medical', ['I want to end my life'])]);
+  assert.equal(noFlag.crisis, false);
+  assert.ok(!noFlag.nextSteps.includes(CRISIS_STEP));
+});
 
-  // Only medical evidence triggers it.
-  const otherCategory = buildGuidance([signal('financial', ['I want to end my life'])]);
-  assert.ok(!otherCategory.nextSteps.includes(CRISIS_STEP));
+test('crisis is found even when the crisis sentence comes after two medical sentences (review items 1 and 4)', () => {
+  for (const text of [
+    "I'm in hospital. I have cancer. I want to end my life.",
+    "I'm in hospital. I've had a stroke. I don’t want to be here anymore.",
+    "I'm on dialysis. I'm seriously ill. I want to die.",
+  ]) {
+    const result = buildGuidance(detectSignals(text));
+    assert.equal(result.crisis, true, text);
+    assert.equal(result.nextSteps[0], CRISIS_STEP, text);
+    assert.match(result.reply, /Samaritans/, text);
+  }
+});
+
+test('crisis step covers immediate danger (review item 3)', () => {
+  assert.match(CRISIS_STEP, /immediate risk to life, contact the emergency services/);
+});
+
+test('crisis reply replaces the routine reply, except for abuse (review item 2)', () => {
+  const result = buildGuidance([signal('medical', [], { crisis: true }), signal('financial')], { customerName: 'Sam' });
+  assert.equal(result.category, 'medical');
+  assert.equal(result.reply, `Hi Sam,\n\n${CRISIS_REPLY}`);
+  assert.match(CRISIS_REPLY, /Samaritans/);
+  assert.doesNotMatch(CRISIS_REPLY, /supply|equipment|bill|payment/i);
+  assert.doesNotMatch(CRISIS_REPLY, /\d/);
+  assert.ok(CRISIS_REPLY.length < 300, 'crisis reply is short');
+
+  // The abuse reply stays, because it is the only one safe if someone else reads it.
+  const abuse = buildGuidance([signal('abuse'), signal('medical', [], { crisis: true })]);
+  assert.equal(abuse.category, 'abuse');
+  assert.equal(abuse.reply, `Hi there,\n\n${GUIDANCE.abuse.reply}`);
+  assert.equal(abuse.nextSteps[0], CRISIS_STEP);
+});
+
+test('a low confidence signal does not pick the reply over a confident one (review item 5)', () => {
+  const sick = buildGuidance(detectSignals("I'm sick of waiting. I can't pay this bill."));
+  assert.equal(sick.category, 'financial');
+  assert.doesNotMatch(sick.reply, /medical equipment/);
+  // Low confidence next steps are still listed.
+  assert.ok(sick.nextSteps.some((s) => /medical equipment/.test(s)));
+
+  const death = buildGuidance(detectSignals("This is the death of customer service. I can't afford to pay."));
+  assert.equal(death.category, 'financial');
+  assert.doesNotMatch(death.reply, /sorry for your loss/);
+
+  // Priority still holds inside a confidence tier, and low wins when it is all there is.
+  assert.equal(buildGuidance([signal('scams', [], { confidence: 'low' }), signal('medical', [], { confidence: 'low' })]).category, 'medical');
+  assert.equal(buildGuidance([signal('medical', [], { confidence: 'low' }), signal('disability', [], { confidence: 'medium' })]).category, 'disability');
+});
+
+test('abuse and scams next steps do not contradict each other (review item 6)', () => {
+  const both = buildGuidance(detectSignals('I was scammed and my husband controls all my money.'));
+  assert.equal(both.category, 'abuse');
+  const verify = both.nextSteps.filter((s) => /contact details already held/.test(s));
+  assert.equal(verify.length, 1);
+  assert.match(verify[0], /unless those details may be shared with someone else/);
+
+  const scamsOnly = buildGuidance([signal('scams')]);
+  assert.ok(scamsOnly.nextSteps.some((s) => /contact details already held/.test(s) && !/unless/.test(s)));
+});
+
+test('scams reply does not presume a scam or that the customer cannot cope (review item 7)', () => {
+  const { reply } = buildGuidance(detectSignals("I don't understand my bill"));
+  assert.match(reply, /step by step/);
+  assert.doesNotMatch(reply, /out of the blue|cold call|fraud|contacts you/i);
+  assert.doesNotMatch(reply, /we can look at setting that up/);
+});
+
+test('unexpected input does not throw', () => {
+  for (const signals of ['abuse', { category: 'abuse' }, 42, [null, 7, 'nonsense', { category: 'toString' }], [{ category: 'medical', evidence: 'a string' }]]) {
+    assert.doesNotThrow(() => buildGuidance(signals));
+  }
+  assert.equal(buildGuidance('abuse').category, null);
+  assert.equal(buildGuidance([{ category: 'medical', evidence: 'a string' }]).category, 'medical');
+});
+
+test('abuse next steps signpost support by name only', () => {
+  const all = GUIDANCE.abuse.nextSteps.join(' ');
+  assert.match(all, /National Domestic Abuse Helpline \(run by Refuge\)/);
+  assert.match(all, /Surviving Economic Abuse/);
+  assert.match(all, /confirmed is safe/);
+});
+
+test('replies soften small promises', () => {
+  assert.match(GUIDANCE.abuse.reply, /we'll do our best to stick to that/);
+  assert.doesNotMatch(GUIDANCE.bereavement.reply, /no rush with anything/);
 });
 
 test('no phone numbers anywhere in guidance', () => {
-  const text = [CRISIS_STEP, ...Object.values(GUIDANCE).flatMap((g) => [g.reply, ...g.nextSteps])].join('\n');
+  const text = [CRISIS_STEP, CRISIS_REPLY, ...Object.values(GUIDANCE).flatMap((g) => [g.reply, ...g.nextSteps])].join('\n');
   // Any run of 3+ digits (allowing spaces/dashes) would look like a number.
   assert.doesNotMatch(text, /\d[\d\s-]{2,}\d/);
   assert.doesNotMatch(text, /\b(0800|0808|116 ?123|999|111)\b/);
