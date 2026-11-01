@@ -27,6 +27,7 @@ import {
   REPLY_HELP,
   NOT_CHECKED_TEXT,
   CHECKING_TEXT,
+  CRISIS_TITLE,
   DECISION_HELP,
   statusLozenge,
   signalDisplay,
@@ -67,11 +68,17 @@ const SignalItem = ({ signal }) => {
       <Inline space="space.100" alignBlock="center" shouldWrap>
         <Strong>{shown.title}</Strong>
         {shown.confidence ? <Lozenge appearance={shown.confidence.appearance}>{shown.confidence.text}</Lozenge> : null}
-        {shown.crisis ? <Lozenge appearance="removed" isBold>Possible risk to life</Lozenge> : null}
+        {shown.crisis ? <Lozenge appearance="removed" isBold>{CRISIS_TITLE}</Lozenge> : null}
       </Inline>
       {shown.evidence.map((quote, i) => (
         <Text key={i}>
           <Em>“{quote}”</Em>
+        </Text>
+      ))}
+      {/* A quote from the ticket summary, not the description. */}
+      {shown.subjectEvidence.map((quote, i) => (
+        <Text key={`subject-${i}`}>
+          {shown.subjectPrefix}: <Em>“{quote}”</Em>
         </Text>
       ))}
       {shown.note ? <Text>{shown.note}</Text> : null}

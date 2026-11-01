@@ -174,6 +174,14 @@ export const issueIdFrom = (context) => {
   return id == null || id === '' ? null : String(id);
 };
 
+// The `subjectEvidence` field of a cleaned signal, or nothing when it has none.
+const subjectQuotes = (signal) => {
+  const quotes = (Array.isArray(signal.subjectEvidence) ? signal.subjectEvidence : []).filter(
+    (e) => typeof e === 'string' && e
+  );
+  return quotes.length ? { subjectEvidence: quotes } : {};
+};
+
 /**
  * Keep only the signal fields the panel shows. Older or newer property
  * versions may carry more (or fewer) fields, so every field is checked.
@@ -187,6 +195,9 @@ export const cleanSignals = (signals) =>
       confidence: typeof s.confidence === 'string' ? s.confidence : 'low',
       crisis: s.crisis === true,
       evidence: (Array.isArray(s.evidence) ? s.evidence : []).filter((e) => typeof e === 'string' && e),
+      // Quotes found only in the ticket summary, shown as Summary: "...".
+      // Only added when there are some, like `reason` below.
+      ...subjectQuotes(s),
       // A blocked AI check (see MODERATION_SIGNAL). The panel shows
       // MODERATED_TEXT for it instead of a finding.
       ...(isModerated(s) ? { reason: MODERATED_REASON } : {}),

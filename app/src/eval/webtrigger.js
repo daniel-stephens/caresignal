@@ -115,9 +115,28 @@ export const isDevelopment = (appContext) => {
   }
 };
 
+// One ticket's `text`, checked. It is either a string (the whole ticket as
+// one text), or { summary, description } (both strings, either may be
+// missing), which is what production passes to detect() (see processIssue).
+// Returns { input } with the value to pass to detect(), or { error, status }.
+const ticketInput = (text, index) => {
+  const tooLong = { error: `ticket ${index}: text is longer than ${MAX_TEXT_CHARS} characters`, status: 413 };
+  if (typeof text === 'string') return text.length > MAX_TEXT_CHARS ? tooLong : { input: text };
+  if (text && typeof text === 'object' && !Array.isArray(text)) {
+    const { summary = '', description = '' } = text;
+    if (typeof summary !== 'string' || typeof description !== 'string') {
+      return { error: `ticket ${index}: summary and description must be strings` };
+    }
+    return summary.length + description.length > MAX_TEXT_CHARS ? tooLong : { input: { summary, description } };
+  }
+  return { error: `ticket ${index}: text must be a string or {summary, description}` };
+};
+
 /**
  * Check the request body. Accepts a JSON array of { id, text }, or an object
- * { tickets: [...] }. Returns { tickets } or { error }.
+ * { tickets: [...] }. `text` is a string, or { summary, description } to test
+ * a ticket the way production reads it. Returns { tickets } (each
+ * { id, text }, with `text` ready to pass to detect()) or { error }.
  */
 export const parseTickets = (body) => {
   if (typeof body !== 'string' || !body) return { error: 'body must be a JSON array of {id, text}' };
@@ -132,15 +151,17 @@ export const parseTickets = (body) => {
   if (!Array.isArray(tickets) || tickets.length === 0) return { error: 'body must be a non-empty JSON array of {id, text}' };
   if (tickets.length > MAX_TICKETS) return { error: `at most ${MAX_TICKETS} tickets per call`, status: 413 };
   const seen = new Set();
+  const checked = [];
   for (const [index, ticket] of tickets.entries()) {
     const id = ticket?.id;
     if (!(typeof id === 'string' && id) && !Number.isInteger(id)) return { error: `ticket ${index}: id must be a string or integer` };
     if (seen.has(String(id))) return { error: `ticket ${index}: duplicate id` };
     seen.add(String(id));
-    if (typeof ticket.text !== 'string') return { error: `ticket ${index}: text must be a string` };
-    if (ticket.text.length > MAX_TEXT_CHARS) return { error: `ticket ${index}: text is longer than ${MAX_TEXT_CHARS} characters`, status: 413 };
+    const { input, error, status } = ticketInput(ticket.text, index);
+    if (error) return status ? { error, status } : { error };
+    checked.push({ id, text: input });
   }
-  return { tickets: tickets.map(({ id, text }) => ({ id, text })) };
+  return { tickets: checked };
 };
 
 /**
@@ -192,9 +213,12 @@ export const createEvalHandler = ({
       }
       const t0 = now();
       try {
-        // Exactly what production does: rules + the Forge LLM, with the
-        // default model and timeout. `log` is passed through; detect() only
-        // logs safe error fields, never ticket text.
+        // Rules + the Forge LLM, with the default model and timeout, as in
+        // production. Production passes { summary, description }; a ticket
+        // sent that way runs the same way. A ticket sent as one string runs
+        // as one text, so the summary/description handling (see
+        // ../detection/subject.js) is not tested for it. `log` is passed
+        // through; detect() only logs safe error fields, never ticket text.
         const result = await detect(text, { llm: true, log });
         results[index] = { id, signals: result.signals, llmStatus: result.llmStatus, llmError: result.llmError, ms: now() - t0 };
       } catch {

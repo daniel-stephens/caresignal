@@ -18,7 +18,7 @@ export {
   MODERATED_LABEL,
   crisisBanner,
 } from '../shared/status.js';
-import { MODERATED_TEXT, MODERATED_LABEL, isModerated, isModerationOnly } from '../shared/status.js';
+import { MODERATED_TEXT, MODERATED_LABEL, SUBJECT_PREFIX, isModerated, isModerationOnly, isRealCrisis, signalTitle } from '../shared/status.js';
 
 export const FOOTER_TEXT =
   'CareSignal highlights signals for a trained person to review; it does not make decisions about customers.';
@@ -36,13 +36,19 @@ export const NO_EVIDENCE_TEXT = 'No quoted text was stored for this signal.';
 
 /**
  * How one signal is shown in the agent panel:
- *   { title, confidence, crisis, evidence, note, emptyText }
- *   title       bold heading;
- *   confidence  the confidence lozenge, or null to show none;
- *   crisis      true to show the "Possible risk to life" lozenge;
- *   evidence    the quotes to show;
- *   note        an extra line (MODERATED_TEXT for a blocked AI check), or null;
- *   emptyText   shown when there are no quotes and no note, or null.
+ *   { title, confidence, crisis, evidence, subjectEvidence, subjectPrefix, note, emptyText }
+ *   title            bold heading: "Possible risk to life (<category name>)"
+ *                    for a crisis signal (see signalTitle), otherwise the
+ *                    category name;
+ *   confidence       the confidence lozenge, or null to show none;
+ *   crisis           true to show the red "Possible risk to life" lozenge. It
+ *                    is only needed when the title does not already say so
+ *                    (a crisis merged with a blocked AI check);
+ *   evidence         the description quotes to show;
+ *   subjectEvidence  quotes found only in the ticket summary, shown after the
+ *                    others as `Summary: "..."` (subjectPrefix is "Summary");
+ *   note             an extra line (MODERATED_TEXT for a blocked AI check), or null;
+ *   emptyText        shown when there are no quotes and no note, or null.
  *
  * A blocked AI check on its own (reason "moderated", no quotes) is NOT shown
  * as a medical finding: no category name, no confidence and no risk lozenge,
@@ -52,17 +58,31 @@ export const NO_EVIDENCE_TEXT = 'No quoted text was stored for this signal.';
  */
 export const signalDisplay = (signal) => {
   const evidence = Array.isArray(signal && signal.evidence) ? signal.evidence : [];
+  const subjectEvidence = Array.isArray(signal && signal.subjectEvidence) ? signal.subjectEvidence : [];
   if (isModerationOnly(signal)) {
-    return { title: MODERATED_LABEL, confidence: null, crisis: false, evidence: [], note: MODERATED_TEXT, emptyText: null };
+    return {
+      title: MODERATED_LABEL,
+      confidence: null,
+      crisis: false,
+      evidence: [],
+      subjectEvidence: [],
+      subjectPrefix: SUBJECT_PREFIX,
+      note: MODERATED_TEXT,
+      emptyText: null,
+    };
   }
   const note = isModerated(signal) ? MODERATED_TEXT : null;
+  const title = signalTitle(signal);
   return {
-    title: signal.label,
+    title,
     confidence: confidenceLozenge(signal.confidence),
-    crisis: signal.crisis === true,
+    // No second "Possible risk to life" when the title already says it.
+    crisis: signal.crisis === true && !isRealCrisis(signal),
     evidence,
+    subjectEvidence,
+    subjectPrefix: SUBJECT_PREFIX,
     note,
-    emptyText: evidence.length === 0 && !note ? NO_EVIDENCE_TEXT : null,
+    emptyText: evidence.length === 0 && subjectEvidence.length === 0 && !note ? NO_EVIDENCE_TEXT : null,
   };
 };
 

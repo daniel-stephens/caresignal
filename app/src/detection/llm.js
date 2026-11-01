@@ -70,7 +70,7 @@
 //   https://platform.claude.com/docs/en/build-with-claude/handling-stop-reasons  (refusal)
 //   https://platform.claude.com/docs/en/about-claude/use-case-guides/content-moderation
 
-import { CATEGORIES, CONFIDENCE_LEVELS } from './rules.js';
+import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals } from './rules.js';
 
 // Haiku is the fastest and cheapest Forge LLMs tier ($1 / $5 per million
 // input / output tokens, against $3 / $15 for Sonnet 4.5 and $5 / $25 for
@@ -501,14 +501,48 @@ export const instructionSpans = (text) => {
 
 const overlaps = (start, end, spans) => spans.some(([s, e]) => start < e && end > s);
 
+// A quote must not run across a break (the end of the ticket summary, see
+// ../detection/subject.js), or the summary would be glued to the first
+// description sentence. When it does, the quote is split at the break and
+// BOTH parts are kept as separate quotes. splitSubjectEvidence (see
+// ./subject.js) then shows the summary part as `Summary: "..."` and the
+// description part as normal evidence. No words are thrown away only because
+// of the break:
+//   - a part shorter than MIN_EVIDENCE is left out, but the other part stays;
+//   - when both parts are too short, the whole quote is kept, with one space
+//     in place of the break (it is then shown as a summary quote).
+// Order of the two parts:
+//   - for a crisis, the part that holds the crisis words goes first, so it is
+//     never pushed out by the MAX_SNIPPETS limit. That is the part the phrase
+//     rules see as a crisis; if the rules see neither (subtle wording only the
+//     LLM caught), the summary part goes first;
+//   - otherwise the description part goes first, because description
+//     sentences are preferred as evidence.
+// Returns a list of one or two strings.
+const isCrisisText = (value) => detectSignals(value).some((signal) => signal.crisis === true);
+
+const cutAtBreak = (text, start, end, breaks, crisis) => {
+  const at = breaks.find((b) => start < b && end > b);
+  if (at === undefined) return [text.slice(start, end)];
+  const before = text.slice(start, at).trim();
+  const after = text.slice(at, end).trim();
+  const parts = [before, after].filter((part) => part.length >= MIN_EVIDENCE);
+  if (parts.length === 0) return [`${before} ${after}`.trim()];
+  if (parts.length === 1) return parts;
+  if (!crisis) return [after, before];
+  return isCrisisText(after) && !isCrisisText(before) ? [after, before] : [before, after];
+};
+
 /**
  * Find `quote` in the ticket and return the ticket's own text for it
- * (shortened if long), or null when it is not there, too short, or overlaps
- * instruction-like text. Matching ignores case, dash and quote styles, extra
- * whitespace, zero-width characters and wrapping "..." or quote marks.
+ * (shortened if long), as a list: one quote, or two when the quote crosses a
+ * break (see cutAtBreak). Returns [] when it is not there, too short, or
+ * overlaps instruction-like text. Matching ignores case, dash and quote
+ * styles, extra whitespace, zero-width characters and wrapping "..." or quote
+ * marks. `crisis` is true when the model marked this signal as a crisis.
  */
-const verbatimQuote = (quote, ticket) => {
-  if (typeof quote !== 'string') return null;
+const verbatimQuotes = (quote, ticket, crisis = false) => {
+  if (typeof quote !== 'string') return [];
   const base = stripEllipsis(fold(quote));
   const candidates = [base];
   const unwrapped = stripEllipsis(stripWrappingQuotes(base));
@@ -520,11 +554,13 @@ const verbatimQuote = (quote, ticket) => {
     if (at < 0) continue;
     const start = ticket.map.starts[at];
     const end = ticket.map.ends[at + candidate.length - 1];
-    if (overlaps(start, end, ticket.instructions)) return null;
-    const original = ticket.text.slice(start, end).trim();
-    return original.length >= MIN_EVIDENCE ? shortenQuote(original) : null;
+    if (overlaps(start, end, ticket.instructions)) return [];
+    return cutAtBreak(ticket.text, start, end, ticket.breaks, crisis)
+      .map((part) => part.trim())
+      .filter((part) => part.length >= MIN_EVIDENCE)
+      .map(shortenQuote);
   }
-  return null;
+  return [];
 };
 
 /**
@@ -533,16 +569,23 @@ const verbatimQuote = (quote, ticket) => {
  * Throws (with a short `code`, no reply text) if the reply is not valid JSON
  * in the expected shape. Signals with an unknown category or confidence, or
  * with no quote found in the ticket, are dropped. A category the model lists
- * twice is merged into one signal.
+ * twice is merged into one signal. A quote that crosses one of `breaks`
+ * (positions in the ticket text, such as the end of the summary) is split
+ * there into two quotes, and both are kept (see cutAtBreak).
  */
-export const parseLlmResponse = (raw, ticketText) => {
+export const parseLlmResponse = (raw, ticketText, { breaks = [] } = {}) => {
   const parsed = extractJson(raw);
   if (!isPlainObject(parsed) || !Array.isArray(parsed.signals)) {
     throw llmError('no-signals', 'LLM reply did not contain a "signals" array', replyFacts(raw));
   }
 
   const text = String(ticketText ?? '');
-  const ticket = { text, map: foldWithMap(text), instructions: instructionSpans(text) };
+  const ticket = {
+    text,
+    map: foldWithMap(text),
+    instructions: instructionSpans(text),
+    breaks: (Array.isArray(breaks) ? breaks : []).filter(Number.isInteger),
+  };
   const found = {};
 
   for (const item of parsed.signals) {
@@ -551,14 +594,14 @@ export const parseLlmResponse = (raw, ticketText) => {
     if (!Object.hasOwn(CATEGORIES, category)) continue;
     if (!CONFIDENCE_LEVELS.includes(confidence)) continue;
 
-    const quotes = (Array.isArray(item.evidence) ? item.evidence : [item.evidence])
-      .map((quote) => verbatimQuote(quote, ticket))
-      .filter(Boolean);
-    if (quotes.length === 0) continue;
-
     // Missing a real crisis is the worse mistake, so the string "true" counts
     // as well as the boolean.
     const crisis = item.crisis === true || item.crisis === 'true';
+
+    const quotes = (Array.isArray(item.evidence) ? item.evidence : [item.evidence]).flatMap((quote) =>
+      verbatimQuotes(quote, ticket, crisis)
+    );
+    if (quotes.length === 0) continue;
     const entry = (found[category] ||= { category, label: CATEGORIES[category], confidence, crisis: false, evidence: [] });
     if (rank(confidence) > rank(entry.confidence)) entry.confidence = confidence;
     entry.crisis = entry.crisis || crisis;
@@ -827,6 +870,8 @@ export const fetchLlmReply = async (text, options = {}) => (await fetchLlmRespon
  *   model      model id. Default: CARESIGNAL_LLM_MODEL, else DEFAULT_MODEL.
  *   timeoutMs  total time allowed, default DEFAULT_TIMEOUT_MS.
  *   env        where to read CARESIGNAL_LLM_MODEL, default process.env.
+ *   breaks     positions in `text` that a quote must not cross, such as the
+ *              end of the ticket summary (see ./subject.js).
  *
  * Returns signals in the detectSignals shape. Throws on failure, timeout,
  * moderation or an invalid reply; use detect() in ./index.js for the
@@ -836,7 +881,7 @@ export const detectWithLlm = async (text, options = {}) => {
   if (typeof text !== 'string' || text.trim() === '') return [];
   const { text: reply, finishReason } = await fetchLlmResponse(text, options);
   try {
-    return parseLlmResponse(reply, text);
+    return parseLlmResponse(reply, text, { breaks: options.breaks });
   } catch (error) {
     // Add the finish reason so a bad reply can be explained from the logs.
     if (error?.name === 'CareSignalLlmError' && finishReason) error.finishReason = finishReason;

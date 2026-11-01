@@ -114,6 +114,8 @@ test('signalDisplay shows a blocked AI check as "AI check blocked", never as a m
     confidence: null,
     crisis: false,
     evidence: [],
+    subjectEvidence: [],
+    subjectPrefix: 'Summary',
     note: 'The AI check was blocked. Please read the ticket carefully.',
     emptyText: null,
   });

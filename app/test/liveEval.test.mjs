@@ -166,6 +166,35 @@ describe('live-eval web trigger: input', () => {
     const { tickets } = parseTickets(JSON.stringify({ tickets: [{ id: 1, text: 'x', expect: { medical: 'high' }, crisis: true }] }));
     assert.deepEqual(tickets, [{ id: 1, text: 'x' }]);
   });
+
+  test('parseTickets accepts text as { summary, description }, like production', () => {
+    const { tickets } = parseTickets(
+      JSON.stringify([
+        { id: 'a', text: { summary: 'Arrears letter', description: 'I lost my job.', extra: 1 } },
+        { id: 'b', text: { description: 'Only a body' } },
+      ])
+    );
+    assert.deepEqual(tickets, [
+      { id: 'a', text: { summary: 'Arrears letter', description: 'I lost my job.' } },
+      { id: 'b', text: { summary: '', description: 'Only a body' } },
+    ]);
+  });
+
+  test('parseTickets refuses other text shapes, and a split ticket over the limit', () => {
+    for (const text of [7, null, ['x'], { summary: 1 }, { description: { x: 1 } }]) {
+      assert.match(parseTickets(JSON.stringify([{ id: 'a', text }])).error, /ticket 0: (text must be|summary and description must be)/);
+    }
+    const half = 'x'.repeat(MAX_TEXT_CHARS / 2 + 1);
+    const tooLong = parseTickets(JSON.stringify([{ id: 'a', text: { summary: half, description: half } }]));
+    assert.equal(tooLong.status, 413);
+  });
+
+  test('a { summary, description } ticket is passed to detect() as it is', async () => {
+    const { handler, calls } = makeHandler();
+    const response = await handler(post([{ id: 'a', text: { summary: 'Help', description: 'My mum died.' } }]));
+    assert.equal(response.statusCode, 200);
+    assert.deepEqual(calls[0].text, { summary: 'Help', description: 'My mum died.' });
+  });
 });
 
 describe('live-eval web trigger: running detection', () => {

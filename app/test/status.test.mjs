@@ -184,7 +184,7 @@ describe('glanceStatus', () => {
     const both = buildView(property({ crisis: 'true', signals: [moderated, signal('financial', { crisis: true })] }));
     assert.equal(both.crisisReason, null);
     assert.equal(glanceStatus(both).label, 'Crisis');
-    assert.equal(crisisBanner(both).title, 'Possible risk to life');
+    assert.equal(crisisBanner(both).title, 'Possible risk to life (financial)');
     assert.equal(glanceStatus(buildView(crisisProperty())).moderated, false);
   });
 
