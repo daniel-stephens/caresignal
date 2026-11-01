@@ -5,7 +5,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
-  ButtonGroup,
   EmptyState,
   Em,
   Heading,
@@ -175,7 +174,9 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
       <Stack space="space.100">
         <Heading size="small">Your decision</Heading>
         <Text color="color.text.subtle">{DECISION_HELP}</Text>
-        <ButtonGroup label="Decision">
+        {/* An Inline keeps Confirm and Dismiss side by side. A ButtonGroup
+            inside this Stack spread the two buttons across the panel. */}
+        <Inline space="space.100" alignBlock="center">
           <LoadingButton
             appearance="primary"
             isLoading={deciding === 'confirm'}
@@ -192,7 +193,7 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
           >
             Dismiss
           </LoadingButton>
-        </ButtonGroup>
+        </Inline>
       </Stack>
     </Stack>
   );
