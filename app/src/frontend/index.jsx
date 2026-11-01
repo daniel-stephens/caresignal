@@ -1,17 +1,329 @@
-import React, { useEffect, useState } from 'react';
-import ForgeReconciler, { Text } from '@forge/react';
+// CareSignal agent panel (jira:issuePanel, UI Kit). Uses only @forge/react
+// components. All data comes from the resolvers in ../resolvers/panel.js.
+
+import React, { useCallback, useEffect, useState } from 'react';
+import ForgeReconciler, {
+  Box,
+  Button,
+  ButtonGroup,
+  EmptyState,
+  Em,
+  Heading,
+  Inline,
+  List,
+  ListItem,
+  LoadingButton,
+  Lozenge,
+  SectionMessage,
+  Spinner,
+  Stack,
+  Strong,
+  Text,
+  TextArea,
+  User,
+} from '@forge/react';
 import { invoke } from '@forge/bridge';
+import {
+  FOOTER_TEXT,
+  REPLY_HELP,
+  NOT_CHECKED_TEXT,
+  CHECKING_TEXT,
+  DECISION_HELP,
+  statusLozenge,
+  confidenceLozenge,
+  formatDateTime,
+  errorText,
+  decisionText,
+  panelBody,
+  noticeFor,
+} from './view.js';
+
+// Links the "Suggested reply" heading to the text area, so a screen reader
+// reads the heading as the field's name.
+const REPLY_HEADING_ID = 'caresignal-reply-heading';
+
+// Call a resolver and always get { ok, ... } back, even if invoke rejects.
+const call = async (name, payload) => {
+  try {
+    const result = await invoke(name, payload);
+    return result && typeof result === 'object' ? result : { ok: false, error: { code: 'unexpected' } };
+  } catch {
+    return { ok: false, error: { code: 'unexpected' } };
+  }
+};
+
+const Footer = () => (
+  <Text size="small" color="color.text.subtlest">
+    {FOOTER_TEXT}
+  </Text>
+);
+
+const SignalItem = ({ signal }) => {
+  const confidence = confidenceLozenge(signal.confidence);
+  return (
+    <Stack space="space.050">
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <Strong>{signal.label}</Strong>
+        <Lozenge appearance={confidence.appearance}>{confidence.text}</Lozenge>
+        {signal.crisis ? <Lozenge appearance="removed" isBold>Possible risk to life</Lozenge> : null}
+      </Inline>
+      {signal.evidence.length ? (
+        signal.evidence.map((quote, i) => (
+          <Text key={i}>
+            <Em>“{quote}”</Em>
+          </Text>
+        ))
+      ) : (
+        <Text color="color.text.subtle">No quoted text was stored for this signal.</Text>
+      )}
+    </Stack>
+  );
+};
+
+const SignalsView = ({ view, notice, deciding, onDecide }) => {
+  const [reply, setReply] = useState(view.reply);
+  // Reset the draft when the suggested reply itself changes.
+  useEffect(() => {
+    setReply(view.reply);
+  }, [view.reply]);
+
+  const status = statusLozenge(view.status);
+  const decidedLine = decisionText(view);
+
+  return (
+    <Stack space="space.200">
+      {view.crisis ? (
+        <SectionMessage appearance="error" title="Possible risk to life">
+          <Stack space="space.100">
+            <Text>
+              One or more signals suggest the customer may be at risk. Follow your crisis procedure first, before
+              anything else on this ticket.
+            </Text>
+            {view.crisisStep ? (
+              <Text>
+                <Strong>First step: </Strong>
+                {view.crisisStep}
+              </Text>
+            ) : null}
+          </Stack>
+        </SectionMessage>
+      ) : null}
+
+      {notice}
+
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <Strong>Status</Strong>
+        <Lozenge appearance={status.appearance}>{status.text}</Lozenge>
+      </Inline>
+      {decidedLine ? (
+        <Inline space="space.050" alignBlock="center" shouldWrap>
+          <Text color="color.text.subtle">{decidedLine}</Text>
+          {view.decidedBy ? <User accountId={view.decidedBy} /> : <Text>an unknown user</Text>}
+        </Inline>
+      ) : null}
+      {view.detectedAt ? (
+        <Text size="small" color="color.text.subtle">
+          Checked {formatDateTime(view.detectedAt)}
+          {view.priorityRaised ? ' · priority raised' : ''}
+          {view.noteAdded ? ' · internal note added' : ''}
+        </Text>
+      ) : null}
+
+      <Stack space="space.150">
+        <Heading size="small">Signals</Heading>
+        {view.signals.map((signal) => (
+          <SignalItem key={signal.category} signal={signal} />
+        ))}
+      </Stack>
+
+      {view.nextSteps.length ? (
+        <Stack space="space.100">
+          <Heading size="small">Suggested next steps</Heading>
+          <List type="ordered">
+            {view.nextSteps.map((step, i) => (
+              <ListItem key={i}>{step}</ListItem>
+            ))}
+          </List>
+        </Stack>
+      ) : null}
+
+      {view.reply ? (
+        <Stack space="space.100">
+          <Heading size="small" id={REPLY_HEADING_ID}>
+            Suggested reply
+          </Heading>
+          <TextArea
+            aria-labelledby={REPLY_HEADING_ID}
+            value={reply}
+            onChange={(event) => setReply(event && event.target ? event.target.value : reply)}
+            minimumRows={6}
+            resize="vertical"
+          />
+          <Text size="small" color="color.text.subtle">
+            {REPLY_HELP}
+          </Text>
+          {reply !== view.reply ? (
+            <Box>
+              <Button appearance="subtle" onClick={() => setReply(view.reply)}>
+                Reset to suggested reply
+              </Button>
+            </Box>
+          ) : null}
+        </Stack>
+      ) : null}
+
+      <Stack space="space.100">
+        <Heading size="small">Your decision</Heading>
+        <Text color="color.text.subtle">{DECISION_HELP}</Text>
+        <ButtonGroup label="Decision">
+          <LoadingButton
+            appearance="primary"
+            isLoading={deciding === 'confirm'}
+            isDisabled={Boolean(deciding) || view.status === 'confirmed'}
+            onClick={() => onDecide('confirm')}
+          >
+            Confirm
+          </LoadingButton>
+          <LoadingButton
+            appearance="default"
+            isLoading={deciding === 'dismiss'}
+            isDisabled={Boolean(deciding) || view.status === 'dismissed'}
+            onClick={() => onDecide('dismiss')}
+          >
+            Dismiss
+          </LoadingButton>
+        </ButtonGroup>
+      </Stack>
+    </Stack>
+  );
+};
 
 const App = () => {
-  const [data, setData] = useState(null);
-  useEffect(() => {
-    invoke('getText', { example: 'my-invoke-variable' }).then(setData);
+  const [loading, setLoading] = useState(true);
+  const [view, setView] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  // A message shown above the panel content after an action.
+  const [notice, setNotice] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [deciding, setDeciding] = useState(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    const result = await call('getPanel');
+    if (result.ok) setView(result.view);
+    else setLoadError(result.error);
+    setLoading(false);
   }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const check = async () => {
+    setChecking(true);
+    setNotice(null);
+    const result = await call('check');
+    if (result.ok) setView(result.view);
+    setNotice(noticeFor('check', result));
+    setChecking(false);
+  };
+
+  const decide = async (decision) => {
+    setDeciding(decision);
+    setNotice(null);
+    const result = await call('decide', { decision, revision: view && view.revision });
+    if (result.ok) setView(result.view);
+    setNotice(noticeFor(decision, result));
+    setDeciding(null);
+  };
+
+  const noticeBox = notice ? (
+    <SectionMessage appearance={notice.appearance}>
+      <Text>{notice.text}</Text>
+    </SectionMessage>
+  ) : null;
+
+  let body;
+  switch (panelBody({ loading, loadError, view })) {
+    case 'loading':
+      // The spinner label is read aloud; no second "Loading" text.
+      body = <Spinner size="medium" label="Loading CareSignal" />;
+      break;
+    case 'error':
+      body = (
+        <SectionMessage appearance="error" title="CareSignal could not load">
+          <Stack space="space.100">
+            <Text>{errorText(loadError)}</Text>
+            <Box>
+              <Button onClick={load}>Try again</Button>
+            </Box>
+          </Stack>
+        </SectionMessage>
+      );
+      break;
+    case 'checking':
+      // A brand-new ticket: the trigger is probably still running, so offer
+      // Reload, not "Check this ticket" (which could run at the same time).
+      body = (
+        <Stack space="space.100">
+          {noticeBox}
+          <EmptyState
+            header={CHECKING_TEXT.header}
+            description={CHECKING_TEXT.description}
+            primaryAction={<Button onClick={load}>Reload</Button>}
+          />
+        </Stack>
+      );
+      break;
+    case 'not-service-desk':
+      body = (
+        <Stack space="space.100">
+          {noticeBox}
+          <SectionMessage appearance="information" title="Not a service desk ticket">
+            <Text>CareSignal only checks tickets in Jira Service Management projects.</Text>
+          </SectionMessage>
+        </Stack>
+      );
+      break;
+    case 'clear':
+      body = (
+        <Stack space="space.100">
+          {noticeBox}
+          <EmptyState
+            header="No signals found"
+            description={`CareSignal found no signs of vulnerability in this ticket${
+              view.detectedAt ? ` (checked ${formatDateTime(view.detectedAt)})` : ''
+            }. Always use your own judgement.`}
+          />
+        </Stack>
+      );
+      break;
+    case 'signals':
+      body = <SignalsView view={view} notice={noticeBox} deciding={deciding} onDecide={decide} />;
+      break;
+    default:
+      body = (
+        <Stack space="space.100">
+          {noticeBox}
+          <EmptyState
+            header={NOT_CHECKED_TEXT.header}
+            description={NOT_CHECKED_TEXT.description}
+            primaryAction={
+              <LoadingButton appearance="primary" isLoading={checking} onClick={check}>
+                Check this ticket
+              </LoadingButton>
+            }
+          />
+        </Stack>
+      );
+  }
+
   return (
-    <>
-      <Text>Hello world!</Text>
-      <Text>{data ? data : 'Loading...'}</Text>
-    </>
+    <Stack space="space.300">
+      {body}
+      <Footer />
+    </Stack>
   );
 };
 
