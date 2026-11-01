@@ -7,6 +7,13 @@ modules:
       render: native
       title: caresignal
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  # Forge LLMs: Atlassian-hosted Claude models, so ticket text stays inside
+  # Atlassian. Adding this module is a major version upgrade, so site admins
+  # must approve the update on existing installs.
+  llm:
+    - key: caresignal-llm
+      model:
+        - claude
   function:
     - key: resolver
       handler: index.handler

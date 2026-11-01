@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@forge/bridge": "7.2.1-next.13",
+    "@forge/llm": "1.0.9",
     "@forge/react": "12.4.0-next.3",
     "@forge/resolver": "2.0.2-next.0",
     "react": "^18.2.0"
