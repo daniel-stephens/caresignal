@@ -3,7 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate } from '../src/detection/rules.js';
+import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis } from '../src/detection/rules.js';
 
 const { tickets } = JSON.parse(readFileSync(new URL('./fixtures/tickets.json', import.meta.url), 'utf8'));
 const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
@@ -17,6 +17,7 @@ describe('exported API', () => {
     assert.deepEqual(CONFIDENCE_LEVELS, ['low', 'medium', 'high']);
     assert.equal(typeof detectSignals, 'function');
     assert.equal(typeof shouldEscalate, 'function');
+    assert.equal(typeof hasCrisis, 'function');
   });
 
   test('signals have the documented shape and are sorted most confident first', () => {
@@ -24,6 +25,7 @@ describe('exported API', () => {
     for (const s of signals) {
       assert.equal(s.label, CATEGORIES[s.category]);
       assert.ok(CONFIDENCE_LEVELS.includes(s.confidence));
+      assert.equal(typeof s.crisis, 'boolean');
       assert.ok(Array.isArray(s.evidence) && s.evidence.length >= 1 && s.evidence.length <= 2);
     }
     const ranks = signals.map((s) => rank(s.confidence));
@@ -107,6 +109,126 @@ describe('evidence snippets', () => {
   });
 });
 
+describe('evidence comes from the strongest rule', () => {
+  test('weaker sentences earlier in the ticket do not crowd out the one that set the confidence', () => {
+    const text = 'Since the death of the old account things went wrong. The engineer said the line died. My husband passed away on Monday.';
+    const signal = detectSignals(text).find((s) => s.category === 'bereavement');
+    assert.equal(signal.confidence, 'high');
+    assert.deepEqual(signal.evidence, ['My husband passed away on Monday.']);
+  });
+
+  test('low snippets are replaced when a high rule matches later', () => {
+    const signal = detectSignals('I was ill. I was sick last week. I have just started chemo.').find((s) => s.category === 'medical');
+    assert.equal(signal.confidence, 'high');
+    assert.deepEqual(signal.evidence, ['I have just started chemo.']);
+  });
+
+  test('a weaker rule after a stronger one does not add evidence', () => {
+    const signal = detectSignals('I am on home dialysis. I have been unwell.').find((s) => s.category === 'medical');
+    assert.deepEqual(signal.evidence, ['I am on home dialysis.']);
+  });
+
+  test('two equally strong rules both give evidence', () => {
+    const signal = detectSignals('I have been unwell. I am also sick of the bills.').find((s) => s.category === 'medical');
+    assert.equal(signal.confidence, 'low');
+    assert.equal(signal.evidence.length, 2);
+  });
+});
+
+describe('unless only looks near the match', () => {
+  test('a staff mention elsewhere in the sentence does not cancel a disclosure', () => {
+    const signals = detectSignals('Your agent was lovely on the phone yesterday but my husband hits me and I need help.');
+    assert.ok(signals.find((s) => s.category === 'abuse' && s.confidence === 'medium'), summarise(signals));
+  });
+
+  test('a complaint about staff is still cancelled', () => {
+    for (const text of ['Your agent was rude and frankly abusive when I called.', 'The engineer was abusive to my elderly mum.']) {
+      assert.equal(shouldEscalate(detectSignals(text)), false, text);
+    }
+  });
+
+  test('"website" later in the sentence does not cancel a caller asking for a PIN', () => {
+    const signals = detectSignals('Someone rang me from the bank and asked for my PIN and told me to log into the website.');
+    assert.ok(signals.find((s) => s.category === 'scams' && s.confidence === 'medium'), summarise(signals));
+  });
+
+  test('a website asking for a password is still cancelled', () => {
+    assert.equal(shouldEscalate(detectSignals('The website asked for my password twice.')), false);
+  });
+
+  test('a cancelled first match does not hide a genuine later one', () => {
+    const signals = detectSignals('Please stop sending Cancer Research UK leaflets, my husband has cancer and it upsets him.');
+    assert.ok(signals.find((s) => s.category === 'medical' && s.confidence === 'high'), summarise(signals));
+    assert.equal(shouldEscalate(detectSignals('Please stop sending me marketing about Cancer Research UK.')), false);
+  });
+
+  test('an unless phrase far from the match does not cancel it', () => {
+    const filler = 'and I have tried to sort it out several times over the last few weeks ';
+    // The whole sentence contains "can't pay by card", but not near "can't afford".
+    const text = `I can't pay by card on your website ${filler}${filler}and to be honest I can't afford the bill anyway.`;
+    const signal = detectSignals(text).find((s) => s.category === 'financial');
+    assert.ok(signal && signal.confidence === 'medium', summarise(detectSignals(text)));
+    assert.equal(shouldEscalate(detectSignals("I can't pay by card on your website.")), false);
+  });
+});
+
+describe('crisis flag', () => {
+  const crisisPhrases = [
+    "honestly i cant go on like this anymore, im thinking of ending it all",
+    'I want to take my own life.',
+    "I've been having really dark thoughts lately.",
+    'Some days I just want to die.',
+    'I don’t want to wake up tomorrow.',
+    'I can′t go on.',
+    'I have been self-harming again.',
+  ];
+
+  for (const text of crisisPhrases) {
+    test(`flags: ${text}`, () => {
+      const signals = detectSignals(text);
+      const medical = signals.find((s) => s.category === 'medical');
+      assert.ok(medical, summarise(signals));
+      assert.equal(medical.confidence, 'high');
+      assert.equal(medical.crisis, true);
+      assert.equal(hasCrisis(signals), true);
+    });
+  }
+
+  test('everyday "can\'t go on" is not a crisis', () => {
+    for (const text of ["I can't go on the website, it won't load.", "I can't go online.", "We can't go on holiday until the refund arrives.", "The engineer can't go on Tuesday."]) {
+      assert.equal(hasCrisis(detectSignals(text)), false, text);
+    }
+  });
+
+  test('non-crisis signals have crisis false', () => {
+    const signals = detectSignals('My husband passed away. I am on home dialysis.');
+    assert.ok(signals.length >= 2);
+    for (const s of signals) assert.equal(s.crisis, false);
+    assert.equal(hasCrisis(signals), false);
+  });
+
+  test('crisis is kept, with its sentence, when weaker and equally strong medical rules also match', () => {
+    const text = "I've been ill. I've been depressed. I have cancer. I'm on chemo. I want to end my life. I've been unwell.";
+    const medical = detectSignals(text).find((s) => s.category === 'medical');
+    assert.equal(medical.crisis, true);
+    assert.ok(medical.evidence.includes('I want to end my life.'), JSON.stringify(medical.evidence));
+    assert.ok(medical.evidence.length <= 2);
+  });
+
+  test('crisis is never switched off by a later match', () => {
+    const medical = detectSignals('I am suicidal. I have been unwell. I am on dialysis.').find((s) => s.category === 'medical');
+    assert.equal(medical.crisis, true);
+    assert.equal(medical.evidence[0], 'I am suicidal.');
+  });
+
+  test('hasCrisis handles empty and odd input', () => {
+    assert.equal(hasCrisis([]), false);
+    assert.equal(hasCrisis(null), false);
+    assert.equal(hasCrisis([{ confidence: 'high' }]), false);
+    assert.equal(hasCrisis([{ confidence: 'low' }, { confidence: 'high', crisis: true }]), true);
+  });
+});
+
 describe('robustness', () => {
   test('empty, null, undefined and non-string input return no signals', () => {
     for (const input of ['', '   ', '\n\n', null, undefined, 42, {}, []]) {
@@ -140,5 +262,17 @@ describe('robustness', () => {
       detectSignals('I can’t afford the bill.').map((s) => s.confidence),
       detectSignals("I can't afford the bill.").map((s) => s.confidence)
     );
+    // Other apostrophe look-alikes from phones and OCR: ‛ ′ ʼ ` ´
+    for (const mark of ['‛', '′', 'ʼ', '`', '´']) {
+      assert.equal(detectSignals(`I can${mark}t afford food.`)[0]?.confidence, 'high', `apostrophe U+${mark.codePointAt(0).toString(16)}`);
+    }
+  });
+
+  test('1 MB of ticket-like text finishes quickly', () => {
+    const chunk = 'My son passed his test and the agent was helpful but I cannot pay by card on the website. ';
+    const text = chunk.repeat(Math.ceil(1e6 / chunk.length));
+    const started = Date.now();
+    detectSignals(text);
+    assert.ok(Date.now() - started < 2000, 'took too long');
   });
 });
