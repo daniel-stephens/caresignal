@@ -47,6 +47,9 @@
 //      getDashboardMedian, for the median (fields ['created'], properties
 //      ['caresignal'], pages of DECISION_PAGE_SIZE, at most DECISION_CAP
 //      tickets).
+//   3. GET /rest/api/3/project/{key}, only when a project key is set, once,
+//      before the counts (issue #35): 404 (or 403) means the project does
+//      not exist or the user cannot browse it. Same scope, read:jira-work.
 // POST keeps the JQL in the JSON body, so it never has to be escaped for the
 // URL. Only JQL quoting is needed (jqlString in ./history.js).
 //
@@ -67,7 +70,12 @@
 // `project = "KEY"` is added.
 //
 // Fail safe: every figure is fetched on its own. A figure whose query fails
-// is null (the gadget shows "—"), and the rest still render. Two exceptions:
+// is null (the gadget shows "—"), and the rest still render. Exceptions:
+//   - with a project key set, the project lookup (call 3) answers 404 or
+//     403: the resolver returns { code: 'unknown-project' } without running
+//     any count. This is the main check, because approximate-count answers
+//     200 with a count of 0 for a project that does not exist (found live,
+//     issue #35). If the lookup itself fails, the counts run anyway;
 //   - with a project key set, when EVERY count fails with HTTP 400, the key
 //     is almost certainly a project that does not exist or that the user
 //     cannot browse (Jira answers "The value 'X' does not exist for the field
@@ -99,6 +107,17 @@ import {
 export { PERIODS, DEFAULT_PERIOD, WAITING_DAYS, PROJECT_KEY, cleanProjectKey, cleanPeriod };
 
 export const COUNT_PATH = '/rest/api/3/search/approximate-count';
+
+/**
+ * The path that looks up one project: GET /rest/api/3/project/{key}. Only a
+ * key that passes PROJECT_KEY (an uppercase letter, then letters, digits or
+ * _) is ever put in the URL, and it is URI-encoded anyway; anything else
+ * gives null and nothing is requested.
+ */
+export const projectPath = (projectKey) =>
+  typeof projectKey === 'string' && PROJECT_KEY.test(projectKey)
+    ? `/rest/api/3/project/${encodeURIComponent(projectKey)}`
+    : null;
 
 // The median is worked out from at most this many decided tickets (the most
 // recently created first), fetched in pages of this size. Each result
@@ -326,9 +345,10 @@ const checkDeps = (name, requestJira) => {
  *
  * Errors, as { ok: false, error: { code }, config }:
  *   'bad-project'      the key is not a valid project key (Jira not called);
- *   'unknown-project'  a key is set and every count failed with HTTP 400,
- *                      so the project does not exist or the user cannot
- *                      see it.
+ *   'unknown-project'  a key is set and GET /rest/api/3/project/{key}
+ *                      answered 404 or 403 (no count is run), or every
+ *                      count failed with HTTP 400: the project does not
+ *                      exist or the user cannot see it.
  * Only the consent error is thrown, so Forge can show "Allow access".
  *
  * @param {object} deps
@@ -352,6 +372,40 @@ export const createDashboardResolver = ({ requestJira, logger = console, sleep =
     }
   };
 
+  // Does the project exist for this user? (issue #35, item 2.) Jira's
+  // approximate-count answers 200 with { count: 0 } for a project key that
+  // does not exist, so the "every count a 400" rule below never saw it and
+  // the gadget showed a wall of zeros. One GET /rest/api/3/project/{key}, as
+  // the user, settles it. Per the Jira Cloud REST API v3 OpenAPI spec (Nov 1,
+  // 2026) it needs read:jira-work (which the app has), the user needs Browse
+  // projects for the project, and it returns "404 if the project is not
+  // found or the user does not have permission to view it". A 403 is treated
+  // the same, to be safe.
+  //
+  // Resolves to false (unknown to this user), true (found), or null when
+  // the lookup itself failed (a 5xx, a second 429, a network error): then
+  // the counts still run, and the old "every count a 400" rule still
+  // applies. Only the consent error is thrown.
+  const projectFound = async (projectKey) => {
+    const path = projectPath(projectKey);
+    if (!path) return false;
+    const init = { method: 'GET', headers: { Accept: 'application/json' } };
+    try {
+      let response = await requestJira(path, init);
+      if (response && response.status === 429) {
+        const waitMs = retryWaitMs(response);
+        logger.error(`CareSignal dashboard: project lookup rate limited (HTTP 429), retrying once in ${waitMs} ms`);
+        await sleep(waitMs);
+        response = await requestJira(path, init);
+      }
+      if (response.ok) return true;
+      if (response.status === 404 || response.status === 403) return false;
+      throw httpError('Looking up the project', response.status);
+    } catch (error) {
+      return fail('project lookup', error);
+    }
+  };
+
   const oldest = async (config) => {
     try {
       return oldestFrom(
@@ -365,6 +419,11 @@ export const createDashboardResolver = ({ requestJira, logger = console, sleep =
   return async (req) => {
     const config = cleanConfig(req && req.payload);
     if (config.projectKey === null) return { ok: false, error: { code: 'bad-project' }, config };
+    // With a project key, check the project first, so an unknown key costs
+    // one request instead of fourteen, and says so instead of showing zeros.
+    if (config.projectKey !== '' && (await projectFound(config.projectKey)) === false) {
+      return { ok: false, error: { code: 'unknown-project' }, config };
+    }
     const queries = countQueries(config);
     const names = Object.keys(queries);
     const [counts, oldestWaiting] = await Promise.all([

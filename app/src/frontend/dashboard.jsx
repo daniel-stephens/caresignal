@@ -25,6 +25,7 @@ import ForgeReconciler, {
   Box,
   Button,
   ErrorMessage,
+  Form,
   Heading,
   HelperMessage,
   HorizontalBarChart,
@@ -39,6 +40,7 @@ import ForgeReconciler, {
   Strong,
   Text,
   Textfield,
+  useForm,
   useProductContext,
 } from '@forge/react';
 import { invoke, view } from '@forge/bridge';
@@ -55,14 +57,27 @@ import {
   CANCEL_TEXT,
   MEDIAN_LOADING_TEXT,
   periodOptions,
-  configToSave,
+  editDefaults,
+  configFromForm,
   savedConfig,
   cancelConfig,
   dashboardDisplay,
   medianDisplay,
 } from './dashboardView.js';
 
-const PROJECT_FIELD_ID = 'caresignal-gadget-project';
+// The edit form (issue #35, item 1). The project key field used to be a
+// controlled Textfield (`value` from state, updated on every onChange). In
+// UI Kit each keystroke makes a round trip from the field to the app and
+// back, and a re-render that still carries an older `value` overwrites what
+// was typed in the meantime: typing "ES" saved "S". The form now follows the
+// documented UI Kit pattern instead, `Form` + `useForm` from @forge/react.
+// Its fields are uncontrolled: `register` gives them `defaultValue`, never
+// `value`, so the field itself owns the text, and `handleSubmit` hands the
+// current values to `save` when Save is pressed.
+//
+// Field names, used by register() and read back in configFromForm.
+const PROJECT_FIELD = 'projectKey';
+const PERIOD_FIELD = 'days';
 // RadioGroup takes no `id` (RadioGroupProps picks only name, aria-labelledby
 // and a few others), so `labelFor` cannot reach it. The Label gets this id
 // instead, and the group points at it with aria-labelledby, which is what
@@ -70,23 +85,26 @@ const PROJECT_FIELD_ID = 'caresignal-gadget-project';
 // `labelFor`; it is given the group's name, which no element uses as an id,
 // so it labels nothing on its own.
 const PERIOD_LABEL_ID = 'caresignal-gadget-period-label';
-const PERIOD_FIELD_NAME = 'days';
 
-// UI Kit passes an event-like object ({ target: { value } }) to onChange for
-// text fields and radio groups. Accept a bare value too, to be safe.
-const valueOf = (event) => (event && event.target ? event.target.value : event);
+// register() also returns an `id` (getFieldId(name)), which RadioGroup does
+// not take, so it is left out for the radio group.
+const withoutId = (field) => {
+  const rest = { ...field };
+  delete rest.id;
+  return rest;
+};
 
 // Edit mode: project key and period. Nothing is saved until the key is valid.
 // `previous` is what Cancel submits (the saved configuration, unchanged), or
 // null when nothing is saved yet, and then Cancel is not shown.
 const Edit = ({ initial, previous }) => {
-  const [projectKey, setProjectKey] = useState(initial.projectKey);
-  const [days, setDays] = useState(String(initial.days));
+  const { handleSubmit, register, getFieldId } = useForm({ defaultValues: editDefaults(initial) });
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
 
-  const save = async () => {
-    const result = configToSave({ projectKey, days });
+  // handleSubmit calls this with { projectKey, days }, read from the fields.
+  const save = async (data) => {
+    const result = configFromForm(data);
     if (result.error) {
       setError(result.error);
       return;
@@ -110,35 +128,38 @@ const Edit = ({ initial, previous }) => {
   };
 
   return (
-    <Stack space="space.200">
-      <Stack space="space.050">
-        <Label labelFor={PROJECT_FIELD_ID}>{PROJECT_LABEL}</Label>
-        <Textfield id={PROJECT_FIELD_ID} value={projectKey} onChange={(e) => setProjectKey(String(valueOf(e) ?? ''))} />
-        {error ? <ErrorMessage>{error}</ErrorMessage> : <HelperMessage>{PROJECT_HELP}</HelperMessage>}
-      </Stack>
-      <Stack space="space.050">
-        <Label id={PERIOD_LABEL_ID} labelFor={PERIOD_FIELD_NAME}>
-          {PERIOD_LABEL}
-        </Label>
-        <RadioGroup
-          aria-labelledby={PERIOD_LABEL_ID}
-          name={PERIOD_FIELD_NAME}
-          options={periodOptions()}
-          value={days}
-          onChange={(e) => setDays(String(valueOf(e)))}
-        />
-      </Stack>
-      <Inline space="space.100">
-        <Button appearance="primary" onClick={save} isDisabled={saving}>
-          {SAVE_TEXT}
-        </Button>
-        {previous ? (
-          <Button appearance="subtle" onClick={cancel} isDisabled={saving}>
-            {CANCEL_TEXT}
+    <Form onSubmit={handleSubmit(save)}>
+      <Stack space="space.200">
+        <Stack space="space.050">
+          <Label labelFor={getFieldId(PROJECT_FIELD)}>{PROJECT_LABEL}</Label>
+          {/* Uncontrolled: register() supplies name, id, defaultValue and
+              onChange, and no `value`. Do not add one (issue #35). */}
+          <Textfield {...register(PROJECT_FIELD)} isInvalid={Boolean(error)} />
+          {error ? <ErrorMessage>{error}</ErrorMessage> : <HelperMessage>{PROJECT_HELP}</HelperMessage>}
+        </Stack>
+        <Stack space="space.050">
+          <Label id={PERIOD_LABEL_ID} labelFor={PERIOD_FIELD}>
+            {PERIOD_LABEL}
+          </Label>
+          <RadioGroup
+            {...withoutId(register(PERIOD_FIELD))}
+            aria-labelledby={PERIOD_LABEL_ID}
+            options={periodOptions()}
+          />
+        </Stack>
+        <Inline space="space.100">
+          {/* type="submit" sends the Form, which runs handleSubmit(save). */}
+          <Button appearance="primary" type="submit" isDisabled={saving}>
+            {SAVE_TEXT}
           </Button>
-        ) : null}
-      </Inline>
-    </Stack>
+          {previous ? (
+            <Button appearance="subtle" type="button" onClick={cancel} isDisabled={saving}>
+              {CANCEL_TEXT}
+            </Button>
+          ) : null}
+        </Inline>
+      </Stack>
+    </Form>
   );
 };
 
@@ -276,6 +297,10 @@ const Overview = ({ config }) => {
                 xAccessor="label"
                 yAccessor="count"
                 height={240}
+                // Room on the right so the x-axis's last tick label is not
+                // clipped at the gadget's edge (issue #35, item 3). The
+                // bars' entry animation has no prop, so it is left as is.
+                plotMarginRight="space.200"
                 showBorder={false}
                 hideMenu
               />
