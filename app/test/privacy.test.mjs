@@ -952,14 +952,14 @@ describe('manifest and wiring', () => {
     const [trigger] = manifest.modules.scheduledTrigger;
     assert.equal(trigger.interval, 'day');
     assert.equal(fn(trigger.function).handler, 'index.privacyReportHandler');
-    const [consumer] = manifest.modules.consumer;
+    const consumer = manifest.modules.consumer.find((c) => c.key === 'caresignal-privacy-continue');
     assert.equal(consumer.queue, 'caresignal-privacy');
     assert.equal(fn(consumer.function).handler, 'index.privacyContinueHandler');
   });
 
   test('the queue key in the code matches the manifest', () => {
     const source = readFileSync(new URL('../src/privacyTrigger.js', import.meta.url), 'utf8');
-    assert.match(source, new RegExp(`PRIVACY_QUEUE_KEY = '${manifest.modules.consumer[0].queue}'`));
+    assert.match(source, new RegExp(`PRIVACY_QUEUE_KEY = '${manifest.modules.consumer.find((c) => c.key === 'caresignal-privacy-continue').queue}'`));
     const index = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
     assert.match(index, /privacyReportHandler, privacyContinueHandler/);
   });
