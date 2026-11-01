@@ -1,5 +1,5 @@
 // Function entry points referenced from manifest.yml.
-export { handler, statusHandler } from './resolvers';
+export { handler, statusHandler, portalHandler } from './resolvers';
 export { handler as issueCreatedHandler } from './trigger';
 export { handler as commentCreatedHandler } from './commentTrigger';
 // The CareSignal Insights Rovo agent's actions (issue #42).

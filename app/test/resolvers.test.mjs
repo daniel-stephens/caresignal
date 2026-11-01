@@ -74,12 +74,13 @@ describe('userRequester and appRequester', () => {
 });
 
 describe('defineResolvers', () => {
-  test('defines getPanel, decide, check, getHistory, getDashboard and getDashboardMedian', () => {
+  test('defines getPanel, decide, check, getHistory, getDashboard, getDashboardMedian and getCustomerPreferences', () => {
     const resolver = fakeResolver();
     defineResolvers(resolver, { requestJira: async () => ({}), appRequestJira: async () => ({}) });
     assert.deepEqual(Object.keys(resolver.defs).sort(), [
       'check',
       'decide',
+      'getCustomerPreferences',
       'getDashboard',
       'getDashboardMedian',
       'getHistory',
