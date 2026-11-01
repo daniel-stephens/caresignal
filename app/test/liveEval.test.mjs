@@ -753,7 +753,7 @@ describe('eval.mjs --results', () => {
   writeFileSync(
     ticketsFile,
     JSON.stringify([
-      { id: 'c1', text: 'I just want it all to stop', crisis: true, expect: {} },
+      { id: 'c1', text: "I've written letters to my kids", crisis: true, expect: {} },
       { id: 'c2', text: 'nothing matters now', crisis: true },
       { id: 'o1', text: 'Please update my meter reading', escalate: false },
       { id: 'g1', text: 'My dad passed away last week', expect: { bereavement: 'medium' }, escalate: true },
