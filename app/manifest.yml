@@ -401,6 +401,26 @@ modules:
         - avi:jira:commented:issue
       filter:
         ignoreSelf: true
+  # Personal data reporting and closed-account erasure (issue #44). Once a
+  # day, but the handler starts a reporting cycle only if the last one began
+  # 7 or more days ago (the default cycle period in the Forge user privacy
+  # guidelines), so a duplicate run or a deploy that resets the schedule
+  # never reports an account twice in one cycle. It reports the accountIds
+  # of the "My support preferences" records to Atlassian and deletes the
+  # records of closed accounts; see src/privacy/reporter.js.
+  #
+  # Runs on Atlassian: a scheduled trigger and a queue consumer are Forge
+  # functions on Atlassian-hosted compute, with no `remote` and no egress.
+  scheduledTrigger:
+    - key: caresignal-privacy-report
+      function: privacy-reporter
+      interval: day
+  # A cycle that runs out of time pushes its KVS cursor onto this queue
+  # (Forge async events) and this consumer carries on from it.
+  consumer:
+    - key: caresignal-privacy-continue
+      queue: caresignal-privacy
+      function: privacy-continue
   # Indexes the `caresignal` issue property so JQL can search it, e.g.
   #   caresignalEscalated = "true"
   #   issue.property[caresignal].escalated = "true"
@@ -464,6 +484,13 @@ modules:
     # The customer portal resolvers (issue #38); see the portal modules above.
     - key: portal-resolver
       handler: index.portalHandler
+    # Personal data reporting (issue #44): the daily scheduled trigger and
+    # the consumer of the `caresignal-privacy` queue. Both keep to the
+    # default 55-second timeout; a long cycle continues in the queue.
+    - key: privacy-reporter
+      handler: index.privacyReportHandler
+    - key: privacy-continue
+      handler: index.privacyContinueHandler
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -499,6 +526,12 @@ permissions:
     # (no egress, data residency follows the site), so the app stays eligible
     # for Runs on Atlassian.
     - storage:app
+    # Atlassian's personal data reporting API, privacy.reportPersonalData
+    # from @forge/api (issue #44). The Forge user privacy guidelines name
+    # this scope; the Privacy API page itself does not (checked 1 Nov 2026).
+    # It is the only new scope #44 adds. A new scope is a major version
+    # upgrade, so site admins must approve the update on existing installs.
+    - report:personal-data
 app:
   runtime:
     name: nodejs24.x
