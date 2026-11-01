@@ -53,6 +53,10 @@ Limits: at most 20 comments **with signals** are recorded per ticket. A comment 
 
 **Automation rules that comment as the customer.** An Automation for Jira rule whose actor is "User who triggered the event" posts its comments as that user. When the customer triggered the rule, CareSignal sees a public comment from the customer side and checks it. If the rule repeats the customer's words (for example `{{comment.body}}`), the same text is checked twice. This is harmless, because the merge is idempotent and nothing is counted twice, but it uses a detection call. To avoid it, set the rule's actor to "Automation for Jira" (an app account, which CareSignal skips) or make the comment internal.
 
+## Earlier tickets from this customer
+
+So a customer does not have to explain their situation again ("tell us once"), the panel lists up to 5 other tickets from the same reporter that CareSignal flagged, newest first: the key (a link), the created date, the category labels, the review status and a crisis marker. Nothing is quoted from those tickets, and their summary is not even requested; the agent opens a ticket to read more. Dismissed tickets are left out, because an agent already decided those signals did not apply. When an earlier ticket has confirmed signals, the section shows "Seen before". The search runs as the agent (`asUser()`, `POST /rest/api/3/search/jql` with the `caresignalFlagged` and `caresignalStatus` aliases), so it only lists tickets the agent can open, and it needs no new scope. It runs when the panel loads, in its own resolver, so a failed search leaves the rest of the panel as it is. The status lozenge and the internal note do not use history.
+
 ## LLM settings
 
 Detection uses the phrase rules plus a Forge LLM (Atlassian-hosted Claude). Two Forge environment variables control it:

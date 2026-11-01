@@ -31,6 +31,7 @@ import {
   isModerationOnly,
   isRealCrisis,
   signalTitle,
+  statusLozenge as reviewLozenge,
 } from '../shared/status.js';
 
 export { COMMENT_PREFIX, FROM_COMMENT_TEXT, RAISED_BY_COMMENT_TEXT };
@@ -235,4 +236,64 @@ export const decisionText = (view, locale) => {
   const verb = view.status === 'confirmed' ? 'Confirmed' : 'Dismissed';
   const when = formatDateTime(view.decidedAt, locale);
   return when ? `${verb} on ${when} by` : `${verb} by`;
+};
+
+// Customer history section (issue #31): earlier tickets from the same
+// customer that CareSignal flagged. Labels only, never quotes from them.
+export const HISTORY_TITLE = 'Earlier tickets from this customer';
+export const HISTORY_INTRO_TEXT =
+  'CareSignal flagged these earlier tickets from the same customer. Open one to read what they already told us, so they do not have to explain again.';
+export const HISTORY_SEEN_BEFORE_TEXT = 'Seen before';
+export const HISTORY_SEEN_BEFORE_HELP = 'An agent confirmed signals on an earlier ticket from this customer.';
+export const HISTORY_MORE_TEXT = 'Only the newest 5 are shown.';
+export const HISTORY_CRISIS_TEXT = 'Crisis';
+
+// The same key shape the resolver accepts (see ../resolvers/history.js).
+const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+
+/** A short date, such as "31 Oct 2026", or '' for a missing or bad value. */
+export const formatDate = (iso, locale) => {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return date.toLocaleDateString(locale, { dateStyle: 'medium' });
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+};
+
+/**
+ * Does the panel show the history section under this body (see panelBody)?
+ * Yes for every service desk ticket once the panel has loaded, including a
+ * clean or not-yet-checked one: "tell us once" matters most when this
+ * ticket's own text says nothing. Not while loading, after a load error
+ * (the agent may not be able to see this ticket), or on a non service desk
+ * ticket, which CareSignal does not check.
+ */
+export const showsHistory = (body) => ['signals', 'clear', 'not-checked', 'checking'].includes(body);
+
+/**
+ * What the history section shows, from the getHistory result, or null to
+ * show nothing: no earlier tickets, the search failed, or the call itself
+ * failed. Returns { items, seenBefore, more }; each item is
+ *   { key, href, date, labels, status: { text, appearance }, crisis }.
+ * `href` is a relative /browse/<key> link, so it stays on this Jira site.
+ */
+export const historyDisplay = (result, locale) => {
+  const history = result && result.ok ? result.history : null;
+  const items = (history && Array.isArray(history.items) ? history.items : [])
+    .filter((item) => item && typeof item.key === 'string' && ISSUE_KEY.test(item.key))
+    // The resolver already leaves dismissed tickets out; this is a second guard.
+    .filter((item) => item.status !== 'dismissed')
+    .map((item) => ({
+      key: item.key,
+      href: `/browse/${item.key}`,
+      date: formatDate(item.created, locale),
+      labels: (Array.isArray(item.labels) ? item.labels : []).filter((l) => typeof l === 'string' && l),
+      status: reviewLozenge(item.status),
+      crisis: item.crisis === true,
+    }));
+  if (items.length === 0) return null;
+  return { items, seenBefore: history.seenBefore === true, more: history.more === true };
 };

@@ -74,10 +74,33 @@ describe('userRequester and appRequester', () => {
 });
 
 describe('defineResolvers', () => {
-  test('defines getPanel, decide and check', () => {
+  test('defines getPanel, decide, check and getHistory', () => {
     const resolver = fakeResolver();
     defineResolvers(resolver, { requestJira: async () => ({}), appRequestJira: async () => ({}) });
-    assert.deepEqual(Object.keys(resolver.defs).sort(), ['check', 'decide', 'getPanel']);
+    assert.deepEqual(Object.keys(resolver.defs).sort(), ['check', 'decide', 'getHistory', 'getPanel']);
+  });
+
+  test('getHistory runs its Jira calls through asUser only', async () => {
+    const api = mockApi((who, path) => {
+      if (path.endsWith('?fields=reporter')) {
+        return response(200, { id: ISSUE_ID, fields: { reporter: { accountId: '712020:abc' } } });
+      }
+      if (path === '/rest/api/3/search/jql') return response(200, { issues: [], isLast: true });
+      return response(404, null);
+    });
+    const resolver = fakeResolver();
+    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), logger: { error() {} } });
+    const result = await resolver.defs.getHistory(request());
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.history.items, []);
+    assert.deepEqual(
+      api.calls.requests.map((r) => [r.who, r.init.method]),
+      [
+        ['user', 'GET'],
+        ['user', 'POST'],
+      ]
+    );
+    assert.equal(api.calls.asApp, 0);
   });
 
   test('getPanel runs its Jira calls through asUser only', async () => {
@@ -133,7 +156,7 @@ describe('defineResolvers', () => {
     };
     const resolver = fakeResolver();
     defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), logger: { error() {} } });
-    for (const name of ['getPanel', 'decide', 'check']) {
+    for (const name of ['getPanel', 'decide', 'check', 'getHistory']) {
       const req = request();
       if (name === 'decide') req.payload = { decision: 'confirm', revision: 'x' };
       await assert.rejects(resolver.defs[name](req), (error) => error instanceof NeedsAuthenticationError, name);

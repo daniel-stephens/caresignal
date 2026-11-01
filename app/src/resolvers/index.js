@@ -1,6 +1,6 @@
 // Forge resolver for the CareSignal agent panel (see manifest.yml).
 //
-// getPanel and decide run every Jira call as the signed-in agent
+// getPanel, decide and getHistory run every Jira call as the signed-in agent
 // (`asUser()`), so Jira's own permission checks apply. check proves the agent
 // may edit the ticket (as the user) and then runs processIssue as the app,
 // like the issue-created trigger. The logic lives in ./panel.js.
@@ -9,6 +9,7 @@ import ResolverModule from '@forge/resolver';
 import api, { assumeTrustedRoute } from '@forge/api';
 import { createPanelResolvers } from './panel.js';
 import { createStatusHandler } from './status.js';
+import { createHistoryResolver } from './history.js';
 
 // @forge/resolver is CommonJS. The Forge bundler gives us the class as the
 // default import; plain Node (unit tests) gives the module object instead.
@@ -52,6 +53,12 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   resolver.define('getPanel', getPanel);
   resolver.define('decide', decide);
   resolver.define('check', check);
+  // Earlier flagged tickets from the same customer (issue #31). Its own
+  // resolver, so the search never slows down getPanel; see ./history.js.
+  resolver.define(
+    'getHistory',
+    createHistoryResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console })
+  );
   return resolver;
 };
 
