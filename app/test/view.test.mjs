@@ -119,6 +119,7 @@ test('signalDisplay shows a blocked AI check as "AI check blocked", never as a m
     commentEvidence: [],
     commentPrefix: 'From a comment',
     fromComment: false,
+    raisedByComment: false,
     note: 'The AI check was blocked. Please read the ticket carefully.',
     emptyText: null,
   });

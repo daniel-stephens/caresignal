@@ -45,6 +45,7 @@ import {
   PROPERTY_KEY,
   DECIDED_STATUSES,
 } from '../processing/processIssue.js';
+import { fitProperty } from '../processing/propertySize.js';
 
 // The panel states the frontend knows how to show.
 export const STATE = {
@@ -105,7 +106,8 @@ export const writeProperty = async (requestJira, issueId, value) => {
   const response = await requestJira(propertyPath(issueId), {
     method: 'PUT',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify(value),
+    // Trimmed to fit Jira's 32 KB limit, like every other write (issue #27).
+    body: JSON.stringify(fitProperty(value)),
   });
   if (!response.ok) throw httpError('Storing CareSignal property', response.status);
 };
@@ -209,9 +211,12 @@ export const cleanSignals = (signals) =>
       // Only added when there are some, like `reason` below.
       ...subjectQuotes(s),
       // Quotes from later customer comments, shown as From a comment: "...",
-      // and the tag for a signal a comment added or raised (issue #27).
+      // and the tags for what a comment changed (issue #27): it added the
+      // category, only raised its confidence, or added the crisis flag.
       ...commentQuotes(s),
       ...(s.fromComment === true ? { fromComment: true } : {}),
+      ...(s.raisedByComment === true ? { raisedByComment: true } : {}),
+      ...(s.crisisFromComment === true ? { crisisFromComment: true } : {}),
       // A blocked AI check (see MODERATION_SIGNAL). The panel shows
       // MODERATED_TEXT for it instead of a finding.
       ...(isModerated(s) ? { reason: MODERATED_REASON } : {}),
@@ -232,6 +237,9 @@ export const revisionOf = (property) =>
         // A checked customer comment can add signals without changing the
         // fields above, so the comment ids are part of the revision too
         // (only when there are some, so older revisions stay the same).
+        // Only comments WITH signals have a record here; a "thanks" goes to
+        // `quietComments`, which is left out, so it never makes an agent's
+        // Confirm/Dismiss fail with a conflict.
         ...(Array.isArray(property.comments) && property.comments.length
           ? [property.comments.map((c) => (c && c.id != null ? String(c.id) : '')).join(',')]
           : []),

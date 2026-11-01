@@ -9,9 +9,13 @@
 // Rules, per category (the same spirit as ./combine.js):
 //   - a category the ticket did not have yet is added, tagged
 //     `fromComment: true` and `source: 'comment'`;
-//   - the higher confidence wins. When a comment raises it, the signal is
-//     tagged `fromComment: true`;
-//   - crisis is OR'd: a crisis from any source stays on;
+//   - the higher confidence wins. When a comment only raises it, the signal
+//     is tagged `raisedByComment: true` (NOT `fromComment`: the category was
+//     already in the ticket, so the panel says "raised by a comment");
+//   - crisis is OR'd: a crisis from any source stays on. When a comment adds
+//     the crisis flag, the signal is tagged `crisisFromComment: true`, so the
+//     status lozenge only says "Crisis · from a comment" when the risk really
+//     came from a comment;
 //   - `reason: 'moderated'` (a blocked AI check) follows the same rule as in
 //     combineSignals: it stays only while the crisis comes from the block;
 //   - the comment's quotes go into `commentEvidence` as
@@ -53,6 +57,23 @@ export const compactSignals = (signals) =>
       evidence: (Array.isArray(s.evidence) ? s.evidence : []).filter(isText).slice(0, MAX_COMMENT_QUOTES),
       ...(isModerated(s) ? { reason: MODERATED_REASON } : {}),
     }));
+
+/**
+ * The form of a comment's signals stored in its record in `property.comments`:
+ * like compactSignals, but WITHOUT the quotes. The quotes are stored once, in
+ * the merged signal's `commentEvidence` (each with its comment id), so a
+ * record does not hold a second copy. That keeps the property well under
+ * Jira's 32 KB limit (issue #27 review, item 5). A record without quotes
+ * still restores the category, confidence and crisis flag when it is applied
+ * again (see applyCommentRecords).
+ */
+export const recordSignals = (signals) =>
+  compactSignals(signals).map((s) => ({
+    category: s.category,
+    confidence: s.confidence,
+    crisis: s.crisis,
+    ...(s.reason ? { reason: s.reason } : {}),
+  }));
 
 // Every quote text a stored signal already shows, folded for comparison.
 const shownQuotes = (signal) =>
@@ -113,6 +134,7 @@ export const mergeCommentSignals = (signals, record) => {
         commentEvidence: withCommentQuotes({}, commentId, c.evidence, true),
         source: COMMENT_SOURCE,
         fromComment: true,
+        ...(c.crisis ? { crisisFromComment: true } : {}),
         ...(c.reason ? { reason: c.reason } : {}),
       });
       changes.push({ category: c.category, kind: 'new', confidence: c.confidence, crisis: c.crisis, newCrisis: c.crisis });
@@ -134,7 +156,10 @@ export const mergeCommentSignals = (signals, record) => {
     Object.assign(merged, mergedReason({ ...stored, crisis: stored.crisis === true }, c));
     if (merged.commentEvidence.length === 0) delete merged.commentEvidence;
     if (changed) {
-      merged.fromComment = true;
+      // Tag what the comment changed. `fromComment` stays only when an
+      // earlier comment added the category (it was copied from `stored`).
+      if (raised && stored.fromComment !== true) merged.raisedByComment = true;
+      if (newCrisis) merged.crisisFromComment = true;
       changes.push({
         category: c.category,
         kind: raised ? 'raised' : 'crisis',
@@ -160,6 +185,31 @@ export const applyCommentRecords = (signals, records) => {
   let current = signals;
   for (const record of records) current = mergeCommentSignals(current, record).signals;
   return current;
+};
+
+/**
+ * Keep the comment quotes already stored on the ticket. Comment records hold
+ * no quotes (see recordSignals), so when processIssue runs again and rebuilds
+ * the signals from the ticket text plus the records, the quotes come from the
+ * stored copy instead: for each category, the stored `commentEvidence` is put
+ * back (merged with any the rebuild found, at most MAX_COMMENT_QUOTES, no
+ * repeats). Returns a new list; with nothing stored, `signals` is returned.
+ */
+export const keepCommentEvidence = (signals, storedSignals) => {
+  const stored = Array.isArray(storedSignals) ? storedSignals : [];
+  if (!stored.some((s) => s && Array.isArray(s.commentEvidence) && s.commentEvidence.length)) return signals;
+  return signals.map((signal) => {
+    const old = stored.find((s) => s && s.category === signal.category);
+    const kept = old && Array.isArray(old.commentEvidence) ? old.commentEvidence : [];
+    if (kept.length === 0) return signal;
+    const seen = new Set();
+    const all = [...kept, ...(Array.isArray(signal.commentEvidence) ? signal.commentEvidence : [])].filter((e) => {
+      if (!e || !isText(e.text) || seen.has(fold(e.text))) return false;
+      seen.add(fold(e.text));
+      return true;
+    });
+    return { ...signal, commentEvidence: all.slice(0, MAX_COMMENT_QUOTES) };
+  });
 };
 
 /**

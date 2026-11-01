@@ -25,19 +25,39 @@
 //   3. The author must be the ticket's reporter, or a portal customer
 //      (`accountType: "customer"`). Any other account (a licensed Jira user
 //      who is not the reporter, such as an agent) is skipped. App accounts
-//      are always skipped, and so is any text that contains one of our note
-//      markers. Checking against the app's own account id would need
-//      GET /rest/api/3/myself and the read:jira-user scope; the checks above
-//      cover CareSignal's own comments without a new scope.
+//      are always skipped. Checking against the app's own account id would
+//      need GET /rest/api/3/myself and the read:jira-user scope; the checks
+//      above cover CareSignal's own comments without a new scope.
+//      Belt and braces: a comment from an account that is NOT a portal
+//      customer and that contains one of our note markers is skipped too
+//      (it can only be our own note, copied). A portal customer who pastes
+//      our text (for example from a forwarded email) is still checked.
+//   Known overlap: an Automation for Jira rule whose actor is "User who
+//   triggered the event" posts as the customer, so its comments pass this
+//   filter. If such a rule repeats the customer's words, the same text is
+//   checked twice; the merge is idempotent, so nothing is counted twice.
 //   Known gap: a licensed Jira user who is a request participant (not the
 //   reporter) is treated as service team and skipped. Missing a relative's
 //   comment is safer than flagging every agent reply.
 //
-// Limits: at most MAX_COMMENTS comment records per ticket, and only the first
-// MAX_COMMENT_CHARS characters of a comment are read (the LLM then shortens
-// it further, like a long ticket, see truncateTicket in ../detection/llm.js).
-// A comment is checked once: an edited comment fires the same event, but its
-// id is already recorded, so it is not checked again.
+// What is stored per comment
+// --------------------------
+//   - A comment WITH signals gets a record in `property.comments`
+//     ({ id, at, signals, changed, escalate, noteCommentId, ... }, see
+//     mergeCommentIntoProperty). Its `signals` hold no quotes; the quotes are
+//     stored once, in the merged signal's `commentEvidence`. At most
+//     MAX_COMMENTS such records per ticket.
+//   - A comment with NO signals ("thanks", "any update?") only has its id
+//     added to `property.quietComments` (at most MAX_QUIET_COMMENTS, oldest
+//     dropped first). It does not count toward MAX_COMMENTS and does not
+//     change the panel's revision token, so a chatty thread can neither use
+//     up the cap nor make an agent's Confirm fail with a conflict. That write
+//     is not read back: losing a quiet id only means an edit of that comment
+//     is checked again, which finds nothing again.
+// Only the first MAX_COMMENT_CHARS characters of a comment are read (the LLM
+// then shortens it further, like a long ticket, see truncateTicket in
+// ../detection/llm.js). A comment is checked once: an edited comment fires
+// the same event, but its id is already recorded, so it is not checked again.
 //
 // Concurrency and idempotency
 // ---------------------------
@@ -57,7 +77,8 @@
 // writer keeps the records and signals it read (processIssue re-applies the
 // records when it runs again, see applyCommentRecords).
 //
-// Notes and priority: only the delivery whose `claim` token is on the record
+// Notes and priority: a record that escalates (or re-opens a dismissed
+// ticket) needs actions. Only the delivery whose `claim` token is on the record
 // after the read-back acts. A second delivery of the same event that arrives
 // while the first is still working sees a fresh claim that is not its own and
 // asks Forge to retry later; by then the work is done and it stops. Before
@@ -65,15 +86,37 @@
 // comment's marker. A claim older than CLAIM_TTL_MS belongs to a run that has
 // ended (a Forge function stops after 25 s), so a retry may take it over.
 //
+// When the record is gone at the last write (step 7, after the note was
+// posted), the comment is merged again from this run's detection, so the
+// panel always shows what the note points at. A retry run that did not
+// detect anything itself asks Forge to retry instead, and that retry merges
+// the comment from scratch (the note is found by its marker, not posted
+// twice).
+//
 // Remaining risk: a writer whose read-to-write gap is longer than SETTLE_MS
 // can still replace our record after we checked it. Detection (the slow LLM
-// call) happens before the read, so that gap is normally one GET and one PUT.
+// call) happens before the read, and processIssue reads the property again
+// just before each of its writes, so that gap is normally one GET and one
+// PUT.
+//
+// Time budget: a Forge function stops after 25 s. This run can sleep
+// SETTLE_MS up to 2 * MAX_MERGE_ATTEMPTS times and makes more Jira calls
+// than processIssue, so the LLM gets less of the budget here (see
+// commentReserveMs). The note is posted only while there is time left to
+// save its id straight after (NOTE_DEADLINE_MS); otherwise the run saves what
+// it has, releases its claim and asks Forge to retry.
 
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { shouldEscalate, hasCrisis } from '../detection/rules.js';
 import { suggestPsr } from '../detection/psr.js';
-import { mergeCommentSignals, compactSignals, shouldEscalateComment, shouldReopen } from '../detection/commentMerge.js';
+import {
+  mergeCommentSignals,
+  compactSignals,
+  recordSignals,
+  shouldEscalateComment,
+  shouldReopen,
+} from '../detection/commentMerge.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 import { adfToText } from './adf.js';
 import {
@@ -90,6 +133,8 @@ import {
   psrLine,
   llmTimeBudget,
   isTransientStatus,
+  RESERVE_AFTER_LLM_MS,
+  TIME_BUDGET_MS,
   errorSummary,
   NOTE_MARKER,
   NOTE_OUTRO,
@@ -98,8 +143,12 @@ import {
   PROPERTY_VERSION,
 } from './processIssue.js';
 
-// At most this many comments are checked on one ticket.
+// At most this many comments WITH signals are recorded on one ticket.
 export const MAX_COMMENTS = 20;
+// At most this many ids of comments with no signals are kept.
+export const MAX_QUIET_COMMENTS = 100;
+// At most this many earlier decisions are kept in `history`.
+export const MAX_HISTORY = 10;
 // Only this much of a comment is read.
 export const MAX_COMMENT_CHARS = 10000;
 // How long to wait after a write before reading it back.
@@ -110,6 +159,21 @@ export const MAX_MERGE_ATTEMPTS = 3;
 export const CLAIM_TTL_MS = 30 * 1000;
 // Retry wait (seconds) when another delivery is working on the same comment.
 export const BUSY_RETRY_AFTER = 30;
+// The note is not posted after this many ms from the start of the run, so
+// saving its id (one GET, one PUT, a SETTLE_MS wait and a GET) still fits in
+// the 25 s Forge limit.
+export const NOTE_DEADLINE_MS = TIME_BUDGET_MS;
+// The `noteError` stored on a record whose note failed with an error that
+// would fail the same way again (for example HTTP 400 or 403), so the note
+// is not tried again on every edit of the comment.
+export const NOTE_FAILED = 'note-failed';
+
+/**
+ * Time kept back from the LLM for the work after it: processIssue's reserve
+ * plus every SETTLE_MS wait this run may make (two storeChecked calls, each
+ * up to MAX_MERGE_ATTEMPTS writes).
+ */
+export const commentReserveMs = (settleMs = SETTLE_MS) => RESERVE_AFTER_LLM_MS + MAX_MERGE_ATTEMPTS * 2 * settleMs;
 
 const FIELDS = ['project', 'priority', 'reporter'];
 
@@ -154,32 +218,47 @@ export const isCustomerSide = (author, reporter) => {
 // Plain text of a comment body: ADF from the REST API, or a plain string.
 export const commentText = (body) => (typeof body === 'string' ? body : adfToText(body));
 
-// One of our own notes, whatever its author or visibility says.
-const isOwnNote = (text) => text.includes(NOTE_MARKER) || text.includes(COMMENT_NOTE_MARKER);
+// One of our own notes, copied by an account that is not a portal customer.
+// Belt and braces only: our notes are internal and posted by the app, so the
+// checks before this one already skip them.
+const isOwnNote = (text, author) =>
+  !(author && author.accountType === 'customer') && (text.includes(NOTE_MARKER) || text.includes(COMMENT_NOTE_MARKER));
 
 const recordsOf = (property) => (property && Array.isArray(property.comments) ? property.comments : []);
 const recordFor = (property, commentId) => recordsOf(property).find((c) => c && String(c.id) === commentId) || null;
+const quietOf = (property) => (property && Array.isArray(property.quietComments) ? property.quietComments : []);
+const isQuiet = (property, commentId) => quietOf(property).some((id) => String(id) === commentId);
+
+// Does this record get a note? When it escalates, and when it re-opened a
+// dismissed ticket (so the agent knows why the ticket came back).
+const wantsNote = (record) => Boolean(record) && (record.escalate === true || record.reopened === true);
+const noteOpen = (property, record) => !record.noteCommentId && !record.noteError && !property.noteError;
 
 /**
- * Does this comment record still need its actions (priority, note)? Only an
- * escalating record, and only while the note is not posted (and may be), or
- * the priority was never checked.
+ * Does this comment record still need its actions (priority, note)? Only a
+ * record that escalates or re-opened the ticket, and only while its note is
+ * not posted (and may be), or (when it escalates) the priority was never
+ * checked.
  */
 export const needsActions = (property, record) =>
-  Boolean(record) &&
-  record.escalate === true &&
-  ((!record.noteCommentId && !record.noteError && !property.noteError) || property.priorityChecked !== true);
+  wantsNote(record) &&
+  (noteOpen(property, record) || (record.escalate === true && property.priorityChecked !== true));
 
 /**
  * Merge one comment into a stored property. Pure: returns a new property and
  * never changes the input.
  *
+ * A comment with no signals only adds its id to `quietComments` (record is
+ * then null, see the top of this file).
+ *
  * @returns {{ property, record, changes, escalate, reopened }}
  *   record  what is stored in `property.comments` for this comment:
  *           { id, at, signals, changed, escalate, noteCommentId, claim?, claimAt?, reopened? }
- *           `signals` is the comment's own (compact) signals, so a re-run of
- *           processIssue can apply them again; `changed` lists the categories
- *           the comment added or raised.
+ *           `signals` is the comment's own signals without quotes (see
+ *           recordSignals), so a re-run of processIssue can apply them again;
+ *           `changed` lists the categories the comment added or raised.
+ *           A record that escalates or re-opens the ticket is claimed by
+ *           `token`, the run that will post its note.
  *
  * Status rules:
  *   - "clear" becomes "pending" once there is any signal;
@@ -192,6 +271,16 @@ export const needsActions = (property, record) =>
 export const mergeCommentIntoProperty = (current, { commentId, signals, at, token }) => {
   const before = Array.isArray(current.signals) ? current.signals : [];
   const compact = compactSignals(signals);
+  if (compact.length === 0) {
+    const quiet = isQuiet(current, commentId) ? quietOf(current) : [...quietOf(current), commentId];
+    return {
+      property: { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) },
+      record: null,
+      changes: [],
+      escalate: false,
+      reopened: false,
+    };
+  }
   const merged = mergeCommentSignals(before, { id: commentId, signals: compact });
   const reopened = current.status === 'dismissed' && shouldReopen(merged.changes);
   const escalate =
@@ -200,11 +289,11 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
   const record = {
     id: commentId,
     at,
-    signals: compact,
+    signals: recordSignals(compact),
     changed: merged.changes.map((c) => c.category),
     escalate,
     noteCommentId: null,
-    ...(escalate ? { claim: token, claimAt: at } : {}),
+    ...(escalate || reopened ? { claim: token, claimAt: at } : {}),
     ...(reopened ? { reopened: true } : {}),
   };
 
@@ -231,7 +320,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
         reopenedAt: at,
         commentId,
       },
-    ];
+    ].slice(-MAX_HISTORY);
     delete property.decidedBy;
     delete property.decidedAt;
   } else if (current.status !== 'confirmed' && current.status !== 'dismissed') {
@@ -241,21 +330,38 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
   return { property, record, changes: merged.changes, escalate, reopened };
 };
 
+const NOTE_REOPENED =
+  'An agent had dismissed this ticket. A later comment from the customer brought a new or stronger signal, so it has been re-opened for review (status back to pending; the earlier decision is kept in the history).';
+
 /**
- * The internal note for a comment that escalated the ticket. It says that
- * the signals come from a later comment, names only the categories that
- * comment added or raised, and quotes the comment (the short evidence
- * snippets, never the whole comment). Quotes are escaped like every other
- * note (see escapeWiki in ./processIssue.js).
+ * The internal note for a comment that escalated the ticket or re-opened a
+ * dismissed one. It says that the signals come from a later comment (and,
+ * for a re-open, that the ticket came back for that reason), names only the
+ * categories that comment added or raised, and quotes the comment (the short
+ * evidence snippets, never the whole comment). Quotes are escaped like every
+ * other note (see escapeWiki in ./processIssue.js). The first line is
+ * commentNoteMarker(id), which makes the note idempotent (see
+ * findExistingNote).
+ *
+ * @param {object} property  The stored property after the merge.
+ * @param {object} record    This comment's record.
+ * @param {Array} [ownSignals]  This comment's signals WITH quotes, from this
+ *   run's detection. Without them (a retry), the quotes are taken from the
+ *   stored `commentEvidence` that carries this comment's id.
  */
-export const buildCommentNoteText = (property, record) => {
+export const buildCommentNoteText = (property, record, ownSignals = null) => {
   const changed = Array.isArray(record.changed) ? record.changed : [];
-  const own = Array.isArray(record.signals) ? record.signals : [];
+  const own = Array.isArray(ownSignals) ? ownSignals : Array.isArray(record.signals) ? record.signals : [];
+  const stored = Array.isArray(property.signals) ? property.signals : [];
   const quotesFor = (category) => {
     const signal = own.find((s) => s.category === category);
-    return signal && Array.isArray(signal.evidence) ? signal.evidence.filter(isText) : [];
+    const fromRun = signal && Array.isArray(signal.evidence) ? signal.evidence.filter(isText) : [];
+    if (fromRun.length) return fromRun;
+    const merged = stored.find((s) => s && s.category === category);
+    return (merged && Array.isArray(merged.commentEvidence) ? merged.commentEvidence : [])
+      .filter((e) => e && String(e.commentId) === String(record.id) && isText(e.text))
+      .map((e) => e.text);
   };
-  const stored = Array.isArray(property.signals) ? property.signals : [];
   const noteSignals = changed
     .map((category) => stored.find((s) => s && s.category === category) || own.find((s) => s.category === category))
     .filter(Boolean)
@@ -268,8 +374,13 @@ export const buildCommentNoteText = (property, record) => {
       ...(isModerated(s) ? { reason: MODERATED_REASON } : {}),
     }));
 
+  const intro =
+    record.escalate === true
+      ? 'possible vulnerability signals in a later comment from the customer.'
+      : 'this ticket was re-opened by a later comment from the customer.';
   return [
-    `${commentNoteMarker(record.id)}: possible vulnerability signals in a later comment from the customer. This note is internal and not visible to the customer.`,
+    `${commentNoteMarker(record.id)}: ${intro} This note is internal and not visible to the customer.`,
+    ...(record.reopened === true ? ['', NOTE_REOPENED] : []),
     ...crisisLine(noteSignals),
     '',
     ...noteSignals.map((s) => `* ${signalLine(s)}`),
@@ -337,7 +448,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
   if (comment.jsdPublic !== true) return { outcome: 'skipped', reason: 'internal', errors: [] };
   if (comment.author && comment.author.accountType === 'app') return { outcome: 'skipped', reason: 'app-author', errors: [] };
   const text = commentText(comment.body).slice(0, MAX_COMMENT_CHARS);
-  if (isOwnNote(text)) return { outcome: 'skipped', reason: 'own-note', errors: [] };
+  if (isOwnNote(text, comment.author)) return { outcome: 'skipped', reason: 'own-note', errors: [] };
   if (!isCustomerSide(comment.author, fields.reporter)) return { outcome: 'skipped', reason: 'not-customer', errors: [] };
   if (text.trim() === '') return { outcome: 'skipped', reason: 'empty', errors: [] };
 
@@ -346,7 +457,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
   const early = await readProperty(requestJira, issueId);
   if (!early) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
   const earlyRecord = recordFor(early, id);
-  if (earlyRecord && !needsActions(early, earlyRecord)) {
+  if ((earlyRecord && !needsActions(early, earlyRecord)) || (!earlyRecord && isQuiet(early, id))) {
     return { outcome: 'skipped', reason: 'already-checked', property: early, errors: [] };
   }
   if (!earlyRecord && recordsOf(early).length >= MAX_COMMENTS) {
@@ -354,19 +465,46 @@ export const processComment = async (issueId, commentId, options = {}) => {
   }
 
   // 4. Detect, with the same detect() as a new ticket. The comment is plain
-  //    text (no summary), so its quotes are all `evidence`.
+  //    text (no summary), so its quotes are all `evidence`. The LLM gets
+  //    less time than in processIssue, because more work follows it here
+  //    (see commentReserveMs).
   let detection = null;
   if (!earlyRecord) {
     let llmOption = false;
     if (llm) {
       const base = llm === true ? {} : llm;
-      const timeoutMs = llmTimeBudget(startedMs, clock(), base.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+      const timeoutMs = llmTimeBudget(startedMs, clock(), base.timeoutMs ?? DEFAULT_TIMEOUT_MS, commentReserveMs(settleMs));
       if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
     }
     detection = await detect(text, { llm: llmOption, log: logger });
   }
+  // This comment's own signals, with their quotes (for the note).
+  const ownSignals = detection ? compactSignals(detection.signals) : null;
 
-  // 5. Merge (or, for a retry, claim the unfinished actions), write, check.
+  // 5a. Nothing found: only remember the id (see the top of this file). No
+  //     settle wait and no read-back, because there is nothing to lose
+  //     beyond the id.
+  if (ownSignals && ownSignals.length === 0) {
+    const current = await readProperty(requestJira, issueId);
+    if (!current) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
+    if (recordFor(current, id) || isQuiet(current, id)) {
+      return { outcome: 'skipped', reason: 'already-checked', property: current, errors: [] };
+    }
+    const quiet = mergeCommentIntoProperty(current, { commentId: id, signals: [], at: now().toISOString(), token });
+    await writeProperty(requestJira, issueId, quiet.property);
+    return {
+      outcome: 'stored',
+      reason: 'no-signals',
+      property: quiet.property,
+      record: null,
+      changes: [],
+      escalated: false,
+      reopened: false,
+      errors: [],
+    };
+  }
+
+  // 5b. Merge (or, for a retry, claim the unfinished actions), write, check.
   const merge = await storeChecked(requestJira, issueId, {
     sleep,
     settleMs,
@@ -400,7 +538,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
     check: (after) => {
       const record = recordFor(after, id);
       if (!record) return 'lost';
-      if (record.escalate && record.claim !== token) return 'other';
+      if (wantsNote(record) && record.claim !== token) return 'other';
       return 'ok';
     },
   });
@@ -419,23 +557,25 @@ export const processComment = async (issueId, commentId, options = {}) => {
   // Another delivery of this event claimed the actions after our write.
   if (merge.verdict === 'other' || !needsActions(property, record)) return { ...base, property, errors: [] };
 
-  // 6. Actions, as in processIssue: priority at most once per ticket, then
-  //    the note. Each failure is recorded and the rest still runs.
+  // 6. Actions, as in processIssue: priority at most once per ticket (only
+  //    when the comment escalates), then the note. Each failure is recorded
+  //    and the rest still runs. The note POST is the last call before the
+  //    save in step 7, so its id is stored as soon as possible after it.
   const errors = [];
-  const fail = (action, error) => {
+  const fail = (action, error, transient = isTransientStatus(error.status)) => {
     errors.push({
       action,
       code: error.code,
       message: error.message,
       status: error.status,
       retryAfter: error.retryAfter,
-      transient: isTransientStatus(error.status),
+      transient,
     });
     logger.error(`CareSignal: ${action} failed on ${issueId} (comment): ${errorSummary(error)}`);
   };
 
-  const patch = { priorityChecked: false, priorityRaised: false, noteCommentId: null, noteError: null };
-  if (property.priorityChecked !== true) {
+  const patch = { priorityChecked: false, priorityRaised: false, noteCommentId: null, noteError: null, ticketNoteError: null };
+  if (record.escalate === true && property.priorityChecked !== true) {
     try {
       const result = await raisePriority(requestJira, issueId, fields.priority);
       patch.priorityRaised = result.raised;
@@ -446,40 +586,70 @@ export const processComment = async (issueId, commentId, options = {}) => {
       patch.priorityChecked = !isTransientStatus(error.status);
     }
   }
-  if (!record.noteCommentId && !record.noteError && !property.noteError) {
-    try {
-      patch.noteCommentId =
-        (await findExistingNote(requestJira, issueId, commentNoteMarker(id))) ||
-        (await postInternalNote(requestJira, issueId, buildCommentNoteText(property, record)));
-    } catch (error) {
-      fail('comment', error);
-      if (error.code === COMMENT_NOT_INTERNAL) patch.noteError = COMMENT_NOT_INTERNAL;
+  if (noteOpen(property, record)) {
+    if (clock() - startedMs > NOTE_DEADLINE_MS) {
+      // Too late to post and still save the note's id before Forge stops
+      // this run. Save what we have (step 7 releases the claim) and retry.
+      fail('comment', Object.assign(new Error('Not enough time left to post the note'), { code: 'out-of-time' }), true);
+    } else {
+      try {
+        patch.noteCommentId =
+          (await findExistingNote(requestJira, issueId, commentNoteMarker(id))) ||
+          (await postInternalNote(requestJira, issueId, buildCommentNoteText(property, record, ownSignals)));
+      } catch (error) {
+        fail('comment', error);
+        if (error.code === COMMENT_NOT_INTERNAL) {
+          // Never post again on this ticket (see processIssue).
+          patch.noteError = COMMENT_NOT_INTERNAL;
+          patch.ticketNoteError = COMMENT_NOT_INTERNAL;
+        } else if (typeof error.status === 'number' && !isTransientStatus(error.status)) {
+          // A 400, 403 or 404 would fail the same way next time. Mark this
+          // comment's note as given up, so an edit of the comment (which
+          // fires the event again) does not try again.
+          patch.noteError = NOTE_FAILED;
+        }
+      }
     }
   }
 
-  // 7. Store the results on the newest property, checked the same way.
+  // 7. Store the results on the newest property, checked the same way. If
+  //    this comment's record has gone (another writer replaced the property
+  //    since step 5), merge the comment again from this run's detection, so
+  //    the signals the note points at are back on the ticket.
+  const finish = (stored) => {
+    const next = {
+      ...stored,
+      escalate: stored.escalate === true || record.escalate === true,
+      noteCommentId: patch.noteCommentId || stored.noteCommentId || null,
+    };
+    if (record.reopened === true) next.reopened = true;
+    if (patch.noteError) next.noteError = patch.noteError;
+    // Done with the actions: release the claim so a retry (for a step that
+    // hit a rate limit) does not have to wait for it to expire.
+    delete next.claim;
+    delete next.claimAt;
+    return next;
+  };
   const saved = await storeChecked(requestJira, issueId, {
     sleep,
     settleMs,
     mutate: (current) => {
-      if (!current || !recordFor(current, id)) return { done: { lost: true } };
-      const comments = recordsOf(current).map((c) => {
-        if (String(c.id) !== id) return c;
-        const next = { ...c, noteCommentId: patch.noteCommentId || c.noteCommentId || null };
-        if (patch.noteError) next.noteError = patch.noteError;
-        // Done with the actions: release the claim so a retry (for a step
-        // that hit a rate limit) does not have to wait for it to expire.
-        delete next.claim;
-        delete next.claimAt;
-        return next;
-      });
+      if (!current) return { done: { lost: true } };
+      let latest = current;
+      if (!recordFor(latest, id)) {
+        // A run that only claimed (a retry) has no detection to merge
+        // again: ask Forge to retry, and that run merges from scratch.
+        if (!detection) return { done: { lost: true } };
+        latest = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at: record.at, token }).property;
+      }
+      const comments = recordsOf(latest).map((c) => (String(c.id) === id ? finish(c) : c));
       return {
         property: {
-          ...current,
+          ...latest,
           comments,
-          priorityChecked: current.priorityChecked === true || patch.priorityChecked,
-          priorityRaised: current.priorityRaised === true || patch.priorityRaised,
-          noteError: current.noteError || patch.noteError || null,
+          priorityChecked: latest.priorityChecked === true || patch.priorityChecked,
+          priorityRaised: latest.priorityRaised === true || patch.priorityRaised,
+          noteError: latest.noteError || patch.ticketNoteError || null,
         },
       };
     },
@@ -492,7 +662,8 @@ export const processComment = async (issueId, commentId, options = {}) => {
     },
   });
   if (saved.property) property = saved.property;
-  if (saved.conflict) errors.push(conflictError());
+  // The record could not be put back: a retry merges the comment again.
+  if (saved.done || saved.conflict) errors.push(conflictError());
   return { ...base, property, record: recordFor(property, id) || record, errors };
 };
 

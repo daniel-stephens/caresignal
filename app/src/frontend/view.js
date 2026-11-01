@@ -24,14 +24,16 @@ import {
   SUBJECT_PREFIX,
   COMMENT_PREFIX,
   FROM_COMMENT_TEXT,
+  RAISED_BY_COMMENT_TEXT,
   isFromComment,
+  isRaisedByComment,
   isModerated,
   isModerationOnly,
   isRealCrisis,
   signalTitle,
 } from '../shared/status.js';
 
-export { COMMENT_PREFIX, FROM_COMMENT_TEXT };
+export { COMMENT_PREFIX, FROM_COMMENT_TEXT, RAISED_BY_COMMENT_TEXT };
 
 export const FOOTER_TEXT =
   'CareSignal highlights signals for a trained person to review; it does not make decisions about customers.';
@@ -63,7 +65,10 @@ export const NO_EVIDENCE_TEXT = 'No quoted text was stored for this signal.';
  *   commentEvidence  quotes from later customer comments (issue #27), shown
  *                    as `From a comment: "..."` (commentPrefix);
  *   fromComment      true to show a "from a comment" tag: a later comment
- *                    added this signal or raised it;
+ *                    added this category or its crisis flag;
+ *   raisedByComment  true to show a "raised by a comment" tag instead: the
+ *                    category was in the ticket and a comment only raised
+ *                    its confidence;
  *   note             an extra line (MODERATED_TEXT for a blocked AI check), or null;
  *   emptyText        shown when there are no quotes and no note, or null.
  *
@@ -80,6 +85,7 @@ export const signalDisplay = (signal) => {
     .map((e) => (e && typeof e.text === 'string' ? e.text : ''))
     .filter(Boolean);
   const fromComment = isFromComment(signal);
+  const raisedByComment = isRaisedByComment(signal);
   if (isModerationOnly(signal)) {
     return {
       title: MODERATED_LABEL,
@@ -91,6 +97,7 @@ export const signalDisplay = (signal) => {
       commentEvidence: [],
       commentPrefix: COMMENT_PREFIX,
       fromComment,
+      raisedByComment,
       note: MODERATED_TEXT,
       emptyText: null,
     };
@@ -108,6 +115,7 @@ export const signalDisplay = (signal) => {
     commentEvidence,
     commentPrefix: COMMENT_PREFIX,
     fromComment,
+    raisedByComment,
     note,
     emptyText:
       evidence.length === 0 && subjectEvidence.length === 0 && commentEvidence.length === 0 && !note

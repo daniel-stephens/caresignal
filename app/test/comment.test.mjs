@@ -25,9 +25,22 @@ import {
   needsActions,
   MAX_COMMENTS,
   MAX_COMMENT_CHARS,
+  MAX_QUIET_COMMENTS,
   CLAIM_TTL_MS,
+  NOTE_FAILED,
+  NOTE_DEADLINE_MS,
+  commentReserveMs,
 } from '../src/processing/processComment.js';
-import { processIssue, buildNoteText, NOTE_MARKER, COMMENT_NOTE_MARKER, PROPERTY_KEY } from '../src/processing/processIssue.js';
+import {
+  processIssue,
+  buildNoteText,
+  llmTimeBudget,
+  NOTE_MARKER,
+  COMMENT_NOTE_MARKER,
+  PROPERTY_KEY,
+  TIME_BUDGET_MS,
+} from '../src/processing/processIssue.js';
+import { fitProperty, propertyBytes, PROPERTY_SAFE_BYTES, PROPERTY_MAX_BYTES } from '../src/processing/propertySize.js';
 import { createCommentHandler, NOT_CHECKED_RETRY_AFTER } from '../src/commentTrigger.js';
 import { buildView, cleanSignals, revisionOf } from '../src/resolvers/panel.js';
 import { glanceStatus } from '../src/shared/status.js';
@@ -233,9 +246,15 @@ describe('author filter', () => {
   test('a comment with no jsdPublic is not treated as public', () =>
     skipped({ body: adf(BEREAVEMENT), author: REPORTER }, 'internal'));
   test('an app comment is skipped', () => skipped(customerComment(BEREAVEMENT, APP), 'app-author'));
-  test("CareSignal's own note text is skipped whoever the author is", async () => {
-    await skipped(customerComment(`${NOTE_MARKER}: ${BEREAVEMENT}`), 'own-note');
-    await skipped(customerComment(`${commentNoteMarker('1')}: ${BEREAVEMENT}`), 'own-note');
+  test("CareSignal's own note text is skipped from an account that is not a portal customer", async () => {
+    const licensedReporter = { accountId: REPORTER.accountId, accountType: 'atlassian' };
+    await skipped(customerComment(`${NOTE_MARKER}: ${BEREAVEMENT}`, licensedReporter), 'own-note');
+    await skipped(customerComment(`${commentNoteMarker('1')}: ${BEREAVEMENT}`, licensedReporter), 'own-note');
+  });
+  test('a portal customer who pastes our note text is still checked', async () => {
+    const jira = fakeJira({ comments: { 20001: customerComment(`Forwarding this: ${NOTE_MARKER}. ${BEREAVEMENT}`) } });
+    assert.equal((await run(jira)).outcome, 'stored');
+    assert.deepEqual(jira.state.property.categories, ['bereavement']);
   });
   test('a deleted comment is skipped', async () => {
     const jira = fakeJira({ comments: {} });
@@ -277,7 +296,8 @@ describe('mergeCommentSignals', () => {
     assert.equal(signals[0].confidence, 'medium');
     assert.deepEqual(signals[0].evidence, ['money is tight']);
     assert.equal(signals[0].source, 'rules');
-    assert.equal(signals[0].fromComment, true);
+    assert.equal(signals[0].fromComment, undefined, 'the category was in the ticket');
+    assert.equal(signals[0].raisedByComment, true, 'a comment only raised it');
     assert.equal(changes[0].kind, 'raised');
     assert.equal(stored[0].confidence, 'low', 'input not changed');
 
@@ -419,7 +439,8 @@ describe('processComment', () => {
     assert.equal(result.escalated, false);
     assert.equal(jira.state.posted.length, 0);
     assert.equal(jira.state.property.signals[0].confidence, 'high');
-    assert.equal(jira.state.property.signals[0].fromComment, true);
+    assert.equal(jira.state.property.signals[0].raisedByComment, true);
+    assert.equal(jira.state.property.signals[0].fromComment, undefined);
   });
 
   test('a new category on an already escalated ticket adds a note but leaves the priority decision alone', async () => {
@@ -512,12 +533,17 @@ describe('processComment', () => {
     assert.equal(jira.state.posted.length, 0);
   });
 
-  test('a comment with no signals is still recorded, so it is not checked again', async () => {
+  test('a comment with no signals only records its id, so it is not checked again', async () => {
     const jira = fakeJira({ comments: { 20001: customerComment('Thanks, the meter reading is 12345.') } });
-    await run(jira);
+    const result = await run(jira);
+    assert.equal(result.outcome, 'stored');
+    assert.equal(result.reason, 'no-signals');
     assert.equal(jira.state.property.status, 'clear');
-    assert.equal(jira.state.property.comments.length, 1);
+    assert.equal(jira.state.property.comments, undefined, 'no full record');
+    assert.deepEqual(jira.state.property.quietComments, ['20001']);
+    assert.equal(jira.state.writes, 1);
     assert.equal((await run(jira)).reason, 'already-checked');
+    assert.equal(jira.state.writes, 1);
   });
 
   test('no property yet: deferred, nothing written', async () => {
@@ -842,5 +868,388 @@ describe('comment trigger handler', () => {
       throw Object.assign(new Error('x'), { status: 403 });
     });
     assert.equal(await forbidden.handler(event()), undefined);
+  });
+});
+
+// --- Review fixes for #29 ------------------------------------------------------
+
+// A Jira whose ticket text is `description` (so processIssue finds signals),
+// with every other call going to `jira`.
+const ticketJira = (jira, description) => async (path, init) => {
+  if (/^\/rest\/api\/3\/issue\/10001\?fields=/.test(path)) {
+    return response(200, {
+      id: '10001',
+      fields: { summary: 'Bill', description: adf(description), priority: jira.state.priority, project: { projectTypeKey: 'service_desk' }, reporter: REPORTER },
+    });
+  }
+  return jira.requestJira(path, init);
+};
+
+// An LLM client that runs `during()` while it "thinks", then finds nothing.
+const slowLlm = (during) => ({
+  chat: async () => {
+    during();
+    return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ signals: [] }) } }] };
+  },
+});
+
+const propertyPuts = (jira) => callsTo(jira, 'PUT', new RegExp(`/properties/${PROPERTY_KEY}$`));
+
+describe('review #29, item 1: processIssue merges onto a fresh copy', () => {
+  // The first run stored the ticket but its note hit a 429, so Forge retries.
+  const afterFirstRun = () =>
+    baseProperty({ signals: [signal('financial', 'medium', 'I cannot afford to top up my meter')], priorityChecked: true, priorityRaised: true });
+
+  test('a retry keeps a comment merged while its LLM call ran', async () => {
+    const jira = fakeJira({ property: afterFirstRun() });
+    const client = slowLlm(() => {
+      jira.state.property = mergeCommentIntoProperty(jira.state.property, {
+        commentId: '20001',
+        signals: detectSignals(BEREAVEMENT),
+        at: '2026-11-01T10:00:00.000Z',
+        token: 't',
+      }).property;
+    });
+    const result = await processIssue('10001', { requestJira: ticketJira(jira, FINANCIAL), logger: quiet(), llm: { client } });
+    assert.equal(result.outcome, 'stored');
+    const p = jira.state.property;
+    assert.deepEqual(p.comments.map((c) => c.id), ['20001'], 'the comment record survives');
+    assert.ok(p.categories.includes('bereavement'), 'and its signal');
+    const bereavement = p.signals.find((s) => s.category === 'bereavement');
+    assert.deepEqual(bereavement.commentEvidence, [{ commentId: '20001', text: BEREAVEMENT }], 'and its quote');
+    // Every write after the comment keeps it.
+    for (const put of propertyPuts(jira)) assert.ok(put.body.comments && put.body.comments.length === 1);
+  });
+
+  test('a retry never overwrites a decision made while its LLM call ran', async () => {
+    const jira = fakeJira({ property: afterFirstRun() });
+    const decided = { status: 'confirmed', decidedBy: 'agent-2', decidedAt: '2026-11-01T10:00:01.000Z' };
+    const client = slowLlm(() => {
+      jira.state.property = { ...jira.state.property, ...decided };
+    });
+    const result = await processIssue('10001', { requestJira: ticketJira(jira, FINANCIAL), logger: quiet(), llm: { client } });
+    assert.equal(result.outcome, 'skipped');
+    assert.equal(result.reason, 'already-decided');
+    assert.equal(jira.state.writes, 0, 'nothing written');
+    assert.equal(jira.state.property.status, 'confirmed');
+    assert.equal(jira.state.property.decidedBy, 'agent-2');
+    assert.equal(jira.state.posted.length, 0);
+  });
+
+  test('a retry that interleaves with a real processComment run keeps both', async () => {
+    const jira = fakeJira({ property: afterFirstRun(), comments: { 20001: customerComment(BEREAVEMENT) } });
+    let commentRun = null;
+    const client = slowLlm(() => {
+      commentRun = run(jira, '20001', { token: 'c' });
+    });
+    await processIssue('10001', { requestJira: ticketJira(jira, FINANCIAL), logger: quiet(), llm: { client } });
+    await commentRun;
+    const p = jira.state.property;
+    assert.deepEqual(p.comments.map((c) => c.id), ['20001']);
+    assert.deepEqual([...p.categories].sort(), ['bereavement', 'financial']);
+    assert.ok(p.noteCommentId, 'the ticket note was posted');
+    assert.ok(p.comments[0].noteCommentId, 'and the comment note, which the panel can still back up');
+  });
+});
+
+describe('review #29, item 2: a record lost after the note is put back', () => {
+  // Replace the property with `replacement()` straight after the note POST.
+  const loseAfterNote = (jira, replacement) => {
+    const base = jira.requestJira;
+    let done = false;
+    return async (path, init = {}) => {
+      const res = await base(path, init);
+      if (!done && init.method === 'POST' && path.startsWith('/rest/servicedeskapi/')) {
+        done = true;
+        jira.state.property = replacement();
+      }
+      return res;
+    };
+  };
+
+  test('the run that detected merges the comment again, with the note id', async () => {
+    const jira = fakeJira({ comments: { 20001: customerComment(BEREAVEMENT) } });
+    const result = await processComment('10001', '20001', {
+      requestJira: loseAfterNote(jira, () => baseProperty()),
+      logger: quiet(),
+      sleep: noSleep,
+      now: fixedNow(),
+    });
+    assert.deepEqual(result.errors, []);
+    const p = jira.state.property;
+    assert.deepEqual(p.categories, ['bereavement']);
+    assert.equal(p.comments[0].noteCommentId, '30000');
+    assert.equal(p.comments[0].escalate, true);
+    assert.equal(p.comments[0].claim, undefined);
+    assert.equal(jira.state.posted.length, 1);
+  });
+
+  test('a retry run with nothing detected asks for a retry, which restores the record', async () => {
+    const jira = fakeJira({ comments: { 20001: customerComment(BEREAVEMENT) }, fail: { comment: 429 } });
+    await run(jira, '20001', { token: 'a' });
+    assert.equal(jira.state.posted.length, 0);
+
+    const second = await processComment('10001', '20001', {
+      requestJira: loseAfterNote(jira, () => baseProperty()),
+      logger: quiet(),
+      sleep: noSleep,
+      now: fixedNow(),
+      token: 'b',
+    });
+    assert.equal(second.outcome, 'stored');
+    assert.ok(second.errors.some((e) => e.code === 'merge-conflict' && e.transient), 'retryable');
+    assert.equal(jira.state.property.comments, undefined, 'the record is gone for now');
+
+    const third = await run(jira, '20001', { token: 'c' });
+    assert.deepEqual(third.errors, []);
+    assert.equal(jira.state.property.comments[0].noteCommentId, '30000', 'the posted note is found by its marker');
+    assert.deepEqual(jira.state.property.categories, ['bereavement']);
+    assert.equal(jira.state.posted.length, 1, 'never posted twice');
+  });
+});
+
+describe('review #29, item 3: comments with no signals', () => {
+  test('they do not count toward the cap', async () => {
+    const quietIds = Array.from({ length: MAX_COMMENTS + 5 }, (_, i) => String(100 + i));
+    const jira = fakeJira({ property: baseProperty({ quietComments: quietIds }), comments: { 20001: customerComment(BEREAVEMENT) } });
+    const result = await run(jira);
+    assert.equal(result.outcome, 'stored');
+    assert.deepEqual(jira.state.property.categories, ['bereavement']);
+  });
+
+  test('they do not change the revision, and are not read back', async () => {
+    const stored = baseProperty({ signals: [signal('financial', 'medium', 'I cannot pay')] });
+    const before = revisionOf(stored);
+    const jira = fakeJira({ property: stored, comments: { 20001: customerComment('Thanks, any update?') } });
+    let sleeps = 0;
+    await run(jira, '20001', { sleep: async () => { sleeps += 1; } });
+    assert.equal(revisionOf(jira.state.property), before, 'an open panel can still Confirm');
+    assert.equal(sleeps, 0, 'no settle wait');
+    assert.equal(callsTo(jira, 'GET', new RegExp(`/properties/${PROPERTY_KEY}$`)).length, 2, 'early read and one read to merge');
+  });
+
+  test(`at most ${MAX_QUIET_COMMENTS} quiet ids are kept, the oldest dropped`, async () => {
+    const quietIds = Array.from({ length: MAX_QUIET_COMMENTS }, (_, i) => String(100 + i));
+    const jira = fakeJira({ property: baseProperty({ quietComments: quietIds }), comments: { 20001: customerComment('Thanks!') } });
+    await run(jira);
+    const kept = jira.state.property.quietComments;
+    assert.equal(kept.length, MAX_QUIET_COMMENTS);
+    assert.equal(kept[0], '101');
+    assert.equal(kept.at(-1), '20001');
+  });
+});
+
+describe('review #29, item 4: time budget', () => {
+  test('the LLM keeps back time for the settle waits', () => {
+    assert.equal(commentReserveMs(1000), 8000 + 3 * 2 * 1000);
+    assert.equal(llmTimeBudget(0, 0, 8000, commentReserveMs(1000)), TIME_BUDGET_MS - commentReserveMs(1000));
+    assert.equal(llmTimeBudget(0, 5000, 8000, commentReserveMs(1000)), 0, 'too little left: rules only');
+    assert.equal(llmTimeBudget(0, 0, 8000), 8000, 'processIssue unchanged');
+  });
+
+  test('a slow start skips the LLM for a comment', async () => {
+    const jira = fakeJira({ comments: { 20001: customerComment(BEREAVEMENT) } });
+    let calls = 0;
+    const client = { chat: async () => { calls += 1; return { choices: [{ finish_reason: 'stop', message: { content: '{"signals":[]}' } }] }; } };
+    let t = 0;
+    const clock = () => { const now = t; t += 5000; return now; };
+    await run(jira, '20001', { llm: { client }, clock });
+    assert.equal(calls, 0);
+    assert.deepEqual(jira.state.property.categories, ['bereavement'], 'the rules still run');
+  });
+
+  test('past the note deadline the note waits for a retry, and the claim is released', async () => {
+    const jira = fakeJira({ comments: { 20001: customerComment(BEREAVEMENT) } });
+    let t = 0;
+    const clock = () => { const now = t; t += NOTE_DEADLINE_MS + 1; return now; };
+    const late = await run(jira, '20001', { clock, token: 'a' });
+    assert.equal(jira.state.posted.length, 0);
+    assert.ok(late.errors.some((e) => e.code === 'out-of-time' && e.transient));
+    assert.equal(jira.state.property.comments[0].claim, undefined, 'a retry need not wait for the claim');
+    await run(jira, '20001', { token: 'b' });
+    assert.equal(jira.state.posted.length, 1);
+  });
+});
+
+describe('review #29, item 5: property size', () => {
+  const EURO = '€'.repeat(138);
+  const bigQuote = (n) => `${n}${EURO}`.slice(0, 140);
+  const fullSignal = (category, n) => ({
+    category,
+    label: category,
+    confidence: 'high',
+    crisis: true,
+    evidence: [bigQuote(`e${n}a`), bigQuote(`e${n}b`)],
+    subjectEvidence: [bigQuote(`s${n}a`), bigQuote(`s${n}b`)],
+    commentEvidence: [{ commentId: '1', text: bigQuote(`c${n}a`) }, { commentId: '2', text: bigQuote(`c${n}b`) }],
+    source: 'both',
+  });
+  const CATS = ['abuse', 'medical', 'bereavement', 'financial', 'scams', 'disability'];
+  // Old-style records that still carry their quotes, the worst case.
+  const fullRecord = (i) => ({
+    id: String(1000 + i),
+    at: '2026-11-01T10:00:00.000Z',
+    signals: CATS.map((category, n) => ({ category, confidence: 'high', crisis: true, evidence: [bigQuote(`r${i}${n}a`), bigQuote(`r${i}${n}b`)] })),
+    changed: CATS,
+    escalate: true,
+    noteCommentId: String(5000 + i),
+  });
+  const worstCase = () =>
+    baseProperty({
+      // Every category but bereavement, so the new comment adds one and escalates.
+      signals: CATS.filter((c) => c !== 'bereavement').map(fullSignal),
+      psr: Array.from({ length: 6 }, (_, i) => ({ id: `n${i}`, need: 'Need', why: bigQuote(`p${i}`) })),
+      comments: Array.from({ length: MAX_COMMENTS - 1 }, (_, i) => fullRecord(i)),
+      quietComments: Array.from({ length: MAX_QUIET_COMMENTS }, (_, i) => String(90000000 + i)),
+      history: Array.from({ length: 10 }, (_, i) => ({ status: 'dismissed', decidedBy: `agent-${i}`, decidedAt: 'x', reopenedAt: 'y', commentId: String(i) })),
+    });
+
+  test('a small property is written as it is', () => {
+    const p = baseProperty({ signals: [signal('financial', 'medium', 'I cannot pay')] });
+    assert.equal(fitProperty(p), p);
+  });
+
+  test('comment records no longer hold a copy of the quotes', async () => {
+    const jira = fakeJira({ comments: { 20001: customerComment(BEREAVEMENT) } });
+    await run(jira);
+    const [record] = jira.state.property.comments;
+    assert.ok(record.signals.length > 0);
+    for (const s of record.signals) assert.equal(s.evidence, undefined);
+    assert.equal(jira.state.property.signals[0].commentEvidence[0].text, BEREAVEMENT, 'the quote is stored once');
+  });
+
+  test('a worst-case property is trimmed under the limit before every write, keeping our record', async () => {
+    const big = worstCase();
+    assert.ok(propertyBytes(big) > PROPERTY_MAX_BYTES, `the test property is over 32 KB (${propertyBytes(big)})`);
+    const jira = fakeJira({ property: big, comments: { 20001: customerComment(BEREAVEMENT) } });
+    const result = await run(jira);
+    assert.equal(result.outcome, 'stored');
+    const puts = propertyPuts(jira);
+    assert.ok(puts.length >= 2);
+    for (const put of puts) assert.ok(propertyBytes(put.body) <= PROPERTY_SAFE_BYTES, `write is ${propertyBytes(put.body)} bytes`);
+    const p = jira.state.property;
+    assert.equal(p.comments.at(-1).id, '20001', 'our record is kept');
+    assert.equal(p.comments.at(-1).noteCommentId, '30000');
+    assert.equal(p.signals.length, 6, 'no signal is dropped');
+    assert.deepEqual(p.signals.filter((s) => s.category !== 'bereavement').map((s) => s.evidence.length), [2, 2, 2, 2, 2], 'ticket quotes are never trimmed');
+  });
+
+  test('a busy record is never trimmed', () => {
+    const big = worstCase();
+    big.comments[0] = { ...big.comments[0], noteCommentId: null, claim: 'x', claimAt: 'y' };
+    const fitted = fitProperty(big);
+    assert.ok(propertyBytes(fitted) <= PROPERTY_SAFE_BYTES);
+    assert.equal(fitted.comments[0].id, big.comments[0].id);
+    assert.equal(fitted.comments.at(-1).id, big.comments.at(-1).id, 'the newest record is kept');
+    assert.equal(big.comments.length, MAX_COMMENTS - 1, 'the input is not changed');
+  });
+});
+
+describe('review #29, item 6: "from a comment" only when a comment added it', () => {
+  const crisisMedical = (confidence, crisis) => ({ category: 'medical', confidence, crisis, evidence: ['I cannot breathe without my oxygen'] });
+
+  test('a comment that only raises a crisis already in the ticket', () => {
+    const stored = baseProperty({ signals: [signal('medical', 'medium', 'my oxygen', { crisis: true })] });
+    const p = mergeCommentIntoProperty(stored, { commentId: '1', signals: [crisisMedical('high', true)], at: 'x', token: 't' }).property;
+    const view = buildView(p);
+    assert.equal(glanceStatus(view).label, 'Crisis', 'the risk was in the ticket');
+    const shown = signalDisplay(view.signals[0]);
+    assert.equal(shown.fromComment, false);
+    assert.equal(shown.raisedByComment, true);
+  });
+
+  test('a comment that adds the crisis flag to a ticket signal', () => {
+    const stored = baseProperty({ signals: [signal('medical', 'high', 'my oxygen')] });
+    const p = mergeCommentIntoProperty(stored, { commentId: '1', signals: [crisisMedical('high', true)], at: 'x', token: 't' }).property;
+    assert.equal(p.signals[0].crisisFromComment, true);
+    const view = buildView(p);
+    assert.equal(glanceStatus(view).label, 'Crisis · from a comment');
+    assert.equal(signalDisplay(view.signals[0]).fromComment, true);
+  });
+
+  test('a crisis in the ticket and another from a comment is not labelled as from a comment', () => {
+    const stored = baseProperty({ signals: [signal('abuse', 'high', 'he threatens me', { crisis: true })] });
+    const p = mergeCommentIntoProperty(stored, { commentId: '1', signals: [crisisMedical('high', true)], at: 'x', token: 't' }).property;
+    assert.equal(glanceStatus(buildView(p)).label, 'Crisis');
+  });
+
+  test('a raised signal is not counted as from a comment on the lozenge', () => {
+    const stored = baseProperty({ signals: [signal('medical', 'low', 'I am unwell')] });
+    const p = mergeCommentIntoProperty(stored, { commentId: '1', signals: [crisisMedical('medium', false)], at: 'x', token: 't' }).property;
+    assert.equal(glanceStatus(buildView(p)).label, '1 signal · Pending review');
+  });
+});
+
+describe('review #29, item 7: a note that cannot be posted is not retried on every edit', () => {
+  for (const status of [400, 403]) {
+    test(`HTTP ${status}`, async () => {
+      const jira = fakeJira({ comments: { 20001: customerComment(BEREAVEMENT) }, fail: { comment: status } });
+      const first = await run(jira, '20001', { token: 'a' });
+      assert.ok(first.errors.some((e) => e.action === 'comment' && e.transient === false));
+      const p = jira.state.property;
+      assert.equal(p.comments[0].noteError, NOTE_FAILED);
+      assert.equal(p.noteError, null, 'the ticket note is not blocked');
+      assert.equal(needsActions(p, p.comments[0]), false);
+      const writes = jira.state.writes;
+      // The comment is edited: the event fires again.
+      assert.equal((await run(jira, '20001', { token: 'b' })).reason, 'already-checked');
+      assert.equal(jira.state.writes, writes, 'no claim, no writes');
+      assert.equal(jira.state.posted.length, 0);
+    });
+  }
+
+  test('a 429 is still retried', async () => {
+    const jira = fakeJira({ comments: { 20001: customerComment(BEREAVEMENT) }, fail: { comment: 429 } });
+    await run(jira);
+    assert.equal(jira.state.property.comments[0].noteError, undefined);
+  });
+});
+
+describe('review #29, item 8: a re-opened ticket gets a note', () => {
+  const dismissed = () =>
+    baseProperty({
+      signals: [signal('financial', 'medium', 'I cannot pay'), signal('medical', 'low', 'I am unwell')],
+      status: 'dismissed',
+      decidedBy: 'agent-1',
+      decidedAt: '2026-11-01T09:30:00.000Z',
+      priorityChecked: true,
+      noteCommentId: '1',
+    });
+  const RAISE = 'I use a home dialysis machine [link|http://x] so I need the power on.';
+
+  test('raising a signal on a dismissed, escalated ticket re-opens it with a short escaped note', async () => {
+    const jira = fakeJira({ property: dismissed(), comments: { 20001: customerComment(RAISE) } });
+    const result = await run(jira);
+    assert.equal(result.reopened, true);
+    assert.equal(result.escalated, false, 'no new category or crisis');
+    assert.equal(jira.state.property.status, 'pending');
+    assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 0, 'priority left alone');
+    assert.equal(jira.state.posted.length, 1);
+    const note = jira.state.posted[0];
+    assert.equal(note.public, false);
+    assert.ok(note.body.startsWith(`${commentNoteMarker('20001')}: this ticket was re-opened by a later comment`));
+    assert.match(note.body, /re-opened for review/);
+    const bullet = note.body.split('\n').find((l) => l.startsWith('* '));
+    assert.ok(bullet.includes('dialysis machine \\[link\\|http://x\\]'), bullet);
+    assert.equal(jira.state.property.comments[0].noteCommentId, '30000');
+  });
+
+  test('the re-open note is posted once', async () => {
+    const jira = fakeJira({ property: dismissed(), comments: { 20001: customerComment(RAISE) } });
+    await run(jira, '20001', { token: 'a' });
+    assert.equal((await run(jira, '20001', { token: 'b' })).reason, 'already-checked');
+    // Lose the note id, as if the run stopped after posting.
+    jira.state.property.comments[0].noteCommentId = null;
+    await run(jira, '20001', { token: 'c' });
+    assert.equal(jira.state.posted.length, 1);
+    assert.equal(jira.state.property.comments[0].noteCommentId, '30000');
+  });
+
+  test('a re-open that also escalates says both in one note', async () => {
+    const jira = fakeJira({ property: dismissed(), comments: { 20001: customerComment(BEREAVEMENT) } });
+    await run(jira);
+    assert.equal(jira.state.posted.length, 1);
+    assert.match(jira.state.posted[0].body, /possible vulnerability signals in a later comment/);
+    assert.match(jira.state.posted[0].body, /re-opened for review/);
   });
 });

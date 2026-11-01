@@ -79,12 +79,26 @@ export const SUBJECT_PREFIX = 'Summary';
 
 // Evidence quoted from a later customer comment (issue #27), not from the
 // ticket itself, is shown with this text in front, in the panel and in the
-// internal note. FROM_COMMENT_TEXT is the short tag on such signals.
+// internal note. FROM_COMMENT_TEXT is the short tag on a signal that a
+// comment added (a new category, or the crisis flag). RAISED_BY_COMMENT_TEXT
+// is the tag on a signal that was in the ticket and a comment only raised its
+// confidence: the risk itself was in the ticket, so it is not "from" the
+// comment.
 export const COMMENT_PREFIX = 'From a comment';
 export const FROM_COMMENT_TEXT = 'from a comment';
+export const RAISED_BY_COMMENT_TEXT = 'raised by a comment';
 
-/** True for a signal that a later customer comment added or raised. */
-export const isFromComment = (signal) => Boolean(signal) && signal.fromComment === true;
+// The crisis flag of this signal was added by a comment: a category the
+// comment added with a crisis, or a crisis the comment added to a category
+// (commentMerge.js sets `crisisFromComment` in both cases).
+const isCrisisFromComment = (signal) => Boolean(signal) && signal.crisisFromComment === true;
+
+/** True for a signal whose category or crisis flag a later comment added. */
+export const isFromComment = (signal) =>
+  Boolean(signal) && (signal.fromComment === true || signal.crisisFromComment === true);
+
+/** True for a ticket signal whose confidence a later comment only raised. */
+export const isRaisedByComment = (signal) => Boolean(signal) && signal.raisedByComment === true && !isFromComment(signal);
 
 /**
  * The short CareSignal status for a ticket, built from the same `view` object
@@ -117,10 +131,11 @@ export const glanceStatus = (view) => {
       // never read as a risk found in the ticket. It stays red because the
       // block can mean the ticket mentions self-harm.
       const moderated = view.crisisReason === MODERATED_REASON;
-      // "Crisis · from a comment" when a later customer comment raised it.
-      const crisisFromComment = (Array.isArray(view.signals) ? view.signals : []).some(
-        (s) => isFromComment(s) && s.crisis === true
-      );
+      // "Crisis · from a comment" only when every crisis flag was added by a
+      // later customer comment. A comment that only raised the confidence of
+      // a crisis already in the ticket does not count.
+      const crisisSignals = (Array.isArray(view.signals) ? view.signals : []).filter((s) => s && s.crisis === true);
+      const crisisFromComment = crisisSignals.length > 0 && crisisSignals.every(isCrisisFromComment);
       const base = `${moderated ? MODERATED_LABEL : 'Crisis'}${crisisFromComment ? ` · ${FROM_COMMENT_TEXT}` : ''}`;
       result = {
         label: status === 'confirmed' ? `${base} · Confirmed` : base,

@@ -23,7 +23,8 @@ import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { suggestPsr } from '../detection/psr.js';
 import { adfToText } from './adf.js';
-import { applyCommentRecords } from '../detection/commentMerge.js';
+import { applyCommentRecords, keepCommentEvidence } from '../detection/commentMerge.js';
+import { fitProperty } from './propertySize.js';
 import {
   MODERATED_TEXT,
   SUBJECT_PREFIX,
@@ -49,14 +50,20 @@ export const PROPERTY_KEY = 'caresignal';
 // ignore, so the version stays 3. A property written before #25 has no
 // `psr`; the panel then works the suggestions out from the stored signals.
 // Issue #27 (customer comments) added, again without a new version:
-//   - `comments`: one record per customer comment checked (at most 20), see
-//     ./processComment.js;
+//   - `comments`: one record per customer comment that had signals (at most
+//     20), see ./processComment.js. A record holds no quotes;
+//   - `quietComments`: the ids of comments that had no signals (at most
+//     100), so they are not checked twice;
 //   - on a signal, `commentEvidence` ([{ commentId, text }], quotes from
-//     later comments) and `fromComment: true` when a comment added the
-//     signal or raised it;
+//     later comments), `fromComment: true` when a comment added the
+//     category, `raisedByComment: true` when a comment only raised its
+//     confidence, and `crisisFromComment: true` when a comment added the
+//     crisis flag;
 //   - on a PSR suggestion, `comment: true` when its quote is from a comment;
 //   - `history`: earlier decisions, kept when a comment re-opens a dismissed
 //     ticket.
+// Every write goes through fitProperty (./propertySize.js), which keeps the
+// value well under Jira's 32 KB limit.
 export const PROPERTY_VERSION = 3;
 
 // Statuses that mean a person has already made a decision. Re-processing must
@@ -118,8 +125,8 @@ export const MIN_LLM_MS = 1500;
  * How long the LLM may take, given when processing started. Returns 0 when
  * there is not enough time left to make a call worth it.
  */
-export const llmTimeBudget = (startedMs, nowMs, maxMs = DEFAULT_TIMEOUT_MS) => {
-  const left = startedMs + TIME_BUDGET_MS - RESERVE_AFTER_LLM_MS - nowMs;
+export const llmTimeBudget = (startedMs, nowMs, maxMs = DEFAULT_TIMEOUT_MS, reserveMs = RESERVE_AFTER_LLM_MS) => {
+  const left = startedMs + TIME_BUDGET_MS - reserveMs - nowMs;
   const allowed = Math.min(maxMs, left);
   return allowed >= MIN_LLM_MS ? allowed : 0;
 };
@@ -444,8 +451,10 @@ export const readProperty = async (requestJira, issueId) => {
   return body ? body.value : null;
 };
 
+// Every write is trimmed to fit first (see ./propertySize.js), so a long
+// comment thread can never push the property over Jira's 32 KB limit.
 export const writeProperty = async (requestJira, issueId, value) => {
-  const response = await requestJira(propertyPath(issueId), jsonInit('PUT', value));
+  const response = await requestJira(propertyPath(issueId), jsonInit('PUT', fitProperty(value)));
   if (!response.ok) throw await failure('Storing CareSignal property', response);
 };
 
@@ -498,14 +507,18 @@ export const writeProperty = async (requestJira, issueId, value) => {
  *     priorityRaised: boolean,          // we changed the priority
  *     noteCommentId: string | null,     // id of our internal note, if added
  *     noteError: "comment-not-internal" | null  // never post again if set
- *     comments?: [...],                 // customer comments checked later
- *                                       // (issue #27, ./processComment.js)
+ *     comments?: [...],                 // customer comments with signals,
+ *                                       // checked later (issue #27,
+ *                                       // ./processComment.js)
+ *     quietComments?: [id, ...],        // comments that had no signals
  *     history?: [...]                   // decisions undone by a comment
  *   }
  *
  * Order of work, chosen so a crash, timeout or retry at any point is safe:
  *   1. Write the property (status pending/clear) BEFORE any action, so the
- *      ticket shows up in JQL even if an action later times out.
+ *      ticket shows up in JQL even if an action later times out. The
+ *      property is read again just before this write, and the result is
+ *      merged onto that fresh copy (see step 5 below).
  *   2. Raise the priority, at most once per ticket (`priorityChecked`).
  *   3. Post the note, unless we already have its id, or a note with our
  *      marker already exists, or a note once came back public.
@@ -551,11 +564,26 @@ export const processIssue = async (issueId, options = {}) => {
     else llmStatus = 'skipped';
   }
   const detection = await detect(ticket, { llm: llmOption, log: logger });
-  // A re-run (for example a Forge retry) on a ticket whose later comments
-  // were already checked keeps what those comments found (issue #27). With
-  // no comment records this returns detection.signals unchanged.
-  const prior = existing || {};
-  const signals = applyCommentRecords(detection.signals, prior.comments);
+
+  // 5a. Read the property again, just before writing it. Detection can take
+  //     up to 8 s (the LLM call), and on a retry of this trigger a customer
+  //     comment (./processComment.js) or an agent's Confirm/Dismiss may have
+  //     been stored in that time. The copy read in step 3 knows nothing of
+  //     them, so everything that is not ours comes from this fresh copy:
+  //     comment records, quiet comment ids, comment quotes, history, and the
+  //     results of earlier actions. A decision that appeared is never
+  //     overwritten. (Issue #27 review, item 1.) The gap left is one GET and
+  //     one PUT; the comment trigger checks its own write and merges again
+  //     if it lands in that gap.
+  const fresh = await readProperty(requestJira, issueId);
+  if (fresh && DECIDED_STATUSES.includes(fresh.status)) {
+    return { outcome: 'skipped', reason: 'already-decided', property: fresh, errors: [] };
+  }
+  const prior = fresh || {};
+  // Keep what later comments found (issue #27): re-apply their records to
+  // the fresh ticket signals, then put back their quotes, which only live on
+  // the stored signals. With no comments this is detection.signals.
+  const signals = keepCommentEvidence(applyCommentRecords(detection.signals, prior.comments), prior.signals);
   if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;
   const escalated = shouldEscalate(signals);
@@ -580,12 +608,13 @@ export const processIssue = async (issueId, options = {}) => {
     priorityRaised: prior.priorityRaised === true,
     noteCommentId: prior.noteCommentId || null,
     noteError: prior.noteError || null,
-    // Kept from an earlier run, only when there are some (issue #27).
+    // Kept from the fresh copy, only when there are some (issue #27).
     ...(Array.isArray(prior.comments) && prior.comments.length ? { comments: prior.comments } : {}),
+    ...(Array.isArray(prior.quietComments) && prior.quietComments.length ? { quietComments: prior.quietComments } : {}),
     ...(Array.isArray(prior.history) && prior.history.length ? { history: prior.history } : {}),
   };
 
-  // 5. Store the result BEFORE acting. A failure here throws (the trigger
+  // 5b. Store the result BEFORE acting. A failure here throws (the trigger
   //    retries on 429/5xx).
   await writeProperty(requestJira, issueId, property);
   if (!escalated) return { outcome: 'stored', property, errors: [] };
