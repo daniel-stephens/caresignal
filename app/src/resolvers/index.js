@@ -117,8 +117,12 @@ export const handler = defineResolvers().getDefinitions();
  * works on the signed-in person's own record only; see ./preferences.js.
  */
 export const definePortalResolvers = (resolver = new Resolver(), deps = {}) => {
+  const kvs = deps.kvs || forgeKvs;
   const { getMyPreferences, saveMyPreferences, removeMyPreferences } = createPortalResolvers({
-    kvs: deps.kvs || forgeKvs,
+    kvs,
+    // The admin settings (issue #37), read as the app once per call: the
+    // industry preset decides whether the form offers the register.
+    loadSettings: deps.loadSettings || (() => loadStoredSettings({ kvs, logger: deps.logger || console })),
     logger: deps.logger || console,
     ...(deps.now ? { now: deps.now } : {}),
   });

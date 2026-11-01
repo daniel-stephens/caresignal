@@ -21,7 +21,7 @@
 // The customer's own choices are shown in the first person ("Please do not
 // phone me"), because they are the customer's words.
 
-import { CONTACT_OPTIONS, FORMAT_OPTIONS, LIMITS, PREFERENCE_ERROR, readRecord, showRegisterOffer } from '../shared/preferences.js';
+import { CONTACT_OPTIONS, FORMAT_OPTIONS, LIMITS, PREFERENCE_ERROR, readRecord } from '../shared/preferences.js';
 
 // ---------------------------------------------------------------------------
 // The profile panel: first visit (nothing saved yet)
@@ -68,8 +68,8 @@ export const HELPER_CONSENT_TEXT = 'Only add someone if they are happy for you t
 export const HELPER_PERMISSION_TEXT =
   'Telling us their name does not give them access to your account. We will still need your permission before we talk to them.';
 
-// Shown only when showRegisterOffer() says so (../shared/preferences.js;
-// TODO(#37): it will follow the admin industry preset).
+// Shown only when showRegisterOffer() says so (../shared/preferences.js):
+// for the energy and water presets of the admin settings (issue #37).
 export const PSR_TITLE = 'Free extra support';
 export const PSR_WHY =
   'Energy and water companies keep a free list of people who may need extra help, for example during a power cut. It is called the Priority Services Register.';
@@ -206,8 +206,12 @@ const labelsFor = (values, options, side) =>
  * The saved record as the customer sees it: a few short groups, each with a
  * title and plain-text lines, in the same order as the form. Groups with
  * nothing chosen are left out. Returns null when nothing is saved.
+ *
+ * `registerOffer` is the portal resolver's answer from showRegisterOffer()
+ * (the admin industry preset, issue #37). When it is false, the register
+ * group is left out, as the form leaves it out.
  */
-export const customerSummary = (record, locale, settings) => {
+export const customerSummary = (record, locale, { registerOffer = true } = {}) => {
   const saved = readRecord(record);
   if (!saved) return null;
   const groups = [];
@@ -235,8 +239,8 @@ export const customerSummary = (record, locale, settings) => {
     groups.push({ key: 'helper', title: 'Someone who helps me', lines: [line] });
   }
 
-  // Only while the form offers it (TODO(#37): the admin preset decides).
-  if (saved.psrInfo && showRegisterOffer(settings)) groups.push({ key: 'psr', title: 'Free extra support', lines: [PSR_LABEL] });
+  // Only while the form offers it (the admin preset decides, issue #37).
+  if (saved.psrInfo && registerOffer) groups.push({ key: 'psr', title: 'Free extra support', lines: [PSR_LABEL] });
 
   if (saved.notes) groups.push({ key: 'notes', title: 'Anything else', lines: [saved.notes] });
 

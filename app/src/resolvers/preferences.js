@@ -41,6 +41,7 @@ import {
   fieldsFromForm,
   isEmpty,
   readRecord,
+  showRegisterOffer,
 } from '../shared/preferences.js';
 import { issueIdFrom, isConsentError } from './panel.js';
 import { isCustomerReporter } from './history.js';
@@ -74,13 +75,28 @@ export const ownKey = (req) => preferencesKey(req && req.context && req.context.
  *
  * @param {object} deps
  * @param {{ get: Function, set: Function, delete: Function }} deps.kvs  KVS.
+ * @param {Function} [deps.loadSettings]  Returns the CareSignal admin
+ *   settings (issue #37); called once per call. They decide whether the form
+ *   offers the Priority Services Register (showRegisterOffer). If they cannot
+ *   be loaded, the offer is shown.
  * @param {Function} [deps.now]  () => Date, for tests.
  * @param {object} [deps.logger]
  */
-export const createPortalResolvers = ({ kvs, now = () => new Date(), logger = console } = {}) => {
+export const createPortalResolvers = ({ kvs, loadSettings = async () => undefined, now = () => new Date(), logger = console } = {}) => {
   if (!kvs || typeof kvs.get !== 'function' || typeof kvs.set !== 'function' || typeof kvs.delete !== 'function') {
     throw new TypeError('createPortalResolvers needs kvs with get, set and delete');
   }
+
+  // The register offer for this call, from the admin industry preset. A
+  // failed read shows the offer (see showRegisterOffer).
+  const registerOfferNow = async () => {
+    try {
+      return showRegisterOffer(await loadSettings());
+    } catch (error) {
+      logger.error(`CareSignal preferences: reading settings failed: ${errorName(error)}; showing the register offer`);
+      return true;
+    }
+  };
 
   const guarded = (name, fn) => async (req) => {
     const key = ownKey(req);
@@ -95,22 +111,25 @@ export const createPortalResolvers = ({ kvs, now = () => new Date(), logger = co
 
   const getMyPreferences = guarded('getMyPreferences', async (req, key) => {
     const preferences = readRecord(await kvs.get(key));
-    return { ok: true, preferences };
+    return { ok: true, preferences, registerOffer: await registerOfferNow() };
   });
 
   const saveMyPreferences = guarded('saveMyPreferences', async (req, key) => {
     const payload = (req && req.payload) || {};
-    const result = fieldsFromForm(payload.preferences);
+    // The form offers the register group only when this says so, so a save
+    // never keeps `psrInfo` for a preset without a register.
+    const registerOffer = await registerOfferNow();
+    const result = fieldsFromForm(payload.preferences, { registerOffer });
     if (result.error) return { ok: false, error: result.error };
     // Nothing chosen: there is nothing to keep, so remove any old record
     // rather than storing an empty one.
     if (isEmpty(result.fields)) {
       await kvs.delete(key);
-      return { ok: true, preferences: null, cleared: true };
+      return { ok: true, preferences: null, cleared: true, registerOffer };
     }
     const record = { version: PREFERENCES_VERSION, updatedAt: now().toISOString(), ...result.fields };
     await kvs.set(key, record);
-    return { ok: true, preferences: readRecord(record) };
+    return { ok: true, preferences: readRecord(record), registerOffer };
   });
 
   const removeMyPreferences = guarded('removeMyPreferences', async (req, key) => {

@@ -12,7 +12,8 @@
 //      wrap a group of checkboxes in a fieldset with a legend. The checkbox is
 //      the source of truth: text typed next to an unticked box is not kept.
 //      The Priority Services Register group shows only when
-//      showRegisterOffer() says so (TODO(#37): admin industry preset).
+//      portal resolver says so (`registerOffer`, from showRegisterOffer() and
+//      the admin industry preset, issue #37).
 //   3. Once saved: a plain summary of what they told us, with "Change" and
 //      "Remove my preferences". Removing asks once more, inline (no browser
 //      dialog), then deletes the record for good.
@@ -53,7 +54,7 @@ import ForgeReconciler, {
   useForm,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { CONTACT_OPTIONS, FORMAT_OPTIONS, LIMITS, fieldsFromForm, formDefaults, showRegisterOffer } from '../shared/preferences.js';
+import { CONTACT_OPTIONS, FORMAT_OPTIONS, LIMITS, fieldsFromForm, formDefaults } from '../shared/preferences.js';
 import {
   INTRO_TITLE,
   INTRO_TEXT,
@@ -140,7 +141,7 @@ const TextInput = ({ register, getFieldId, name, label, help, error }) => (
 // ---------------------------------------------------------------------------
 // The form
 
-const PreferencesForm = ({ record, onSaved, onCancel }) => {
+const PreferencesForm = ({ record, registerOffer, onSaved, onCancel }) => {
   const { handleSubmit, register, getFieldId } = useForm({ defaultValues: formDefaults(record) });
   const [saving, setSaving] = useState(false);
   // { field, title?, text }: field is a form field name, or null for a
@@ -152,7 +153,7 @@ const PreferencesForm = ({ record, onSaved, onCancel }) => {
   // handleSubmit calls this with every field's current value.
   const save = async (values) => {
     // The same check the resolver makes, so a mistake shows straight away.
-    const local = fieldsFromForm(values);
+    const local = fieldsFromForm(values, { registerOffer });
     if (local.error) {
       setProblem(saveErrorFor(local));
       return;
@@ -170,8 +171,6 @@ const PreferencesForm = ({ record, onSaved, onCancel }) => {
   // far from the field, and a screen reader may not announce the field's own
   // error).
   const general = problem ? (problem.field ? problem.summary || null : problem) : null;
-  // TODO(#37): pass the admin settings once they exist.
-  const registerOffer = showRegisterOffer();
 
   return (
     <Form onSubmit={handleSubmit(save)}>
@@ -304,8 +303,8 @@ const Intro = ({ onStart }) => (
 // ---------------------------------------------------------------------------
 // Saved: a calm summary, with Change and Remove
 
-const Summary = ({ record, onChange, onRemoved }) => {
-  const summary = customerSummary(record);
+const Summary = ({ record, registerOffer, onChange, onRemoved }) => {
+  const summary = customerSummary(record, undefined, { registerOffer });
   const [confirming, setConfirming] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -385,6 +384,10 @@ const App = () => {
   // 'loading' | 'error' | 'signed-out' | 'ready'
   const [state, setState] = useState('loading');
   const [record, setRecord] = useState(null);
+  // Whether to offer the Priority Services Register group. The portal
+  // resolver decides from the admin industry preset (issue #37); the offer
+  // shows unless it says no.
+  const [registerOffer, setRegisterOffer] = useState(true);
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState(null);
 
@@ -393,6 +396,7 @@ const App = () => {
     const result = await call('getMyPreferences');
     if (result.ok) {
       setRecord(result.preferences || null);
+      setRegisterOffer(result.registerOffer !== false);
       setState('ready');
     } else {
       setState(result.error && result.error.code === 'not-signed-in' ? 'signed-out' : 'error');
@@ -427,9 +431,11 @@ const App = () => {
     return (
       <PreferencesForm
         record={record}
+        registerOffer={registerOffer}
         onCancel={() => setEditing(false)}
         onSaved={(result) => {
           setRecord(result.preferences || null);
+          if (typeof result.registerOffer === 'boolean') setRegisterOffer(result.registerOffer);
           setEditing(false);
           // An empty save deletes the record: say whether there was one.
           const hadRecord = Boolean(record);
@@ -447,6 +453,7 @@ const App = () => {
       {record ? (
         <Summary
           record={record}
+          registerOffer={registerOffer}
           onChange={startEditing}
           onRemoved={() => {
             setRecord(null);
