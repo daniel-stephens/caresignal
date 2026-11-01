@@ -18,6 +18,37 @@ modules:
       # condition is ever not applied.
       displayConditions:
         projectType: service_desk
+  # Status at a glance. The issue panel above only opens after a click, so a
+  # crisis could be missed. This small panel sits in the right-hand column of
+  # the issue view on every JSM ticket and shows "CareSignal" with a status
+  # lozenge, such as a red "Crisis" or "2 signals · Pending review".
+  #
+  # Why jira:issueContext (Forge docs checked Oct 31, 2026):
+  #   - jira:issueGlance is deprecated and replaced by jira:issueContext. If
+  #     both are defined, Jira shows the issue context.
+  #   - jira:issueActivity is a tab in the Activity section, opened by a
+  #     click, with no status lozenge.
+  #   - jira:issueContext shows its label and status lozenge in the issue
+  #     view without a click, gets the lozenge from `dynamicProperties`, and
+  #     supports display conditions. Jira remembers if an agent opened the
+  #     panel, so once opened it stays open on every ticket.
+  # Jira calls `dynamicProperties` when the panel first renders and again
+  # when it is collapsed; see src/resolvers/status.js.
+  #
+  # Like the issue panel, this module is in the agent view only, never in the
+  # customer portal (no `unlicensedAccess`).
+  jira:issueContext:
+    - key: caresignal-status
+      resource: status
+      resolver:
+        function: resolver
+      render: native
+      title: CareSignal status
+      label: CareSignal
+      dynamicProperties:
+        function: status-glance
+      displayConditions:
+        projectType: service_desk
   # Runs detection on every newly created issue. The handler itself skips
   # anything that is not a Jira Service Management (service_desk) project.
   #
@@ -74,9 +105,14 @@ modules:
       handler: index.handler
     - key: issue-created
       handler: index.issueCreatedHandler
+    # Returns the status lozenge for the jira:issueContext module.
+    - key: status-glance
+      handler: index.statusHandler
 resources:
   - key: main
     path: src/frontend/index.jsx
+  - key: status
+    path: src/frontend/status.jsx
 permissions:
   scopes:
     # Read issue fields, issue properties, edit metadata (the priorities this

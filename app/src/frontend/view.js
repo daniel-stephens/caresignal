@@ -1,18 +1,23 @@
 // Plain helpers for the agent panel: text and colours for each state. Kept out
 // of index.jsx so they can be unit tested without UI Kit.
 
-export const PANEL_TITLE = 'CareSignal';
+// The status helpers (title, review lozenge, status at a glance) live in
+// ../shared/status.js, because the backend dynamicProperties function uses
+// them too. They are re-exported here so the panels can keep importing from
+// one place.
+export {
+  PANEL_TITLE,
+  statusLozenge,
+  CRISIS_TITLE,
+  glanceStatus,
+  headerStatus,
+  dynamicStatus,
+  GLANCE_UNAVAILABLE,
+  GLANCE_OPEN_TO_CHECK,
+} from '../shared/status.js';
 
 export const FOOTER_TEXT =
   'CareSignal highlights signals for a trained person to review; it does not make decisions about customers.';
-
-// Lozenge for the review status.
-const STATUS = {
-  pending: { text: 'Pending review', appearance: 'inprogress' },
-  confirmed: { text: 'Confirmed', appearance: 'success' },
-  dismissed: { text: 'Dismissed', appearance: 'default' },
-};
-export const statusLozenge = (status) => STATUS[status] || STATUS.pending;
 
 // Lozenge for a signal's confidence. Red ('removed') is kept for "Possible
 // risk to life" only, so it always means the same thing.
