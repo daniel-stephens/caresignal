@@ -17,7 +17,9 @@
 //      see below.)
 //   2. Erase: on a ticket that holds a closed account's accountId, it
 //      replaces that accountId with CLOSED_ACCOUNT ("closed-account"), in
-//      `decidedBy` and in `history[].decidedBy`. The decision, its time and
+//      `decidedBy` and in every accountId field of `history[]` (the
+//      STAFF_FIELDS list below, which also covers the support-mark fields
+//      #52 adds). The decision, its time and
 //      every other field stay exactly as they were. The panel shows "a
 //      former user".
 //
@@ -77,8 +79,23 @@ const timeOf = (value) => {
   return Number.isFinite(time) ? new Date(time).toISOString() : null;
 };
 
+// Every field that holds a staff accountId, with the field that holds its
+// time, at the top level of the property and in each `history[]` entry. One
+// list, so staffInProperty and eraseFromProperty always agree (PR #65
+// review, item 5):
+//   decidedBy        the agent who confirmed or dismissed (the panel);
+//   markedSupportBy  the agent who marked the ticket as a support need, and
+//   undoneBy         the agent who undid that mark (both added by #52, in
+//                    `history[]`; handling them before #52 merges is
+//                    harmless, because they are simply absent).
+export const STAFF_FIELDS = [
+  { by: 'decidedBy', at: 'decidedAt' },
+  { by: 'markedSupportBy', at: 'markedSupportAt' },
+  { by: 'undoneBy', at: 'undoneAt' },
+];
+
 /**
- * The staff accountIds in a property, each with the latest time it decided
+ * The staff accountIds in a property, each with the latest time it acted
  * there: [{ accountId, at }] (`at` null when no time is stored). Never the
  * closed-account marker, "unknown" or anything not shaped like an accountId.
  */
@@ -90,35 +107,39 @@ export const staffInProperty = (property) => {
     const time = timeOf(at);
     if (!latest.has(accountId) || (time && (!latest.get(accountId) || latest.get(accountId) < time))) latest.set(accountId, time);
   };
-  note(property.decidedBy, property.decidedAt);
+  const noteAll = (record) => {
+    for (const field of STAFF_FIELDS) note(record[field.by], record[field.at]);
+  };
+  noteAll(property);
   for (const entry of Array.isArray(property.history) ? property.history : []) {
-    if (entry && typeof entry === 'object') note(entry.decidedBy, entry.decidedAt);
+    if (entry && typeof entry === 'object') noteAll(entry);
   }
   return [...latest].map(([accountId, at]) => ({ accountId, at }));
 };
 
 /**
  * The property with every closed accountId (a Set) replaced by
- * CLOSED_ACCOUNT, in `decidedBy` and `history[].decidedBy` only, or null
- * when there is nothing to replace. Every other field, and every other
- * history entry, is the same object as before.
+ * CLOSED_ACCOUNT, in the STAFF_FIELDS at the top level and in `history[]`
+ * only, or null when there is nothing to replace. Every other field, and
+ * every other history entry, is the same as before.
  */
 export const eraseFromProperty = (property, closed) => {
   if (!property || typeof property !== 'object' || !closed || closed.size === 0) return null;
   let changed = false;
-  const out = { ...property };
-  if (closed.has(property.decidedBy)) {
-    out.decidedBy = CLOSED_ACCOUNT;
+  // A copy of `record` with its closed STAFF_FIELDS replaced, or `record`
+  // itself when it has none.
+  const replace = (record) => {
+    const fields = STAFF_FIELDS.filter((field) => closed.has(record[field.by]));
+    if (fields.length === 0) return record;
     changed = true;
-  }
+    const out = { ...record };
+    for (const field of fields) out[field.by] = CLOSED_ACCOUNT;
+    return out;
+  };
+  const out = replace(property);
   if (Array.isArray(property.history)) {
-    out.history = property.history.map((entry) => {
-      if (entry && typeof entry === 'object' && closed.has(entry.decidedBy)) {
-        changed = true;
-        return { ...entry, decidedBy: CLOSED_ACCOUNT };
-      }
-      return entry;
-    });
+    const history = property.history.map((entry) => (entry && typeof entry === 'object' ? replace(entry) : entry));
+    if (changed) return { ...out, history };
   }
   return changed ? out : null;
 };

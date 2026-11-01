@@ -311,6 +311,17 @@ export const decisionEvent = ({ issueId, decision, previous, by, at }) => ({
   by,
 });
 
+/**
+ * The id the #55 build gave the same decision: it hashed the agent's
+ * accountId too. Only ever computed, never stored as a new event's id. The
+ * panel checks it before rebuilding a decision event, so a decision that
+ * build already logged is not logged again under a pseudonym; a second
+ * entry would let anyone who can read the log match the two (same issue,
+ * decision and time) and link the pseudonym to the accountId (PR #65
+ * review, item 2).
+ */
+export const legacyDecisionEventId = ({ issueId, decision, by, at }) => eventId(['decision', String(issueId), decision, by, at]);
+
 /** A settings save, from the settings log entry it wrote (see auditEntry). */
 export const settingsEvent = ({ entry, revision }) =>
   entry

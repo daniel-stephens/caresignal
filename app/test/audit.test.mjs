@@ -882,8 +882,12 @@ describe('report snapshots', () => {
     let n = 0;
     const store = createSnapshotStore({ kvs, now: NOW, randomId: () => `00000000-0000-4000-8000-00000000000${n++}` });
     const draftId = await store.saveDraft('lead-1', reportResult());
-    assert.deepEqual(kvs.calls[0][2], { ttl: { value: 1, unit: 'DAYS' } });
-    assert.ok(kvs.calls[0][1].startsWith(DRAFT_PREFIX));
+    // The draft (after the viewer's pseudonym, issue #62) expires in a day
+    // and holds the pseudonym, never the accountId.
+    const draftSet = kvs.calls.find((c) => c[0] === 'set' && String(c[1]).startsWith(DRAFT_PREFIX));
+    assert.deepEqual(draftSet[2], { ttl: { value: 1, unit: 'DAYS' } });
+    assert.match(kvs.plain.get(`${DRAFT_PREFIX}${draftId}`).value.owner, /^staff-[0-9a-f]{32}$/);
+    assert.doesNotMatch(JSON.stringify(kvs.plain.get(`${DRAFT_PREFIX}${draftId}`).value), /lead-1/);
     assert.equal(await store.saveBaseline(draftId, 'lead-2', { ok: true, scope: reportResult().scope }), false);
     // A baseline for another project, period or time zone is refused (review item 6).
     const other = (scope) => ({ ok: true, scope: { ...reportResult().scope, ...scope }, baseline: { tickets: 9 } });

@@ -8,7 +8,7 @@
 //   1. getReport and getReportBaseline each keep the result they returned
 //      as a short-lived DRAFT in KVS (one day, keyed by a random draft id
 //      that only the page that ran the report knows, and tied to the
-//      viewer's accountId).
+//      viewer's pseudonym, never their accountId: see ownsDraft below).
 //   2. saveReport({ draftId }) builds the two CSV files on the server from
 //      that draft, with the same functions the page uses
 //      (../frontend/reportView.js and ../frontend/reportCsv.js), adds when
@@ -203,11 +203,29 @@ export const createSnapshotStore = ({
     return { savedBy: isStorableAccountId(stored) ? stored : null };
   };
 
+  // Whose draft is it? Drafts hold the viewer's pseudonym (`owner`), never
+  // their accountId (PR #65 review, item 9), so a draft, its baseline and
+  // the snapshot id derived from the draft id never link a pseudonym to an
+  // accountId; erasing a closed account's link covers drafts too. The check
+  // looks the viewer's pseudonym up and never creates one.
+  const ownsDraft = async (record, accountId) => {
+    if (!record || !isPseudonym(record.owner)) return false;
+    return (await staff.lookup(accountId)) === record.owner;
+  };
+
   return {
-    /** Keep a getReport result as a draft. Returns the draft id. */
+    /**
+     * Keep a getReport result as a draft. Returns the draft id. The viewer
+     * gets a pseudonym here if they have none yet (so they are in the staff
+     * register, and reported). Throws when the pseudonym cannot be made, or
+     * for a closed account; getReport then still returns its figures, only
+     * without a draft to save.
+     */
     saveDraft: async (accountId, result) => {
+      const owner = await staff.pseudonymFor(accountId, now().toISOString());
+      if (!owner) throw Object.assign(new Error('closed account'), { code: 'closed-account' });
       const draftId = randomId();
-      await kvs.set(draftKey(draftId), { version: SNAPSHOT_VERSION, accountId, result }, { ttl: DRAFT_TTL });
+      await kvs.set(draftKey(draftId), { version: SNAPSHOT_VERSION, owner, result }, { ttl: DRAFT_TTL });
       return draftId;
     },
 
@@ -215,7 +233,7 @@ export const createSnapshotStore = ({
     loadDraft: async (draftId, accountId) => {
       if (!isDraftId(draftId)) return null;
       const draft = await kvs.get(draftKey(draftId));
-      return draft && draft.accountId === accountId && draft.result && draft.result.ok ? draft.result : null;
+      return draft && draft.result && draft.result.ok && (await ownsDraft(draft, accountId)) ? draft.result : null;
     },
 
     /**
@@ -226,10 +244,10 @@ export const createSnapshotStore = ({
     saveBaseline: async (draftId, accountId, baseline) => {
       if (!isDraftId(draftId)) return false;
       const draft = await kvs.get(draftKey(draftId));
-      if (!draft || draft.accountId !== accountId || !draft.result) return false;
+      if (!draft || !draft.result || !(await ownsDraft(draft, accountId))) return false;
       if (!baseline || !sameScope(baseline.scope, draft.result.scope)) return false;
       try {
-        await kvs.set(baselineKey(draftId), { accountId, baseline }, { keyPolicy: 'FAIL_IF_EXISTS', ttl: DRAFT_TTL });
+        await kvs.set(baselineKey(draftId), { owner: draft.owner, baseline }, { keyPolicy: 'FAIL_IF_EXISTS', ttl: DRAFT_TTL });
         return true;
       } catch (error) {
         if (await kvs.get(baselineKey(draftId))) return false;
@@ -246,18 +264,20 @@ export const createSnapshotStore = ({
     save: async (draftId, accountId) => {
       if (!isDraftId(draftId)) return { ok: false, code: 'no-draft' };
       const draft = await kvs.get(draftKey(draftId));
-      if (!draft || draft.accountId !== accountId || !draft.result || !draft.result.ok) return { ok: false, code: 'no-draft' };
+      if (!draft || !draft.result || !draft.result.ok || !(await ownsDraft(draft, accountId))) return { ok: false, code: 'no-draft' };
       const id = sha256Hex(`snapshot:${draftId}`);
       const store = kvs.entity(SNAPSHOT_ENTITY);
       const existing = await store.get(id);
       if (existing) return { ok: true, snapshot: metaOf(existing.details, await who(existing.details.savedBy)), existing: true };
-      // Who saved it, as a pseudonym (issue #62). Throws on a KVS failure, so
-      // the save fails rather than storing the accountId.
+      // Who saved it: the draft's pseudonym (issue #62), with the register's
+      // `updatedAt` moved to now. Throws on a KVS failure, so the save fails
+      // rather than storing the accountId.
       const savedBy = await staff.pseudonymFor(accountId, now().toISOString());
+      if (savedBy !== draft.owner) return { ok: false, code: 'no-draft' };
 
       const extra = await kvs.get(baselineKey(draftId));
       const baseline =
-        extra && extra.accountId === accountId && extra.baseline && sameScope(extra.baseline.scope, draft.result.scope) ? extra.baseline : null;
+        extra && extra.owner === draft.owner && extra.baseline && sameScope(extra.baseline.scope, draft.result.scope) ? extra.baseline : null;
       const { result } = draft;
       const savedAt = now().toISOString();
       const value = {
@@ -274,6 +294,7 @@ export const createSnapshotStore = ({
       await store.set(id, { projectKey: value.projectKey, savedAt, savedBy, details: value }, { keyPolicy: 'FAIL_IF_EXISTS' });
       return { ok: true, snapshot: metaOf(value, { savedBy: accountId }) };
     },
+
 
     /**
      * The newest saved reports of a project, without file text. With

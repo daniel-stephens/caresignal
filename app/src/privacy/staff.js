@@ -21,27 +21,39 @@
 //
 // The first is the register: one record per staff member CareSignal holds an
 // accountId for (agents who decided, admins who saved the settings, people
-// who saved a report), with the last time we stored or saw it. The personal
-// data report pages through it (../privacy/reporter.js), so each person is
-// one record and is reported once per cycle. The second turns a pseudonym
-// back into an accountId, for a page that shows who decided or who saved a
-// report.
+// who ran or saved a report), with the last time we stored or saw it. The
+// personal data report pages through it (../privacy/reporter.js), so each
+// person is one record and is reported once per cycle. The second turns a
+// pseudonym back into an accountId, for a page that shows who decided or who
+// saved a report.
 //
 // When Atlassian answers "closed", erase() deletes both records. The
 // entries in the log and the snapshots are unchanged, byte for byte, but
 // nothing links their pseudonym to anyone any more: what is left is
 // anonymous. Readers show "a former user". This is sometimes called crypto
-// shredding; here the "key" is the link record.
+// shredding; here the "key" is the link record. (Entries written by the #55
+// build before #62 hold accountIds themselves; see README.md, "Staff
+// accountIds".)
 //
 // Concurrency: a pseudonym is created with `keyPolicy: 'FAIL_IF_EXISTS'`, so
 // two first events by the same person at the same moment agree on one
 // pseudonym (the loser reads the winner's). After that every write copies
-// the stored pseudonym, so it never changes until the record is erased. The
-// reverse record is written after the register record, and written again
-// whenever the register record is refreshed, so a crash between the two
-// writes heals itself. erase() deletes the reverse record first, so a crash
-// in between leaves the register record, which the next cycle reports and
-// erases again; it never leaves an orphaned accountId behind.
+// the stored pseudonym, so it never changes until the record is erased.
+// Every call reads the reverse record and writes it when it is missing or
+// wrong. If that write fails, pseudonymFor throws and the caller stores
+// nothing (an event is not written), so no entry is ever stored under a
+// pseudonym that cannot be read back. erase() deletes the reverse record
+// first, so a crash in between leaves the register record, which the next
+// cycle reports and erases again; it never leaves an orphaned accountId.
+//
+// Closed accounts are never registered again (PR #65 review, item 1). The
+// reporter writes a closed accountId to CLOSED_STAFF_KEY before it erases
+// the register, and keeps it there until every ticket is done. pseudonymFor
+// reads that list before it creates a record, and gives null for a closed
+// account (the caller then stores no `by`). After any write it reads the
+// list again: if the account was closed in the meantime (a call that read
+// the record just before erase() and then wrote it back), it deletes what
+// it wrote, link first, and gives null.
 //
 // This module only uses KVS get, set and delete (as the app), so it works
 // from resolvers, triggers and queue consumers alike, and tests pass a fake.
@@ -54,6 +66,14 @@ export { isPseudonym, PSEUDONYM };
 export const STAFF_PREFIX = 'caresignal-staff:';
 export const PSEUDONYM_PREFIX = 'caresignal-staff-pseudonym:';
 export const STAFF_VERSION = 1;
+
+// The closed staff accountIds the reporter still has to replace on tickets:
+// { version, accountIds }. See above and ../privacy/reporter.js.
+export const CLOSED_STAFF_KEY = 'caresignal-privacy-closed-staff';
+
+/** The accountIds in a CLOSED_STAFF_KEY record, as a Set. */
+export const closedSetOf = (record) =>
+  new Set(record && typeof record === 'object' && Array.isArray(record.accountIds) ? record.accountIds.filter(isStorableAccountId) : []);
 
 /** The register key for an accountId, or null if it is not one we store. */
 export const staffKey = (accountId) => (isStorableAccountId(accountId) ? `${STAFF_PREFIX}${accountId}` : null);
@@ -90,38 +110,53 @@ export const createStaffRegistry = ({
 } = {}) => {
   const newPseudonym = () => `staff-${String(randomId()).replace(/-/g, '').toLowerCase()}`;
 
+  // Whether the reporter has this account on its closed list.
+  const isClosed = async (accountId) => closedSetOf(await kvs.get(CLOSED_STAFF_KEY)).has(accountId);
+
   /**
-   * The pseudonym for a staff accountId, made the first time it is needed.
-   * `at` is when we stored or saw that accountId (an ISO time; now by
-   * default): the record's `updatedAt` only ever moves forward to it, and a
-   * record that is already as new is not written again. Throws on a KVS
-   * failure or an accountId we do not store; the caller then stores nothing
-   * (see ../audit/log.js).
+   * The pseudonym for a staff accountId, made the first time it is needed,
+   * or null for a closed account (see above): the caller then stores no
+   * `by` at all. `at` is when we stored or saw that accountId (an ISO time;
+   * now by default): the record's `updatedAt` only ever moves forward to it,
+   * and a record that is already as new is not written again. Throws on a
+   * KVS failure or an accountId we do not store; the caller then stores
+   * nothing (see ../audit/log.js).
    */
   const pseudonymFor = async (accountId, at) => {
     const key = staffKey(accountId);
     if (!key) throw new TypeError('not a storable accountId');
     const updatedAt = isoOr(at, now);
     let record = await kvs.get(key);
+    let wrote = false;
     if (!validRecord(record)) {
+      if (await isClosed(accountId)) return null;
       const fresh = { version: STAFF_VERSION, pseudonym: newPseudonym(), updatedAt };
-      let created = true;
       try {
         await kvs.set(key, fresh, { keyPolicy: 'FAIL_IF_EXISTS' });
+        record = fresh;
+        wrote = true;
       } catch (error) {
         // Someone else made it first: use theirs.
         record = await kvs.get(key);
         if (!validRecord(record)) throw error;
-        created = false;
       }
-      if (created) {
-        await kvs.set(pseudonymKey(fresh.pseudonym), { version: STAFF_VERSION, accountId });
-        return fresh.pseudonym;
-      }
+    }
+    // The link back from the pseudonym: written when it is missing (a first
+    // call, or an earlier write that failed). A failure throws.
+    const link = await kvs.get(pseudonymKey(record.pseudonym));
+    if (!link || link.accountId !== accountId) {
+      await kvs.set(pseudonymKey(record.pseudonym), { version: STAFF_VERSION, accountId });
+      wrote = true;
     }
     if (typeof record.updatedAt !== 'string' || record.updatedAt < updatedAt) {
       await kvs.set(key, { version: STAFF_VERSION, pseudonym: record.pseudonym, updatedAt });
-      await kvs.set(pseudonymKey(record.pseudonym), { version: STAFF_VERSION, accountId });
+      wrote = true;
+    }
+    if (wrote && (await isClosed(accountId))) {
+      // Closed while we wrote: take it back out, so the erasure stands.
+      await kvs.delete(pseudonymKey(record.pseudonym));
+      await kvs.delete(key);
+      return null;
     }
     return record.pseudonym;
   };
@@ -147,8 +182,9 @@ export const createStaffRegistry = ({
   /**
    * Forget a closed account: delete the link from the pseudonym, then the
    * register record. Resolves to true when there was a record, false when
-   * there was none (nothing is written then). Throws on a KVS failure (the register record is then
-   * still there, so the next cycle reports and erases it again).
+   * there was none (nothing is written then). Throws on a KVS failure (the
+   * register record is then still there, so the next cycle reports and
+   * erases it again).
    */
   const erase = async (accountId) => {
     const key = staffKey(accountId);

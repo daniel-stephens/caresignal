@@ -26,9 +26,13 @@
 // No accountIds (issue #62): an event's `by` (the agent who decided, the
 // admin who saved) is swapped for that person's pseudonym before it is
 // written (../privacy/staff.js). If the pseudonym cannot be made (a KVS
-// failure), the event is not written and counts as failed ("pseudonym"),
-// rather than storing the accountId; the panel writes a missing decision
-// event again the next time the ticket is opened.
+// failure, including the write of the link back from the pseudonym), the
+// event is not written and counts as failed ("pseudonym"), rather than
+// storing the accountId or a pseudonym nobody can read back; the panel
+// writes a missing decision event again the next time the ticket is opened.
+// For an account on the reporter's closed list there is no pseudonym: the
+// event is written without `by`, so a closed account is never registered
+// again.
 
 import { kvs as forgeKvs } from '@forge/kvs';
 import { cleanEvent } from './events.js';
@@ -89,11 +93,15 @@ export const createAuditWriter = ({ kvs = forgeKvs, logger = console, staff = cr
     if (event.by === undefined || event.by === null || isPseudonym(event.by)) return event;
     const { by, ...rest } = event;
     if (!isStorableAccountId(by)) return rest;
+    let pseudonym;
     try {
-      return { ...rest, by: await staff.pseudonymFor(by, event.at) };
+      pseudonym = await staff.pseudonymFor(by, event.at);
     } catch {
       throw Object.assign(new Error('pseudonym'), { code: 'pseudonym' });
     }
+    // null: a closed account (../privacy/staff.js). The event is written
+    // without `by`, so the account is not registered again.
+    return pseudonym ? { ...rest, by: pseudonym } : rest;
   };
 
   return async (input, { checkFirst = false } = {}) => {
@@ -110,7 +118,18 @@ export const createAuditWriter = ({ kvs = forgeKvs, logger = console, staff = cr
       }
       try {
         const store = kvs.entity(AUDIT_ENTITY);
-        if (checkFirst && (await store.get(event.id))) {
+        // `alsoKnownAs`: ids the same event had under an older formula
+        // (a #55-era decision, see legacyDecisionEventId in ./events.js).
+        // If one of those is stored, the event is already in the log.
+        const known = [event.id, ...(Array.isArray(event.alsoKnownAs) ? event.alsoKnownAs.filter((id) => /^[0-9a-f]{64}$/.test(id)) : [])];
+        let found = false;
+        for (const id of checkFirst ? known : []) {
+          if (await store.get(id)) {
+            found = true;
+            break;
+          }
+        }
+        if (found) {
           counts.duplicate += 1;
           continue;
         }

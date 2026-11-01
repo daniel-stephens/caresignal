@@ -126,7 +126,7 @@
 import { KEY_PREFIX, preferencesKey } from '../shared/preferences.js';
 import { isStorableAccountId } from '../shared/accountId.js';
 import { SETTINGS_KEY, AUDIT_KEY } from '../settings/store.js';
-import { STAFF_PREFIX, accountIdFromStaffKey, createStaffRegistry } from './staff.js';
+import { STAFF_PREFIX, CLOSED_STAFF_KEY, closedSetOf, accountIdFromStaffKey, createStaffRegistry } from './staff.js';
 import { staffInProperty, readTicketPage, eraseTicket } from './tickets.js';
 
 // The marker for the reporting cycle: { version, startedAt }. No personal
@@ -134,9 +134,10 @@ import { staffInProperty, readTicketPage, eraseTicket } from './tickets.js';
 export const CYCLE_KEY = 'caresignal-privacy-cycle';
 export const CYCLE_VERSION = 1;
 
-// The closed staff accountIds still to be replaced in the issue property
-// (issue #62): { version, accountIds }. See "Staff accountIds" above.
-export const CLOSED_STAFF_KEY = 'caresignal-privacy-closed-staff';
+// CLOSED_STAFF_KEY: the closed staff accountIds still to be replaced in the
+// issue property (issue #62); defined in ./staff.js, which also reads it so
+// a closed account is never registered again. See "Staff accountIds" above.
+export { CLOSED_STAFF_KEY, closedSetOf };
 
 // The phases of a cycle, in order, after the settings.
 export const PHASES = ['prefs', 'staff', 'tickets'];
@@ -322,9 +323,6 @@ const readAnswers = (answers, accounts, counts) => {
   return closed;
 };
 
-/** The accountIds in a CLOSED_STAFF_KEY record, as a Set. */
-export const closedSetOf = (record) =>
-  new Set(record && typeof record === 'object' && Array.isArray(record.accountIds) ? record.accountIds.filter(isStorableAccountId) : []);
 
 /**
  * Build the reporter.
@@ -335,7 +333,7 @@ export const closedSetOf = (record) =>
  * @param {Function} deps.reportPersonalData  privacy.reportPersonalData.
  * @param {Function} deps.enqueue  (body, { delayInSeconds }) => Promise;
  *   pushes { cursor, cycle, attempt, reported, previousMarker, phase?,
- *   ticketPages?, ticketErrors? } onto the continuation queue. None of it is
+ *   ticketPages?, ticketErrors?, ticketAfter? } onto the continuation queue. None of it is
  *   personal data.
  * @param {Function} [deps.requestJira]  (path, init) => Response, as the
  *   app, for the tickets phase (issue #62). Without it there is no tickets
@@ -578,9 +576,30 @@ export const createPrivacyReporter = ({
   // One page of tickets (issue #62): replace closed accountIds, add the
   // others to the register. Never fails as a whole; errors are counted in
   // `ctx.ticketErrors`, which keeps CLOSED_STAFF_KEY for the next cycle.
+  //
+  // Time (PR #65 review, item 4): one page can mean hundreds of Jira calls,
+  // so the time budget is checked before each ticket, not only between
+  // pages. Once this invocation has done at least one ticket and the budget
+  // is used up, it stops and resolves to { ok: true, stoppedAfter: id }: the
+  // run hands the SAME cursor to the queue with that issue id, and the next
+  // invocation reads the same page again and carries on after that ticket.
+  // If the ticket is no longer on the page (the search order changed), the
+  // whole page is done again, which is safe: each ticket is read fresh, so
+  // one already done has nothing left to replace, and registering is
+  // idempotent. So no ticket is skipped, and none is changed twice.
   const ticketPage = async (issues, counts, ctx) => {
     const closed = await ctx.closed();
-    for (const { id, property } of issues) {
+    let start = 0;
+    if (ctx.resumeAfter) {
+      const at = issues.findIndex((issue) => issue.id === ctx.resumeAfter);
+      if (at >= 0) start = at + 1;
+      ctx.resumeAfter = null;
+    }
+    let done = 0;
+    for (let i = start; i < issues.length; i += 1) {
+      if (done > 0 && ctx.outOfTime()) return { ok: true, stoppedAfter: issues[i - 1].id };
+      done += 1;
+      const { id, property } = issues[i];
       const found = staffInProperty(property);
       if (found.some((f) => closed.has(f.accountId))) {
         try {
@@ -602,9 +621,9 @@ export const createPrivacyReporter = ({
         // Each accountId once per invocation, unless a later decision shows.
         if (ctx.registered.has(accountId) && ctx.registered.get(accountId) >= time) continue;
         try {
-          await register.pseudonymFor(accountId, time);
+          // null: closed since the list was read; not registered.
+          if (await register.pseudonymFor(accountId, time)) counts.registered += 1;
           ctx.registered.set(accountId, time);
-          counts.registered += 1;
         } catch (error) {
           counts.registerFailed += 1;
           logger.error(`CareSignal privacy: adding a staff account to the register failed: ${errorName(error)}`);
@@ -669,6 +688,7 @@ export const createPrivacyReporter = ({
     previousMarker = null,
     ticketPages = 0,
     ticketErrors = 0,
+    ticketAfter = null,
   }) => {
     const started = clock();
     let phase = startPhase;
@@ -699,6 +719,10 @@ export const createPrivacyReporter = ({
       registered: new Map(),
       ticketErrors,
       ticketPages,
+      // The issue id to carry on after, on the first tickets page this
+      // invocation reads (see ticketPage).
+      resumeAfter: ticketAfter,
+      outOfTime: () => clock() - started >= timeBudgetMs,
     };
     const body = (fields) => ({
       ...fields,
@@ -722,12 +746,42 @@ export const createPrivacyReporter = ({
       try {
         page = await source.read(next);
       } catch (error) {
+        // A ticket search that Jira rate-limits (429) or fails with a 5xx
+        // is retried like a failed report (PR #65 review, item 3): the same
+        // nextPageToken goes back onto the queue with the same delay, up to
+        // MAX_RETRIES times. (A failed KVS query has no HTTP status, so it
+        // still ends the cycle, as before.)
+        if (isRetryable(error) && tries < MAX_RETRIES) {
+          const delayInSeconds = retryDelaySeconds(error, tries + 1);
+          try {
+            const resume = phase === 'tickets' && ctx.resumeAfter ? { ticketAfter: ctx.resumeAfter } : {};
+            await enqueue(body({ cursor: next, attempt: tries + 1, ...resume }), { delayInSeconds });
+            logger.warn(`CareSignal privacy: reading a page failed: ${errorName(error)}; retry ${tries + 1} of ${MAX_RETRIES} in ${delayInSeconds} s`);
+            return { counts, done: false, failed: false };
+          } catch (queueError) {
+            logger.error(`CareSignal privacy: could not queue a retry: ${errorName(queueError)}`);
+          }
+        }
         logger.error(`CareSignal privacy: report cycle stopped: ${errorName(error)}; ${summary(counts)}`);
         return { counts, done: false, failed: true };
       }
       counts[source.pageCount] += 1;
       if (phase === 'tickets') ctx.ticketPages += 1;
       const outcome = await source.handle(page.results, counts, ctx);
+      if (outcome.stoppedAfter) {
+        // Out of time part-way through a tickets page: the same page again
+        // next time, after this ticket (see ticketPage). It is not counted
+        // as a page towards MAX_TICKET_PAGES until it is finished.
+        ctx.ticketPages -= 1;
+        try {
+          await enqueue(body({ cursor: next, attempt: 0, ticketAfter: outcome.stoppedAfter }), { delayInSeconds: 0 });
+          logger.info(`CareSignal privacy: report cycle continues in the queue: ${summary(counts)}`);
+          return { counts, done: false, failed: false };
+        } catch (error) {
+          logger.error(`CareSignal privacy: could not queue the rest of the cycle: ${errorName(error)}; ${summary(counts)}`);
+          return { counts, done: false, failed: true };
+        }
+      }
       if (!outcome.ok) {
         if (isRetryable(outcome.error) && tries < MAX_RETRIES) {
           const delayInSeconds = retryDelaySeconds(outcome.error, tries + 1);
@@ -847,7 +901,7 @@ export const createPrivacyReporter = ({
   /**
    * The queue consumer: carry on a cycle from the event body
    * { cursor, cycle, attempt, reported, previousMarker, phase?, ticketPages?,
-   * ticketErrors? }. Delivery is at least once, and an invocation that times
+   * ticketErrors?, ticketAfter? }. Delivery is at least once, and an invocation that times
    * out or throws is redelivered (see the top of this file), so an event can
    * arrive twice or late. One from another cycle (sameCycle) is stale and
    * dropped. Never throws itself.
@@ -864,6 +918,9 @@ export const createPrivacyReporter = ({
     const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
     const ticketPages = count(body && body.ticketPages);
     const ticketErrors = count(body && body.ticketErrors);
+    // The issue to carry on after on a part-done tickets page: an issue id,
+    // digits only, never personal data.
+    const ticketAfter = phase === 'tickets' && typeof body.ticketAfter === 'string' && /^\d{1,20}$/.test(body.ticketAfter) ? body.ticketAfter : null;
     // A later phase starts from no cursor; for the preferences, a null
     // cursor is only valid for a retry of the first page.
     if (!cycle || (!cursor && attempt === 0 && phase === 'prefs') || (phase === 'tickets' && !ticketsOn)) {
@@ -881,7 +938,7 @@ export const createPrivacyReporter = ({
       logger.warn('CareSignal privacy: queue event from an earlier report cycle; dropped');
       return { ...done, stale: true };
     }
-    const result = await run({ phase, cursor, cycle, attempt, reportedBefore, previousMarker, ticketPages, ticketErrors });
+    const result = await run({ phase, cursor, cycle, attempt, reportedBefore, previousMarker, ticketPages, ticketErrors, ticketAfter });
     return endCycle({ result, cycle, reportedBefore, previousMarker });
   };
 

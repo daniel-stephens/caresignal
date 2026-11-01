@@ -18,10 +18,11 @@ import {
   DECIDED_JQL,
   TICKET_PAGE_SIZE,
   PROPERTY_KEY as TICKETS_PROPERTY_KEY,
+  STAFF_FIELDS,
 } from '../src/privacy/tickets.js';
 import { createPrivacyReporter, CLOSED_STAFF_KEY, CYCLE_KEY, PAGE_SIZE, PHASES } from '../src/privacy/reporter.js';
 import { CLOSED_ACCOUNT, isStorableAccountId } from '../src/shared/accountId.js';
-import { cleanEvent, decisionEvent, settingsEvent } from '../src/audit/events.js';
+import { cleanEvent, decisionEvent, settingsEvent, legacyDecisionEventId } from '../src/audit/events.js';
 import { createAuditWriter, AUDIT_ENTITY, SNAPSHOT_ENTITY } from '../src/audit/log.js';
 import { createSnapshotStore, verifyCsv } from '../src/report/snapshot.js';
 import { buildView, createPanelResolvers } from '../src/resolvers/panel.js';
@@ -665,9 +666,16 @@ describe('the staff and tickets phases of the reporting cycle', () => {
     const properties = {};
     for (let i = 1; i <= 250; i += 1) properties[i] = decided('confirmed', AGENT_A, '2026-10-20T10:00:00.000Z');
     const jira = fakeJira(properties);
+    // Each KVS page "takes" longer than the budget; the ticket search does
+    // not (the next test covers running out of time inside a tickets page).
     let t = 0;
+    const realQuery = kvs.query;
+    kvs.query = () => {
+      t += 1000;
+      return realQuery();
+    };
     const report = fakeReport({ [AGENT_A]: 'closed' });
-    const built = build({ kvs, report, jira, clock: () => (t += 1000), timeBudgetMs: 500 });
+    const built = build({ kvs, report, jira, clock: () => t, timeBudgetMs: 500 });
     await built.reporter.startCycle();
     const bodies = [];
     while (built.enqueued.length > 0) {
@@ -675,9 +683,9 @@ describe('the staff and tickets phases of the reporting cycle', () => {
       bodies.push(body);
       await built.reporter.continueCycle(body);
     }
-    assert.deepEqual(bodies.map((b) => b.phase || 'prefs'), ['staff', 'staff', 'tickets', 'tickets', 'tickets']);
+    assert.deepEqual(bodies.map((b) => b.phase || 'prefs'), ['staff', 'staff', 'tickets']);
     assert.deepEqual(PHASES, ['prefs', 'staff', 'tickets']);
-    assert.deepEqual(bodies.filter((b) => b.phase === 'tickets').map((b) => b.ticketPages), [0, 1, 2]);
+    assert.deepEqual(bodies.filter((b) => b.phase === 'tickets').map((b) => b.ticketPages), [0]);
     assert.doesNotMatch(JSON.stringify(bodies), ACCOUNT_SHAPE);
     // Every staff record was reported once; AGENT_A is not in the register
     // (only on tickets), so it is registered for the next cycle.
@@ -747,5 +755,208 @@ describe('manifest', () => {
     assert.equal(manifest.permissions.external, undefined, 'no egress');
     const values = manifest.modules['jira:entityProperty'][0].values;
     assert.ok(values.some((v) => v.path === 'status' && v.searchAlias === 'caresignalStatus'));
+  });
+});
+
+// --- PR #65 review fixes --------------------------------------------------------------
+
+describe('PR #65 review fixes', () => {
+  const linkKeys = (kvs) => [...kvs.data.keys()].filter((k) => k.startsWith(PSEUDONYM_PREFIX));
+  const panelFor = (jira, kvs) =>
+    createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: fakeLogger(), audit: createAuditWriter({ kvs, logger: fakeLogger() }) });
+  const open = (panel) => panel.getPanel({ context: { accountId: AGENT_B, extension: { issue: { id: '10001' } } } });
+
+  test('item 1: a closed account is never registered again; its rebuilt decision event has no `by`', async () => {
+    const kvs = fakeKvs();
+    const staff = createStaffRegistry({ kvs });
+    await staff.pseudonymFor(AGENT_A, '2026-10-01T10:00:00.000Z');
+    // What the reporter does on "closed": list it first, then erase.
+    kvs.data.set(CLOSED_STAFF_KEY, { version: 1, accountIds: [AGENT_A] });
+    await staff.erase(AGENT_A);
+    assert.equal(await staff.pseudonymFor(AGENT_A), null);
+
+    // A ticket A decided, whose event is missing, opened before the tickets
+    // phase replaced A.
+    const jira = fakeJira({ 10001: decided('confirmed', AGENT_A, '2026-10-20T10:00:00.000Z') });
+    const result = await open(panelFor(jira, kvs));
+    assert.equal(result.ok, true);
+    assert.equal(kvs.data.has(staffKey(AGENT_A)), false, 'not registered again');
+    assert.deepEqual(linkKeys(kvs), []);
+    const events = [...kvs.table(AUDIT_ENTITY).values()].map((r) => r.details);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, 'decision');
+    assert.equal('by' in events[0], false);
+  });
+
+  test('item 1: a write that read the record just before erase() is taken back out', async () => {
+    const kvs = fakeKvs();
+    const staff = createStaffRegistry({ kvs });
+    await staff.pseudonymFor(AGENT_A, '2026-10-01T10:00:00.000Z');
+    // Right after pseudonymFor reads A's record, the reporter lists A as
+    // closed and erases it. pseudonymFor then writes the record back.
+    const realGet = kvs.get;
+    let raced = false;
+    kvs.get = async (key) => {
+      const value = await realGet(key);
+      if (!raced && key === staffKey(AGENT_A)) {
+        raced = true;
+        await kvs.set(CLOSED_STAFF_KEY, { version: 1, accountIds: [AGENT_A] });
+        await createStaffRegistry({ kvs: { ...kvs, get: realGet } }).erase(AGENT_A);
+      }
+      return value;
+    };
+    assert.equal(await staff.pseudonymFor(AGENT_A, '2026-11-01T10:00:00.000Z'), null);
+    assert.ok(raced);
+    assert.equal(kvs.data.has(staffKey(AGENT_A)), false);
+    assert.deepEqual(linkKeys(kvs), [], 'the old link is not back');
+  });
+
+  test('item 2: a decision the #55 build logged (accountId in its id) is not logged again', async () => {
+    const kvs = fakeKvs();
+    const at = '2026-10-20T10:00:00.000Z';
+    const legacyId = legacyDecisionEventId({ issueId: '10001', decision: 'confirmed', by: AGENT_A, at });
+    kvs.table(AUDIT_ENTITY).set(legacyId, { kind: 'decision', at, subject: 'issue:10001', details: { id: legacyId, type: 'decision', by: AGENT_A, at } });
+    const jira = fakeJira({ 10001: decided('confirmed', AGENT_A, at) });
+    await open(panelFor(jira, kvs));
+    assert.deepEqual([...kvs.table(AUDIT_ENTITY).keys()], [legacyId], 'no second entry to match it against');
+    assert.equal(kvs.data.has(staffKey(AGENT_A)), false, 'and no pseudonym made for it');
+    assert.notEqual(legacyId, decisionEvent({ issueId: '10001', decision: 'confirmed', by: AGENT_A, at }).id);
+  });
+
+  test('item 3: a 429 or 5xx from the ticket search puts the same nextPageToken back on the queue', async () => {
+    const kvs = fakeKvs();
+    await createStaffRegistry({ kvs }).pseudonymFor(AGENT_A, '2026-10-01T10:00:00.000Z');
+    const properties = {};
+    for (let i = 1; i <= 150; i += 1) properties[i] = decided('confirmed', AGENT_A, '2026-10-20T10:00:00.000Z');
+    let failures = 0;
+    // The second page fails twice, then works.
+    const jira = fakeJira(properties, { failSearch: (body) => body.nextPageToken === '100' && (failures += 1) <= 2 });
+    const report = fakeReport({ [AGENT_A]: 'closed' });
+    const built = build({ kvs, report, jira });
+    await built.reporter.startCycle();
+    const first = built.enqueued[0];
+    assert.equal(first.body.phase, 'tickets');
+    assert.equal(first.body.cursor, '100');
+    assert.equal(first.body.attempt, 1);
+    assert.equal(first.delayInSeconds, 60);
+    const retries = [first];
+    let last = null;
+    while (built.enqueued.length > 0) {
+      const { body } = built.enqueued.shift();
+      last = await built.reporter.continueCycle(body);
+      if (built.enqueued[0]) retries.push(built.enqueued[0]);
+    }
+    assert.deepEqual(retries.map((r) => [r.body.cursor, r.body.attempt, r.delayInSeconds]), [
+      ['100', 1, 60],
+      ['100', 2, 120],
+    ]);
+    assert.equal(last.done, true);
+    assert.ok([...jira.state.values()].every((p) => p.decidedBy === CLOSED_ACCOUNT), 'every ticket reached');
+    assert.equal(kvs.data.has(CLOSED_STAFF_KEY), false);
+  });
+
+  test('item 3: after MAX_RETRIES failed searches the cycle stops and keeps the closed list', async () => {
+    const kvs = fakeKvs();
+    await createStaffRegistry({ kvs }).pseudonymFor(AGENT_A, '2026-10-01T10:00:00.000Z');
+    const jira = fakeJira({ 1: decided('confirmed', AGENT_A, 'x') }, { failSearch: () => true });
+    const { last } = await cycleAt({ kvs, report: fakeReport({ [AGENT_A]: 'closed' }), jira, at: NOW });
+    assert.equal(last.failed, true);
+    assert.equal(jira.calls.filter((c) => c[1] === '/rest/api/3/search/jql').length, 4);
+    assert.deepEqual(kvs.data.get(CLOSED_STAFF_KEY).accountIds, [AGENT_A]);
+  });
+
+  test('item 4: out of time inside a tickets page, the same page carries on after the last ticket done; none skipped or done twice', async () => {
+    const kvs = fakeKvs();
+    await createStaffRegistry({ kvs }).pseudonymFor(AGENT_A, '2026-10-01T10:00:00.000Z');
+    const properties = {};
+    for (let i = 1; i <= 7; i += 1) properties[i] = decided('confirmed', AGENT_A, '2026-10-20T10:00:00.000Z');
+    const jira = fakeJira(properties);
+    // Every PUT "takes" longer than the budget.
+    let t = 0;
+    const requestJira = async (path, init = {}) => {
+      if (init.method === 'PUT') t += 1000;
+      return jira.requestJira(path, init);
+    };
+    const built = build({ kvs, report: fakeReport({ [AGENT_A]: 'closed' }), jira: { requestJira }, clock: () => t, timeBudgetMs: 500 });
+    await built.reporter.startCycle();
+    const bodies = [];
+    let last = null;
+    while (built.enqueued.length > 0) {
+      const { body } = built.enqueued.shift();
+      bodies.push(body);
+      last = await built.reporter.continueCycle(body);
+    }
+    assert.equal(last.done, true);
+    // One ticket per invocation, always the same page (no cursor), each
+    // event naming the ticket to carry on after.
+    assert.deepEqual(bodies.map((b) => [b.cursor, b.ticketAfter]), [1, 2, 3, 4, 5, 6].map((n) => [null, String(n)]));
+    assert.ok(bodies.every((b) => b.ticketPages === 0), 'a part-done page is not counted towards the cap');
+    assert.equal(jira.calls.filter((c) => c[0] === 'PUT').length, 7, 'each ticket written exactly once');
+    assert.ok([...jira.state.values()].every((p) => p.decidedBy === CLOSED_ACCOUNT));
+    assert.equal(kvs.data.has(CLOSED_STAFF_KEY), false);
+  });
+
+  test('item 4: if the ticket to carry on after is no longer on the page, the whole page is done again', async () => {
+    const kvs = fakeKvs({ [CLOSED_STAFF_KEY]: { version: 1, accountIds: [AGENT_A] }, [CYCLE_KEY]: { version: 1, startedAt: NOW.toISOString() } });
+    const jira = fakeJira({ 1: decided('confirmed', AGENT_A, 'x'), 2: decided('confirmed', AGENT_A, 'x') });
+    const built = build({ kvs, report: fakeReport(), jira });
+    const result = await built.reporter.continueCycle({ cursor: null, attempt: 0, cycle: NOW.toISOString(), reported: 1, previousMarker: null, phase: 'tickets', ticketPages: 0, ticketErrors: 0, ticketAfter: '999' });
+    assert.equal(result.done, true);
+    assert.equal(result.counts.ticketsErased, 2);
+  });
+
+  test('item 5: the support-mark accountIds #52 adds to history are found and replaced too', () => {
+    assert.deepEqual(STAFF_FIELDS.map((f) => f.by), ['decidedBy', 'markedSupportBy', 'undoneBy']);
+    // The shapes #52 writes (markedAsSupport, withoutSupportMark).
+    const property = decided('confirmed', AGENT_B, '2026-10-25T10:00:00.000Z', {
+      history: [
+        { status: 'pending', decidedBy: null, decidedAt: null, markedSupportAt: '2026-10-21T10:00:00.000Z', markedSupportBy: AGENT_A },
+        { status: 'support', decidedBy: AGENT_B, decidedAt: '2026-10-21T10:00:00.000Z', undoneAt: '2026-10-22T10:00:00.000Z', undoneBy: AGENT_A },
+      ],
+    });
+    assert.deepEqual(staffInProperty(property), [
+      { accountId: AGENT_B, at: '2026-10-25T10:00:00.000Z' },
+      { accountId: AGENT_A, at: '2026-10-22T10:00:00.000Z' },
+    ]);
+    const out = eraseFromProperty(property, new Set([AGENT_A]));
+    assert.deepEqual(out, {
+      ...property,
+      history: [
+        { ...property.history[0], markedSupportBy: CLOSED_ACCOUNT },
+        { ...property.history[1], undoneBy: CLOSED_ACCOUNT },
+      ],
+    });
+    assert.doesNotMatch(JSON.stringify(out), /aaaaaaaa/);
+  });
+
+  test('item 6: if the link cannot be written the event is not written; the next try writes both', async () => {
+    let failLink = true;
+    const kvs = fakeKvs({}, { fail: (op, key) => failLink && op === 'set' && String(key).startsWith(PSEUDONYM_PREFIX) });
+    const audit = createAuditWriter({ kvs, logger: fakeLogger() });
+    const event = decisionEvent({ issueId: '10001', decision: 'confirmed', previous: 'pending', by: AGENT_A, at: '2026-11-01T10:00:00.000Z' });
+    assert.deepEqual(await audit(event), { written: 0, duplicate: 0, failed: 1 });
+    assert.equal(kvs.table(AUDIT_ENTITY).size, 0);
+    failLink = false;
+    // Same event, same time: the register record is already as new, but the
+    // missing link is still written before the event.
+    assert.deepEqual(await audit(event), { written: 1, duplicate: 0, failed: 0 });
+    const [stored] = [...kvs.table(AUDIT_ENTITY).values()];
+    assert.equal(await createStaffRegistry({ kvs }).resolve(stored.details.by), AGENT_A);
+  });
+
+  test('item 9: a report draft holds the pseudonym, never the accountId, and closing the account orphans it', async () => {
+    const kvs = fakeKvs();
+    const store = createSnapshotStore({ kvs, now: () => NOW });
+    const result = { ok: true, ranAt: 'x', scope: { projectKey: 'ES', period: { from: '2026-10-01', to: '2026-10-31' } }, rows: [] };
+    const draftId = await store.saveDraft(AGENT_A, result);
+    const drafts = [...kvs.data].filter(([k]) => k.startsWith('caresignal-report-draft:'));
+    assert.equal(drafts.length, 1);
+    assert.ok(isPseudonym(drafts[0][1].owner));
+    assert.doesNotMatch(JSON.stringify(drafts), ACCOUNT_SHAPE);
+    assert.deepEqual(await store.loadDraft(draftId, AGENT_A), result);
+    assert.equal(await store.loadDraft(draftId, AGENT_B), null);
+    await createStaffRegistry({ kvs }).erase(AGENT_A);
+    assert.equal(await store.loadDraft(draftId, AGENT_A), null);
+    assert.deepEqual(await store.save(draftId, AGENT_A), { ok: false, code: 'no-draft' });
   });
 });

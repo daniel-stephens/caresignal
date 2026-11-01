@@ -47,7 +47,7 @@ import {
   DECIDED_STATUSES,
 } from '../processing/processIssue.js';
 import { fitProperty } from '../processing/propertySize.js';
-import { decisionEvent, noAudit } from '../audit/events.js';
+import { decisionEvent, legacyDecisionEventId, noAudit } from '../audit/events.js';
 import { checkUncheckedTicket, ALREADY_CHECKED } from '../processing/checkTicket.js';
 import { CLOSED_ACCOUNT } from '../shared/accountId.js';
 
@@ -435,7 +435,12 @@ export const createPanelResolvers = ({
     ];
     if (entries.length === 0) return;
     await audit(
-      entries.map((e) => decisionEvent({ issueId, decision: e.status, previous: 'unknown', by: e.decidedBy, at: e.decidedAt })),
+      // `alsoKnownAs`: the id the #55 build used (issue #62), so a decision
+      // it already logged is not logged again.
+      entries.map((e) => {
+        const fields = { issueId, decision: e.status, previous: 'unknown', by: e.decidedBy, at: e.decidedAt };
+        return { ...decisionEvent(fields), alsoKnownAs: [legacyDecisionEventId(fields)] };
+      }),
       { checkFirst: true }
     );
   };
