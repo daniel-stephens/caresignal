@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
 
-import { createMcpTools, MCP_TOOLS } from '../src/rovo/mcp.js';
+import { createMcpTools, MCP_TOOLS, MCP_ERROR_TEXT } from '../src/rovo/mcp.js';
 import { createInsightsActions, UNAVAILABLE, ERROR_TEXT } from '../src/rovo/insights.js';
 import { countQueries, decidedJql, oldestWaitingJql, COUNT_PATH, CATEGORY_KEYS, PERIODS } from '../src/resolvers/dashboard.js';
 import { SEARCH_PATH } from '../src/resolvers/history.js';
@@ -166,8 +166,8 @@ describe('manifest: the rovo:mcp module and its tools', () => {
     for (const period of [overview.period, category.period]) {
       assert.equal(period.type, 'integer');
       assert.equal(period.required, false);
-      assert.match(period.description, new RegExp(`One of ${PERIODS.slice(0, -1).join(', ')} or ${PERIODS.at(-1)}\\b`));
-      assert.match(period.description, /Leave it out for 30/);
+      assert.match(period.description, new RegExp(`${PERIODS.slice(0, -1).join(', ')} or ${PERIODS.at(-1)} \\(as a number\\), default 30`));
+      assert.doesNotMatch(period.description, /refused/);
     }
     assert.equal(category.category.type, 'string');
     assert.equal(category.category.required, true);
@@ -238,8 +238,79 @@ describe('input checks', () => {
       assert.equal(typeof answer.message, 'string');
       assert.equal(jira.calls.length, 0);
     }
-    const period = await call(toolsFor(fakeJira()), 'caresignal_overview', { period: 14 });
-    assert.equal(period.message, ERROR_TEXT['bad-period']());
+  });
+
+  test('loose inputs a client may send are read as the Rovo action reads them', async () => {
+    const ALL = 'all service desk projects the person asking can see';
+    const days = (n) => `tickets created in the last ${n} days`;
+    const cases = [
+      ['caresignal_overview', { period: '30' }, days(30), ALL],
+      ['caresignal_overview', { period: '7', projectKey: 'ES' }, days(7), 'project ES'],
+      ['caresignal_overview', { period: null }, days(30), ALL],
+      ['caresignal_overview', { projectKey: null }, days(30), ALL],
+      ['caresignal_overview', { projectKey: 'es' }, days(30), 'project ES'],
+      ['caresignal_overview', { projectKey: ' es ', period: 90 }, days(90), 'project ES'],
+      ['caresignal_category_stats', { category: 'Medical', period: '90' }, days(90), ALL],
+      ['caresignal_review_backlog', { projectKey: 'es' }, undefined, 'project ES'],
+      ['caresignal_overview', null, days(30), ALL],
+      ['caresignal_overview', undefined, days(30), ALL],
+      ['caresignal_overview', 'period 30', days(30), ALL],
+      ['caresignal_overview', 30, days(30), ALL],
+      ['caresignal_overview', [30], days(30), ALL],
+    ];
+    for (const [tool, payload, period, project] of cases) {
+      const jira = fakeJira();
+      const answer = await call(toolsFor(jira), tool, payload);
+      const label = `${tool} ${JSON.stringify(payload)}`;
+      assert.equal(answer.ok, true, label);
+      if (period) assert.equal(answer.scope.period, period, label);
+      assert.equal(answer.scope.project, project, label);
+      assert.ok(jira.calls.length > 0, label);
+    }
+  });
+
+  test('loose inputs that cannot be read are refused, and Jira is not called', async () => {
+    const cases = [
+      ['caresignal_overview', { period: '30.5' }, 'bad-period'],
+      ['caresignal_overview', { period: 0 }, 'bad-period'],
+      ['caresignal_overview', { period: true }, 'bad-period'],
+      ['caresignal_overview', { period: [30] }, 'bad-period'],
+      ['caresignal_overview', { period: {} }, 'bad-period'],
+      ['caresignal_overview', { projectKey: ['ES'] }, 'bad-project'],
+      ['caresignal_overview', { projectKey: 'Support desk' }, 'bad-project'],
+      ['caresignal_category_stats', { category: null }, 'bad-category'],
+      ['caresignal_category_stats', { category: ['medical'] }, 'bad-category'],
+      ['caresignal_category_stats', null, 'bad-category'],
+      ['caresignal_category_stats', 'medical', 'bad-category'],
+    ];
+    for (const [tool, payload, error] of cases) {
+      const jira = fakeJira();
+      const answer = await call(toolsFor(jira), tool, payload);
+      const label = `${tool} ${JSON.stringify(payload)}`;
+      assert.equal(answer.ok, false, label);
+      assert.equal(answer.error, error, label);
+      assert.equal(jira.calls.length, 0, label);
+    }
+  });
+
+  test('a refused period tells the client to send 7, 30 or 90 as a number', async () => {
+    for (const payload of [{ period: 14 }, { period: 'this year' }, { period: '30.5' }]) {
+      const answer = await call(toolsFor(fakeJira()), 'caresignal_overview', payload);
+      assert.equal(answer.message, MCP_ERROR_TEXT['bad-period']);
+    }
+    const stats = await call(toolsFor(fakeJira()), 'caresignal_category_stats', { category: 'medical', period: 365 });
+    assert.equal(stats.message, MCP_ERROR_TEXT['bad-period']);
+    assert.match(MCP_ERROR_TEXT['bad-period'], /period set to 7, 30 or 90 as a number/);
+    assert.doesNotMatch(MCP_ERROR_TEXT['bad-period'], /this month|this week|this quarter/);
+  });
+
+  test('the Rovo action keeps its own bad-period message', async () => {
+    const answer = await actionsFor(fakeJira()).getOverview({ period: 14 });
+    assert.deepEqual(answer, { ok: false, error: 'bad-period', message: ERROR_TEXT['bad-period']() });
+    assert.equal(
+      answer.message,
+      'CareSignal counts tickets created in the last 7, 30 or 90 days. Ask again with one of those periods, for example "this week" (7 days), "this month" (30 days) or "this quarter" (90 days).'
+    );
   });
 
   test('a project the caller cannot see gives no figures', async () => {
@@ -253,7 +324,7 @@ describe('input checks', () => {
     }
   });
 
-  test('the consent error is rethrown so Forge can ask for access', async () => {
+  test('the consent error is rethrown, as for the Rovo actions', async () => {
     const consent = Object.assign(new Error('needs auth'), { name: 'NEEDS_AUTHENTICATION_ERR' });
     const tools = toolsFor({
       requestJira: async () => {
@@ -305,11 +376,12 @@ describe('parity with the Rovo actions', () => {
     ['caresignal_category_stats', 'getCategoryStats', { category: 'grief' }],
   ];
 
-  test('each tool gives exactly the Rovo action answer for the same input', async () => {
+  test('each tool gives exactly the Rovo action answer for the same input (bar the bad-period message)', async () => {
     for (const [tool, action, payload] of INPUTS) {
       const fromTool = await call(toolsFor(busyJira()), tool, payload);
       const fromAction = await actionsFor(busyJira())[action](payload);
-      assert.deepEqual(fromTool, fromAction, `${tool} ${JSON.stringify(payload)}`);
+      const expected = fromAction.error === 'bad-period' ? { ...fromAction, message: MCP_ERROR_TEXT['bad-period'] } : fromAction;
+      assert.deepEqual(fromTool, expected, `${tool} ${JSON.stringify(payload)}`);
     }
   });
 

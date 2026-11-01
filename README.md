@@ -169,7 +169,7 @@ The same figures are also available as **MCP tools**, so a team lead can ask fro
 | `caresignal_category_stats` | `category` (required: `medical`, `bereavement`, `financial`, `disability`, `abuse` or `scams`), `period`, `projectKey` | flagged count and median time to decision for one category (`get-category-stats`) |
 | `caresignal_review_backlog` | `projectKey` (optional) | escalated tickets waiting for review, and the oldest one's key and age; tickets created in the last 12 months (`get-review-backlog`) |
 
-`period` is a number of days counted back from now (tickets **created** in that period); any other value is refused. `projectKey` is a Jira project key such as `ES` (an uppercase letter, then uppercase letters, digits or `_`), not a project name; leave it out for every service desk project you can see. Each tool returns JSON text: `{ ok, scope, figures, notes }`, or `{ ok: false, error, message }` for a bad input or a project you can't see. All three are read-only; no tool changes a ticket.
+`period` is a number of days counted back from now (tickets **created** in that period): 7, 30 or 90 (as a number), default 30. `projectKey` is a Jira project key such as `ES` (an uppercase letter, then uppercase letters, digits or `_`), not a project name; leave it out for every service desk project you can see. Each tool returns JSON text: `{ ok, scope, figures, notes }`, or `{ ok: false, error, message }` for a bad input or a project you can't see. All three are read-only; no tool changes a ticket.
 
 **Connecting a client** (as the Forge docs describe it; third-party clients are Preview):
 

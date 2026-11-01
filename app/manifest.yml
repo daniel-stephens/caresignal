@@ -232,7 +232,7 @@ modules:
           title: Period (days)
           type: integer
           required: false
-          description: Days back from now, counting tickets by created date. One of 7, 30 or 90. Any other value is refused. Leave it out for 30. A calendar month or quarter is not supported; use 30 or 90.
+          description: "Days back from now, counting tickets by created date: 7, 30 or 90 (as a number), default 30. Not a calendar month or quarter."
         projectKey:
           title: Project key
           type: string
@@ -253,7 +253,7 @@ modules:
           title: Period (days)
           type: integer
           required: false
-          description: Days back from now, counting tickets by created date. One of 7, 30 or 90. Any other value is refused. Leave it out for 30. A calendar month or quarter is not supported; use 30 or 90.
+          description: "Days back from now, counting tickets by created date: 7, 30 or 90 (as a number), default 30. Not a calendar month or quarter."
         projectKey:
           title: Project key
           type: string
@@ -286,8 +286,9 @@ modules:
   # The docs note a known issue: from a third-party client, asUser() calls
   # can fail unless the person has a consent entry for this app in their
   # Atlassian account's Connected apps, and suggest asApp() until it is
-  # fixed. CareSignal does not do that: a team lead allows access once in
-  # Jira instead (see README.md).
+  # fixed. CareSignal does not use asApp(); the error is thrown as for the
+  # Rovo actions. The docs don't say what the client then shows or how the
+  # person gets the consent entry; see README.md (not yet checked live).
   #
   # Scopes: none added (read:jira-work, as for the actions). Runs on
   # Atlassian: Forge functions only, no `endpoint`, no `remote`, no egress.
