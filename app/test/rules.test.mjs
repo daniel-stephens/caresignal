@@ -630,3 +630,141 @@ describe('robustness', () => {
     assert.ok(Date.now() - started < 2000, 'took too long');
   });
 });
+
+// Issue #23: a clearly stated event that is long over or resolved counts as
+// low, so it is shown but does not escalate on its own.
+describe('historical and resolved mentions', () => {
+  const levels = (text) => Object.fromEntries(detectSignals(text).map((s) => [s.category, s.confidence]));
+
+  const lowered = [
+    ['bereavement', 'My father passed away decades ago and the house has been mine since. Please send bills by email.'],
+    ['bereavement', 'My late gran set up this account a long time ago, I am just updating the bank details.'],
+    ['medical', 'I was hospitalised back in 2016, fully recovered, so you can take the note off my file.'],
+    ['medical', 'I had chemo years ago and got the all clear. I want a fixed tariff.'],
+    ['financial', 'I lost my job many years ago but that is behind me. Please update my address.'],
+    ['financial', 'We fell behind on the gas years ago but paid it all off. Is the account in credit?'],
+    ['scams', 'I was scammed years ago, so I just want to check this letter is genuine.'],
+  ];
+  for (const [category, text] of lowered) {
+    test(`counts as low: ${text}`, () => {
+      assert.equal(levels(text)[category], 'low');
+      assert.equal(shouldEscalate(detectSignals(text)), false);
+    });
+  }
+
+  const kept = [
+    ['bereavement', 'high', 'My husband died two weeks ago and I need to move the account.'],
+    ['bereavement', 'high', 'My wife passed away last year and I still cannot face the paperwork.'],
+    ['bereavement', 'high', 'My son died years ago and I have never got over it, the bills are piling up.'],
+    ['medical', 'medium', 'I had a stroke years ago and I am still in hospital most months.'],
+    ['medical', 'high', 'I had cancer years ago and it came back this spring.'],
+    ['medical', 'high', 'I had chemo years ago but I am not fully recovered.'],
+    ['financial', 'medium', 'I paid off one loan years ago, but I am in arrears with you now.'],
+    ['financial', 'medium', 'My husband died decades ago, and now I am in arrears on the gas.'],
+    ['scams', 'high', 'I was scammed years ago and it has happened again this week.'],
+  ];
+  for (const [category, level, text] of kept) {
+    test(`still ${level}: ${text}`, () => {
+      assert.equal(levels(text)[category], level);
+      assert.equal(shouldEscalate(detectSignals(text)), true);
+    });
+  }
+
+  test('long-term conditions, equipment, disability and abuse are never lowered by a past date', () => {
+    assert.equal(levels('I was diagnosed with multiple sclerosis years ago.').medical, 'medium');
+    assert.equal(levels('We had a stairlift fitted years ago.').medical, 'high');
+    assert.equal(levels('I am registered blind, since many years ago.').disability, 'high');
+    assert.equal(levels('Years ago I was afraid of my husband.').abuse, 'high');
+    assert.equal(levels('My ex was abusive years ago.').abuse, 'medium');
+  });
+
+  test('a crisis is never lowered, however long ago or resolved it sounds', () => {
+    for (const text of ['Years ago I wanted to end my life.', 'I self-harmed when I was a teenager, all better now.']) {
+      const medical = detectSignals(text).find((s) => s.category === 'medical');
+      assert.equal(medical.crisis, true, text);
+      assert.equal(medical.confidence, 'high', text);
+    }
+  });
+
+  test('a past marker in another clause does not lower a current match', () => {
+    assert.equal(levels('Years ago things were fine, but I lost my job last week.').financial, 'high');
+  });
+
+  test('"last year" or "a year ago" is not long enough ago', () => {
+    assert.equal(levels('My mum passed away a year ago.').bereavement, 'high');
+    assert.equal(levels('I lost my job last year.').financial, 'high');
+  });
+});
+
+// Review of PR #24: the downgrade must be conservative. Each sentence below
+// is a real, current disclosure (or has a current match) near the new logic,
+// and must keep exactly the confidence it had before issue #23. `now` is fixed
+// so "back in <year>" cases do not change as the calendar moves on.
+describe('historical downgrade stays conservative (review of #24)', () => {
+  const NOW = new Date('2026-11-01T12:00:00Z');
+  const levels = (text, now = NOW) => Object.fromEntries(detectSignals(text, { now }).map((s) => [s.category, s.confidence]));
+
+  const unchanged = [
+    // B1: "not long ago" is recent, not long ago.
+    ['B1', { bereavement: 'high' }, 'My mum passed away not long ago and I need to close her account.'],
+    ['B1', { bereavement: 'high' }, "My husband died not that long ago, I'm sorting out his bills."],
+    ['B1', { bereavement: 'high' }, 'My wife passed away not so long ago, so I am writing to take her off the account.'],
+    ['B1', { bereavement: 'high' }, 'My father died not long ago. Please send the final bill for his flat to me.'],
+    // B2: every match in the sentence is checked, not only the first.
+    ['B2', { bereavement: 'high' }, 'My dad passed away years ago and my mum passed away on Friday.'],
+    ['B2', { bereavement: 'high' }, 'My grandmother passed away decades ago and my father died on Tuesday.'],
+    // B3: "resolved" never applies to a death, stays in its own clause, and
+    // is cancelled by "nowhere near", "far from", "another", "this time".
+    ['B3', { bereavement: 'high' }, 'My husband died last week, he had been given the all clear in spring.'],
+    ['B3', { bereavement: 'high', medical: 'high' }, 'My husband died last month, he was fully recovered from his cancer.'],
+    ['B3', { financial: 'medium' }, 'I need help with my arrears before the bailiffs come, my sister paid off my other debts.'],
+    ['B3', { financial: 'medium' }, "I've fallen behind on the gas, I paid it all off last time but this time I have nothing."],
+    ['B3', { medical: 'medium' }, "I'm in hospital and the doctors say I'm making a good recovery but I'll be in for another month."],
+    ['B3', { medical: 'medium' }, "I had a stroke in August and I'm nowhere near fully recovered."],
+    ['B3', { medical: 'medium' }, 'I had a heart attack in March and I am far from fully recovered.'],
+    ['B3', { scams: 'high' }, 'I was scammed years ago and another caller asked for my pin today.'],
+    // B4: states are never lowered, and "since <something>" means ongoing.
+    ['B4', { financial: 'high' }, "I've been unemployed since I lost my job three years ago."],
+    ['B4', { financial: 'high' }, "I've been on universal credit since I was made redundant two years ago."],
+    ['B4', { bereavement: 'high', financial: 'medium' }, "I've fallen behind on bills since my wife died two years ago."],
+    ['B4', { medical: 'high' }, 'My mum has been in a hospice since a few years ago.'],
+    ['B4', { medical: 'medium' }, 'My mental health has been bad since my divorce years ago.'],
+    ['B4', { medical: 'medium' }, "I've been hospitalised twice since the stroke years ago."],
+    ['B4', { medical: 'high' }, 'I had chemo years ago and I am in a hospice now.'],
+    // S1: "back in <year>" only counts when the year is 3 or more years back.
+    ['S1', { bereavement: 'high' }, 'My dad passed away back in 2025 and the bills are in his name.'],
+    ['S1', { scams: 'high' }, 'I was scammed out of my savings back in 2025 and have nothing left for the bills.'],
+    ['S1', { bereavement: 'high' }, 'My sister passed away back in 2024, can you change the account name?'],
+    // N1: "all fine" is everyday filler, not "resolved".
+    ['N1', { financial: 'high' }, 'Last month I lost my job, money has been all fine until now but the bill is due.'],
+    ['N1', { financial: 'high' }, 'I lost my job last week, money was all fine before.'],
+    // N2: two years ago is not long ago for a bereavement.
+    ['N2', { bereavement: 'high' }, 'My brother died two years ago and I want to put the account in my name.'],
+    ['N2', { bereavement: 'high' }, 'My mum passed away a couple of years ago and I want to move the account over to me.'],
+    ['N2', { bereavement: 'high' }, 'My dad passed away 2 years ago, I want to change the name on the account.'],
+  ];
+  for (const [finding, expected, text] of unchanged) {
+    test(`${finding} keeps its confidence: ${text}`, () => {
+      assert.deepEqual(levels(text), expected);
+      assert.equal(shouldEscalate(detectSignals(text, { now: NOW })), true);
+    });
+  }
+
+  test('"back in <year>" is measured from the current date, which can be injected', () => {
+    const text = 'My dad passed away back in 2023, I have been the account holder since.';
+    assert.equal(levels(text, new Date('2026-06-01')).bereavement, 'low');
+    assert.equal(levels(text, new Date('2025-06-01')).bereavement, 'high');
+    assert.equal(levels('I lost my job back in 2024 but I am fine.', new Date('2027-01-05')).financial, 'low');
+    assert.equal(levels('I lost my job back in 2024 but I am fine.', new Date('2026-12-31')).financial, 'high');
+  });
+
+  test('"<n> years ago" needs at least three years', () => {
+    assert.equal(levels('My dad passed away 3 years ago, I have been the account holder since.').bereavement, 'low');
+    assert.equal(levels('My dad passed away many years ago, I have been the account holder since.').bereavement, 'low');
+    assert.equal(levels('My dad passed away less than ten years ago, I have been the account holder since.').bereavement, 'high');
+  });
+
+  test('a bare "since" at the end of the sentence does not cancel the downgrade', () => {
+    assert.equal(levels('My dad passed away years ago, I have been the account holder since.').bereavement, 'low');
+  });
+});
