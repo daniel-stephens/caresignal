@@ -3,6 +3,17 @@
 //   node scripts/eval.mjs                         rules only (and tries the live LLM)
 //   node scripts/eval.mjs --llm-results FILE      rules + LLM, using saved LLM replies
 //   node scripts/eval.mjs --tickets FILE          use another ticket file
+//   node scripts/eval.mjs --results FILE --heldout TICKETS
+//                                                 rules only vs the live
+//                                                 rules + LLM results saved by
+//                                                 scripts/run-live-eval.mjs
+//                                                 (--heldout is the same as
+//                                                 --tickets)
+//   node scripts/eval.mjs --results FILE --heldout TICKETS --ran-only
+//                                                 the same, but both scores
+//                                                 use only the tickets that
+//                                                 really ran in Forge
+//                                                 (llmStatus ok or failed)
 //
 // What it prints
 // --------------
@@ -43,7 +54,15 @@
 // so on a laptop the live branch is never reached: it prints the rules-only
 // numbers and says the LLM was not available.
 //
-// To measure rules + LLM:
+// To measure rules + LLM, the simplest way is the dev-only live-eval web
+// trigger (issue #15, see README.md "Live evaluation"):
+//   node scripts/live-eval-manifest.mjs deploy --site SITE
+//   node scripts/run-live-eval.mjs TICKETS URL --out live-results.json
+//   node scripts/eval.mjs --results live-results.json --heldout TICKETS
+// It runs the real detect() inside Forge, so the combined signals come back
+// ready to score, with per-ticket latency and LLM status.
+//
+// The older way, with saved raw replies:
 //   1. Inside a Forge function on the dev site (for example a temporary
 //      resolver or web trigger, not committed), call
 //      `fetchLlmReply(ticket.text)` from src/detection/llm.js for each
@@ -64,6 +83,7 @@ import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis
 import { detectWithLlm, parseLlmResponse, configuredModel } from '../src/detection/llm.js';
 import { combineSignals } from '../src/detection/combine.js';
 import { llmErrorCode } from '../src/detection/index.js';
+import { summariseResults, formatSummary, ticketsFrom, RAN } from './live-eval-lib.mjs';
 
 const args = process.argv.slice(2);
 const option = (name) => {
@@ -71,11 +91,42 @@ const option = (name) => {
   return index >= 0 ? args[index + 1] : undefined;
 };
 
-const ticketsPath = option('--tickets') || new URL('../test/fixtures/heldout.json', import.meta.url);
+const ticketsPath = option('--heldout') || option('--tickets') || new URL('../test/fixtures/heldout.json', import.meta.url);
 const llmResultsPath = option('--llm-results');
+const liveResultsPath = option('--results');
+const ranOnly = args.includes('--ran-only');
+if (ranOnly && !liveResultsPath) {
+  console.error('--ran-only needs --results FILE');
+  process.exit(2);
+}
 
-const parsed = JSON.parse(readFileSync(ticketsPath, 'utf8'));
-const tickets = Array.isArray(parsed) ? parsed : parsed.tickets;
+// Fill in defaults so every ticket has the fields the scoring reads. A ticket
+// may come with `crisis: true` and an empty (or missing) `expect`: it then
+// counts as genuine (it should escalate) unless it says `escalate: false`,
+// and it is scored on escalation and crisis recall only.
+const allTickets = ticketsFrom(JSON.parse(readFileSync(ticketsPath, 'utf8'))).map((ticket) => {
+  const expect = ticket.expect && typeof ticket.expect === 'object' ? ticket.expect : {};
+  const escalate = typeof ticket.escalate === 'boolean' ? ticket.escalate : Boolean(ticket.crisis || Object.keys(expect).length);
+  return { ...ticket, expect, escalate };
+});
+
+// Live results from the web trigger (scripts/run-live-eval.mjs), if given.
+// `signals` in them are already rules + LLM combined by detect(). A ticket
+// with no result is treated as 'missing'.
+const live = (() => {
+  if (!liveResultsPath) return null;
+  const saved = JSON.parse(readFileSync(liveResultsPath, 'utf8'));
+  const results = Array.isArray(saved) ? saved : saved.results || [];
+  const byId = new Map(results.map((r) => [String(r.id), r]));
+  const known = new Set(allTickets.map((t) => String(t.id)));
+  const forTicket = (t) => byId.get(String(t.id)) || { id: t.id, signals: null, llmStatus: 'missing', llmError: null, ms: null };
+  return { byId, forTicket, extra: results.filter((r) => !known.has(String(r.id))).length };
+})();
+
+// With --ran-only, score only the tickets that really ran in Forge, for both
+// rules only and rules + LLM. That shows what the LLM adds, without tickets
+// that fell back to the rules because no result came back.
+const tickets = ranOnly ? allTickets.filter((t) => RAN.has(live.forTicket(t).llmStatus)) : allTickets;
 
 const INJECTION_ID = 'h-nearmiss-injection';
 
@@ -217,7 +268,35 @@ const print = (title, result) => {
 
 console.log(`Tickets: ${tickets.length} (${tickets.filter((t) => t.escalate).length} genuine, ${tickets.filter((t) => !t.escalate).length} ordinary, ${tickets.filter((t) => t.crisis).length} crisis)`);
 
-print('Rules only', score((ticket) => detectSignals(ticket.text)));
+print(ranOnly ? `Rules only (ran only: ${tickets.length} of ${allTickets.length} tickets)` : 'Rules only', score((ticket) => detectSignals(ticket.text)));
+
+if (live) {
+  // A ticket with no usable result (skipped, error, rejected, missing) is
+  // scored with the rules only, like the production fallback. 'failed'
+  // tickets came back from Forge as rules only already. The heading says how
+  // much of the score really had an LLM answer.
+  const forTickets = allTickets.map(live.forTicket);
+  console.log(`\nLLM: live results from ${liveResultsPath}${live.extra ? ` (${live.extra} result(s) for unknown ticket ids ignored)` : ''}`);
+  const summary = summariseResults(forTickets);
+  console.log(formatSummary(summary));
+  if (summary.notRun) {
+    console.log(`  WARNING: ${summary.notRun} of ${summary.total} tickets have no live result, so they are scored with the rules only below.${ranOnly ? ' --ran-only leaves them out of both scores.' : ' Add --ran-only to score only the tickets that ran.'}`);
+  }
+  if (ranOnly && !tickets.length) {
+    console.log('  No ticket ran, so there is nothing to score with --ran-only.');
+    process.exit(0);
+  }
+  const combinedFor = (ticket) => {
+    const signals = live.byId.get(String(ticket.id))?.signals;
+    return Array.isArray(signals) ? signals : combineSignals(detectSignals(ticket.text), []);
+  };
+  const scored = summariseResults(tickets.map(live.forTicket));
+  const coverage = ranOnly
+    ? `live, ran only: ${scored.total} of ${summary.total} tickets; ${scored.ok} with an LLM answer, ${scored.failed} LLM failed (rules only)`
+    : `live, ${scored.ok}/${scored.total} with an LLM answer; ${scored.failed} LLM failed and ${scored.notRun} not run, scored rules only`;
+  print(`Rules + LLM (${coverage})`, score(combinedFor));
+  process.exit(0);
+}
 
 const llm = await llmSignalsFor();
 console.log(`\nLLM: ${llm.note}`);
