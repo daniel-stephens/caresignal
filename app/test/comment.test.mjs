@@ -811,6 +811,84 @@ describe('panel and status show "from a comment"', () => {
   });
 });
 
+// --- Issue #28: PSR needs in a later comment's text ---------------------------
+
+describe('PSR needs named in a later comment (issue #28)', () => {
+  const OXYGEN = 'I am on oxygen at home.';
+  const CHILD = 'Also, I forgot to say. My 3 year old son lives with me.';
+  const YOUNG = 'Families with young children (5 or under)';
+  const withOxygen = () =>
+    baseProperty({
+      signals: [signal('medical', 'high', OXYGEN)],
+      psr: [{ id: 'oxygen-use', need: 'Oxygen use', why: OXYGEN }],
+    });
+
+  test('a comment with no signals of its own adds the need on a ticket that has signals', async () => {
+    const jira = fakeJira({ property: withOxygen(), comments: { 20001: customerComment(CHILD) } });
+    const result = await run(jira);
+    assert.equal(result.reason, 'no-signals');
+    const p = jira.state.property;
+    assert.deepEqual(p.psr, [
+      { id: 'oxygen-use', need: 'Oxygen use', why: OXYGEN },
+      { id: 'young-children', need: YOUNG, why: 'My 3 year old son lives with me.', comment: true },
+    ]);
+    // Detection is unchanged: still one signal, no new record, no note.
+    assert.equal(p.signals.length, 1);
+    assert.equal(p.comments, undefined);
+    assert.deepEqual(p.quietComments, ['20001']);
+    assert.equal(jira.state.posted.length, 0);
+    // The panel shows it as from a comment.
+    const shown = psrDisplay(buildView(p)).find((x) => x.need === YOUNG);
+    assert.equal(shown.prefix, 'From a comment');
+  });
+
+  test('a comment with signals adds the need from its text and keeps the earlier suggestions', async () => {
+    const jira = fakeJira({
+      property: withOxygen(),
+      comments: { 20001: customerComment(`${BEREAVEMENT} ${CHILD}`) },
+    });
+    const result = await run(jira);
+    assert.equal(result.outcome, 'stored');
+    const p = jira.state.property;
+    const young = p.psr.find((x) => x.need === YOUNG);
+    assert.deepEqual(young, { id: 'young-children', need: YOUNG, why: 'My 3 year old son lives with me.', comment: true });
+    assert.ok(p.psr.some((x) => x.need === 'Oxygen use'));
+    // Only the sentence is stored, never the whole comment.
+    assert.ok(!JSON.stringify(p).includes(CHILD));
+  });
+
+  test('a comment on a ticket with no signals adds nothing', async () => {
+    const jira = fakeJira({ comments: { 20001: customerComment(CHILD) } });
+    await run(jira);
+    assert.deepEqual(jira.state.property.psr, []);
+    assert.equal(jira.state.property.flagged, 'false');
+  });
+
+  test('a later merge keeps a suggestion that came from an earlier comment', () => {
+    const first = mergeCommentIntoProperty(withOxygen(), { commentId: '1', signals: [], at: 'x', token: 't', text: CHILD }).property;
+    const second = mergeCommentIntoProperty(first, {
+      commentId: '2',
+      signals: detectSignals(FINANCIAL),
+      at: 'y',
+      token: 't',
+      text: FINANCIAL,
+    }).property;
+    assert.ok(second.psr.some((x) => x.need === YOUNG && x.comment === true));
+  });
+
+  test('without the text (older callers) the merge behaves as before', () => {
+    const p = mergeCommentIntoProperty(withOxygen(), { commentId: '1', signals: [], at: 'x', token: 't' }).property;
+    assert.deepEqual(p.psr, withOxygen().psr);
+  });
+
+  test('the property stays within the size guard', async () => {
+    const jira = fakeJira({ property: withOxygen(), comments: { 20001: customerComment(`${CHILD} ${'x'.repeat(5000)}`) } });
+    await run(jira);
+    assert.ok(propertyBytes(jira.state.property) <= PROPERTY_SAFE_BYTES);
+    for (const x of jira.state.property.psr) assert.ok(x.why.length <= 140);
+  });
+});
+
 // --- Trigger handler ------------------------------------------------------------
 
 describe('comment trigger handler', () => {

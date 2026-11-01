@@ -251,6 +251,13 @@ export const needsActions = (property, record) =>
  * A comment with no signals only adds its id to `quietComments` (record is
  * then null, see the top of this file).
  *
+ * `text` is the comment's plain text (optional). It is only used for the
+ * Priority Services Register suggestions: when the ticket has a signal, a
+ * few needs that no signal covers (young children, pensionable age, life
+ * changes, English) are also looked for in it, and only the matching
+ * sentence is stored (issue #28, see ../detection/psr.js). The ticket text
+ * is not available here, so earlier suggestions are kept.
+ *
  * @returns {{ property, record, changes, escalate, reopened }}
  *   record  what is stored in `property.comments` for this comment:
  *           { id, at, signals, changed, escalate, noteCommentId, claim?, claimAt?, reopened? }
@@ -268,13 +275,18 @@ export const needsActions = (property, record) =>
  *   - "confirmed" stays confirmed; the new signals are added.
  * A dismissed ticket that is not re-opened is never escalated.
  */
-export const mergeCommentIntoProperty = (current, { commentId, signals, at, token }) => {
+export const mergeCommentIntoProperty = (current, { commentId, signals, at, token, text = '' }) => {
   const before = Array.isArray(current.signals) ? current.signals : [];
   const compact = compactSignals(signals);
+  // This comment's text, for the PSR full-text scan (issue #28).
+  const texts = typeof text === 'string' && text ? [{ text, comment: true }] : [];
   if (compact.length === 0) {
     const quiet = isQuiet(current, commentId) ? quietOf(current) : [...quietOf(current), commentId];
+    // A comment without signals can still name a PSR need ("my 2 year old
+    // lives with me") on a ticket that already has signals.
+    const psr = texts.length && before.length ? { psr: suggestPsr(before, { texts, earlier: current.psr }) } : {};
     return {
-      property: { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) },
+      property: { ...current, ...psr, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) },
       record: null,
       changes: [],
       escalate: false,
@@ -305,7 +317,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     crisis: bool(hasCrisis(merged.signals)),
     categories: merged.signals.map((s) => s.category),
     signals: merged.signals,
-    psr: suggestPsr(merged.signals),
+    psr: suggestPsr(merged.signals, { texts, earlier: current.psr }),
     comments: [...recordsOf(current), record],
   };
 
@@ -490,7 +502,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
     if (recordFor(current, id) || isQuiet(current, id)) {
       return { outcome: 'skipped', reason: 'already-checked', property: current, errors: [] };
     }
-    const quiet = mergeCommentIntoProperty(current, { commentId: id, signals: [], at: now().toISOString(), token });
+    const quiet = mergeCommentIntoProperty(current, { commentId: id, signals: [], at: now().toISOString(), token, text });
     await writeProperty(requestJira, issueId, quiet.property);
     return {
       outcome: 'stored',
@@ -532,7 +544,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
         // replaced it). Nothing was detected, so let a retry start over.
         return { done: { outcome: 'conflict', reason: 'record-lost', errors: [conflictError()] } };
       }
-      const result = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at, token });
+      const result = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at, token, text });
       return { property: result.property, info: { changes: result.changes, reopened: result.reopened } };
     },
     check: (after) => {
@@ -640,7 +652,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
         // A run that only claimed (a retry) has no detection to merge
         // again: ask Forge to retry, and that run merges from scratch.
         if (!detection) return { done: { lost: true } };
-        latest = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at: record.at, token }).property;
+        latest = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at: record.at, token, text }).property;
       }
       const comments = recordsOf(latest).map((c) => (String(c.id) === id ? finish(c) : c));
       return {

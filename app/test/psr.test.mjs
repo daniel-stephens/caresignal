@@ -6,7 +6,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { detectSignals } from '../src/detection/rules.js';
-import { MODERATION_SIGNAL } from '../src/detection/index.js';
+import { MODERATION_SIGNAL, detect } from '../src/detection/index.js';
 import { buildGuidance, PSR_REPLY, CRISIS_REPLY, GUIDANCE } from '../src/detection/guidance.js';
 import {
   suggestPsr,
@@ -530,5 +530,216 @@ describe('PSR review fixes: missed phrasings (nit 11)', () => {
       'post-hospital',
       'life-changes',
     ]);
+  });
+});
+
+// --- Issue #28: needs that are not vulnerability signals ---------------------
+
+describe('PSR full-text scan (issue #28)', () => {
+  // The shape of the live case: oxygen in one sentence (a medical signal) and
+  // a young child in another sentence that is evidence for nothing.
+  const LIVE = 'I am on oxygen at home every night. My 3-year-old son lives with me too, and the meter is in the hall.';
+  // The real pipeline: detect() on the ticket, then the PSR scan with the
+  // same texts processIssue passes.
+  const forTicket = async (description, summary = 'Power cut worries') =>
+    suggestPsr((await detect({ summary, description })).signals, {
+      texts: [{ text: description }, { text: summary, summary: true }],
+    });
+
+  test('the live case: oxygen from the evidence, the child from another sentence', async () => {
+    const { signals } = await detect({ summary: 'Power cut worries', description: LIVE });
+    // The child sentence is not evidence for any signal.
+    assert.deepEqual(
+      signals.map((s) => s.category),
+      ['medical']
+    );
+    assert.ok(!signals.some((s) => (s.evidence || []).some((q) => /3-year-old/.test(q))));
+    const psr = await forTicket(LIVE);
+    assert.deepEqual(
+      psr.map((p) => p.id),
+      ['oxygen-use', 'young-children']
+    );
+    const child = psr.find((p) => p.id === 'young-children');
+    assert.equal(child.need, 'Families with young children (5 or under)');
+    assert.equal(child.why, 'My 3-year-old son lives with me too, and the meter is in the hall.');
+    assert.equal(child.summary, undefined);
+    assert.equal(child.comment, undefined);
+  });
+
+  test('without the full text (the old behaviour) the child is missed', () => {
+    const signals = detectSignals(LIVE, { now: NOW });
+    assert.deepEqual(
+      suggestPsr(signals).map((p) => p.id),
+      ['oxygen-use']
+    );
+  });
+
+  test('each full-text need: pensionable age, English, young children', async () => {
+    const text = 'I am on oxygen at home. I am 72 years old. English is not my first language. We also have a newborn.';
+    assert.deepEqual(
+      (await forTicket(text)).map((p) => p.id),
+      ['oxygen-use', 'english', 'pensionable-age', 'young-children']
+    );
+  });
+
+  test('a summary sentence is marked as the summary', async () => {
+    const psr = await forTicket('I am on oxygen at home.', 'Retired and worried about power cuts');
+    const age = psr.find((p) => p.id === 'pensionable-age');
+    assert.deepEqual(age, {
+      id: 'pensionable-age',
+      need: 'Pensionable age',
+      why: 'Retired and worried about power cuts',
+      summary: true,
+    });
+  });
+
+  test('a ticket with no signals gets nothing, whatever the text says', async () => {
+    const text = 'My 3 year old daughter lives with me. I am 80 and a pensioner. I need an interpreter.';
+    assert.deepEqual((await detect({ summary: 'Bill', description: text })).signals, []);
+    assert.deepEqual(suggestPsr([], { texts: [{ text }] }), []);
+    assert.deepEqual(await forTicket(text, 'Bill'), []);
+  });
+
+  test('needs tied to a signal category are not looked for in the full text', () => {
+    const signals = [sig('medical', 'I am on oxygen at home.')];
+    const texts = [{ text: 'I am on oxygen at home. I use a wheelchair. I have dementia. I am deaf.' }];
+    assert.deepEqual(
+      suggestPsr(signals, { texts }).map((p) => p.id),
+      ['oxygen-use']
+    );
+  });
+
+  test('life changes in the full text only next to a signal of that category', () => {
+    const texts = [{ text: 'I am on oxygen at home. I lost my job in May.' }];
+    // A medical signal only: "lost my job" alone is not looked for.
+    assert.deepEqual(
+      suggestPsr([sig('medical', 'I am on oxygen at home.')], { texts }).map((p) => p.id),
+      ['oxygen-use']
+    );
+    // With a financial signal whose own quote does not say it, the sentence is found.
+    const psr = suggestPsr([sig('medical', 'I am on oxygen at home.'), sig('financial', 'I cannot pay.')], { texts });
+    assert.deepEqual(
+      psr.map((p) => [p.id, p.why]),
+      [
+        ['oxygen-use', 'I am on oxygen at home.'],
+        ['life-changes', 'I lost my job in May.'],
+      ]
+    );
+    // A low bereavement signal does not open the bereavement words.
+    const low = { ...sig('bereavement', 'My dog died.'), confidence: 'low' };
+    assert.deepEqual(
+      suggestPsr([sig('medical', 'x'), low], { texts: [{ text: 'My nan passed away.' }] }).map((p) => p.id),
+      []
+    );
+  });
+
+  test('idioms and things that are not children do not match in the full text', () => {
+    const signals = [sig('medical', 'I am on oxygen at home.')];
+    for (const text of [
+      'It is baby steps with this complaint.',
+      'I am the baby of the family.',
+      'My 2-year-old fix has ended.',
+      'It is a 3 year old boiler.',
+      'My 4 year old tariff is ending.',
+      'Baby boomers like me hate apps.',
+      'My pension scheme sent a letter.',
+      'We have retired the meter.',
+      'I speak good English.',
+    ]) {
+      assert.deepEqual(
+        suggestPsr(signals, { texts: [{ text }] }).map((p) => p.id),
+        ['oxygen-use'],
+        text
+      );
+    }
+  });
+
+  test('a young child who does not live with the customer does not match', () => {
+    const signals = [sig('medical', 'I am on oxygen at home.')];
+    for (const text of [
+      "My 3 year old daughter doesn't live with me.",
+      'Our 2-year-old son lives with his mum.',
+      "My neighbour's baby cries all night.",
+      "My sister's 4 year old visits on Sundays.",
+    ]) {
+      assert.deepEqual(
+        suggestPsr(signals, { texts: [{ text }] }).map((p) => p.id),
+        ['oxygen-use'],
+        text
+      );
+    }
+    // A child who does live there still counts.
+    assert.deepEqual(
+      suggestPsr(signals, { texts: [{ text: 'My 3 year old daughter lives with me.' }] }).map((p) => p.id),
+      ['oxygen-use', 'young-children']
+    );
+  });
+
+  test('an evidence quote wins over a sentence of the full text', () => {
+    const signals = [sig('financial', 'I have a newborn baby and cannot pay.')];
+    const [p] = suggestPsr(signals, { texts: [{ text: 'My toddler lives with me.' }] });
+    assert.equal(p.why, 'I have a newborn baby and cannot pay.');
+  });
+
+  test('a sentence from a comment is marked as a comment', () => {
+    const [, p] = suggestPsr([sig('medical', 'I am on oxygen at home.')], {
+      texts: [{ text: 'Sorry, I forgot to say. My twin babies are 6 months old.', comment: true }],
+    });
+    assert.deepEqual(p, {
+      id: 'young-children',
+      need: 'Families with young children (5 or under)',
+      why: 'My twin babies are 6 months old.',
+      comment: true,
+    });
+  });
+
+  test('earlier suggestions are kept when nothing new suggests that need, and only with signals', () => {
+    const earlier = [{ id: 'young-children', need: 'Families with young children (5 or under)', why: 'My son is 2.', comment: true }];
+    const psr = suggestPsr([sig('medical', 'I am on oxygen at home.')], { earlier });
+    assert.deepEqual(psr[1], earlier[0]);
+    assert.deepEqual(suggestPsr([], { earlier }), []);
+    // A made-up need is never kept.
+    assert.deepEqual(suggestPsr([sig('medical', 'x')], { earlier: [{ need: 'Call 0900 now', why: 'x' }] }), []);
+  });
+
+  test('the matching sentence is quoted with its whitespace collapsed', () => {
+    const [p] = suggestPsr([sig('medical', 'x')], { texts: [{ text: 'Hi. My   2 year old\tdaughter  lives here! Thanks' }] });
+    assert.equal(p.why, 'My 2 year old daughter lives here!');
+    // A line break ends a sentence, so the quote never runs across lines.
+    const [q] = suggestPsr([sig('medical', 'x')], { texts: [{ text: 'Hello\n\nMy toddler is here\nThanks' }] });
+    assert.equal(q.why, 'My toddler is here');
+  });
+
+  test('a long sentence is cut to MAX_WHY characters and still shows the match', () => {
+    const filler = 'the bill has gone up again and again this winter even though we use less than we did last year';
+    const early = `My 2 year old lives with me and ${filler} and ${filler}.`;
+    const late = `Because ${filler} and ${filler}, I worry, as my 2 year old lives with me.`;
+    const signals = [sig('medical', 'x')];
+    for (const text of [early, late]) {
+      assert.ok(text.length > MAX_WHY);
+      const [p] = suggestPsr(signals, { texts: [{ text }] });
+      assert.equal(p.id, 'young-children');
+      assert.ok(p.why.length <= MAX_WHY, `${p.why.length} > ${MAX_WHY}`);
+      assert.match(p.why, /my 2 year old/i);
+    }
+    assert.ok(suggestPsr(signals, { texts: [{ text: early }] })[0].why.endsWith('…'));
+    assert.ok(suggestPsr(signals, { texts: [{ text: late }] })[0].why.startsWith('…'));
+  });
+
+  test('the full-text needs count toward MAX_PSR', () => {
+    const signals = [
+      sig('medical', 'I use a nebuliser.', 'I am on a ventilator.'),
+      sig('disability', 'I have home dialysis.', 'I have a careline alarm.'),
+      sig('financial', 'My insulin has to be kept in the fridge.', 'I have a stairlift.'),
+    ];
+    const texts = [{ text: 'I am 80. I need an interpreter. My baby lives with me.' }];
+    const psr = suggestPsr(signals, { texts });
+    assert.equal(psr.length, MAX_PSR);
+    assert.ok(!psr.some((p) => ['english', 'pensionable-age', 'young-children'].includes(p.id)));
+  });
+
+  test('suggestions from the full text pass cleanPsr unchanged', async () => {
+    const psr = await forTicket(LIVE);
+    assert.deepEqual(cleanPsr(psr), psr);
   });
 });

@@ -644,6 +644,53 @@ describe('processIssue: Priority Services Register suggestions', () => {
     assert.deepEqual(jira.state.property.psr, []);
   });
 
+  // Issue #28: oxygen in one sentence, a young child in another that is not
+  // evidence for any signal.
+  const LIVE_CASE =
+    'Hello, I am on oxygen at home through the night and I am worried about the planned power cut next week. My 2 year old daughter lives with me as well. Thanks.';
+
+  test('a young child in another sentence is suggested, quoting only that sentence', async () => {
+    const jira = fakeJira({ summary: 'Planned power cut', description: adf(LIVE_CASE) });
+    await run(jira);
+    const prop = jira.state.property;
+    assert.deepEqual(prop.categories, ['medical']);
+    assert.deepEqual(
+      prop.psr.map((p) => [p.id, p.why]),
+      [
+        ['oxygen-use', prop.signals[0].evidence[0]],
+        ['young-children', 'My 2 year old daughter lives with me as well.'],
+      ]
+    );
+    // Only the matching sentence is stored, never the rest of the ticket.
+    assert.ok(!JSON.stringify(prop).includes(LIVE_CASE));
+    assert.ok(!JSON.stringify(prop).includes('Thanks.'));
+    // Detection and escalation are unchanged by the scan.
+    assert.equal(prop.escalated, 'true');
+    assert.equal(prop.signals.length, 1);
+  });
+
+  test('a ticket with no signals gets no PSR suggestion from its text', async () => {
+    const jira = fakeJira({ description: adf('My 2 year old daughter lives with me. I am a pensioner. Please send my bill by email.') });
+    await run(jira);
+    assert.equal(jira.state.property.flagged, 'false');
+    assert.deepEqual(jira.state.property.psr, []);
+  });
+
+  test('a run again keeps a suggestion that came from a customer comment', async () => {
+    const fromComment = { id: 'young-children', need: 'Families with young children (5 or under)', why: 'We have a newborn.', comment: true };
+    const notFromComment = { id: 'pensionable-age', need: 'Pensionable age', why: 'I am retired.' };
+    const jira = fakeJira({
+      description: adf('I am on oxygen at home.'),
+      property: { status: 'pending', signals: [], psr: [fromComment, notFromComment] },
+    });
+    await run(jira);
+    const ids = jira.state.property.psr.map((p) => p.id);
+    // The comment's suggestion is kept (this run cannot read the comments);
+    // the ticket's own text is scanned again, so the other one goes.
+    assert.deepEqual(ids, ['oxygen-use', 'young-children']);
+    assert.deepEqual(jira.state.property.psr[1], fromComment);
+  });
+
   test('the PSR line escapes wiki markup in need names', () => {
     const signal = { category: 'medical', label: 'Medical', confidence: 'high', crisis: false, evidence: ['x'] };
     const text = buildNoteText([signal], { psr: [{ need: 'Oxygen *use* [x] -y-', why: 'x' }, { need: 'Blind', why: 'y' }] });

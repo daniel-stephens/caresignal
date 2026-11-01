@@ -599,7 +599,15 @@ export const processIssue = async (issueId, options = {}) => {
     signals,
     // Suggested Priority Services Register needs, worked out from the
     // evidence quotes above (see ../detection/psr.js). Never a registration.
-    psr: suggestPsr(signals),
+    // A few needs that no signal covers (young children, pensionable age,
+    // life changes, English) are also looked for in the summary and
+    // description, but only when there is a signal; only the matching
+    // sentence is stored (issue #28). This run cannot see the customer's
+    // comments, so suggestions that came from a comment are kept.
+    psr: suggestPsr(signals, {
+      texts: [{ text: ticket.description }, { text: ticket.summary, summary: true }],
+      earlier: (Array.isArray(prior.psr) ? prior.psr : []).filter((p) => p && p.comment === true),
+    }),
     llmStatus,
     llmError: detection.llmError || null,
     status: flagged ? 'pending' : 'clear',
