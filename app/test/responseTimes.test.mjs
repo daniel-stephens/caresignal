@@ -297,7 +297,10 @@ describe('answers', () => {
       baselineSearched: "2026-10-09 to 2026-10-19 (UTC days, the escalated tickets' dates)",
       baselineCap: BASELINE_CAP,
     });
-    assert.deepEqual(answer.limits, []);
+    // ES-5's comments fail (HTTP 500): said plainly, not hidden.
+    assert.deepEqual(answer.limits, [
+      '1 escalated ticket could not be checked: their comments could not be read (for example a Jira error or no permission) or there were too many to read. They are counted as not checked, not as having no reply.',
+    ]);
     assert.ok(answer.notes.includes(RESPONSE_NOTE));
     assert.ok(answer.notes.includes(BASELINE_NOTE));
     assert.match(RESPONSE_NOTE, /time to decision .* is a different figure/i);
@@ -310,6 +313,36 @@ describe('answers', () => {
     assert.equal(answer.figures.escalated.noReplyYet, 1);
     assert.equal(answer.figures.escalated.medianTimeToFirstResponse, 'no ticket in this sample has a first response yet');
     assert.equal(answer.figures.escalated.p90Minutes, null);
+  });
+
+  test('every comment read fails (HTTP 500): unavailable, never "no first response yet", and limits say so', async () => {
+    const two = [issue('ES-1', '2026-10-10T09:00:00.000Z', property()), issue('ES-3', '2026-10-14T09:00:00.000Z', property())];
+    // No comments for any key: every comment read is HTTP 500.
+    const answer = await actionsFor(fakeJira({ flagged: two, baseline: [BASELINE[0]] })).getResponseTimes({ category: 'bereavement' });
+    for (const g of [answer.figures.escalated, answer.figures.baseline]) {
+      assert.equal(g.responded, 0);
+      assert.equal(g.noReplyYet, 0);
+      assert.equal(g.notChecked, g.tickets);
+      assert.equal(g.medianTimeToFirstResponse, UNAVAILABLE);
+      assert.equal(g.p90TimeToFirstResponse, UNAVAILABLE);
+      assert.equal(g.medianMinutes, null);
+      assert.equal(g.p90Minutes, null);
+    }
+    assert.equal(answer.figures.escalated.tickets, 2);
+    assert.ok(!JSON.stringify(answer).includes('has a first response yet'));
+    assert.ok(answer.limits.includes('2 escalated tickets could not be checked: their comments could not be read (for example a Jira error or no permission) or there were too many to read. They are counted as not checked, not as having no reply.'), answer.limits.join(' | '));
+    assert.ok(answer.limits.some((l) => l.startsWith('1 baseline ticket could not be checked')), answer.limits.join(' | '));
+  });
+
+  test('some checked with no reply and some not checked: the text names both counts', async () => {
+    const two = [issue('ES-1', '2026-10-10T09:00:00.000Z', property()), issue('ES-3', '2026-10-14T09:00:00.000Z', property())];
+    const answer = await actionsFor(fakeJira({ flagged: two, comments: { 'ES-3': [] } })).getResponseTimes({});
+    const e = answer.figures.escalated;
+    assert.equal(e.noReplyYet, 1);
+    assert.equal(e.notChecked, 1);
+    assert.equal(e.medianTimeToFirstResponse, 'no first response in the 1 ticket checked; 1 ticket could not be checked');
+    assert.equal(e.medianMinutes, null);
+    assert.ok(answer.limits.some((l) => l.startsWith('1 escalated ticket could not be checked')));
   });
 
   test('a failed search is "couldn\'t get this figure", never 0', async () => {
@@ -406,7 +439,8 @@ describe('deadline and caps', () => {
     assert.equal(e.tickets, 5);
     assert.ok(e.notChecked >= 1);
     assert.equal(e.tickets, e.responded + e.noReplyYet + e.notChecked);
-    assert.ok(answer.limits.some((l) => /escalated tickets? (was|were) not checked because CareSignal reached its time limit \(20 seconds\)/.test(l)), answer.limits.join(' | '));
+    assert.ok(answer.limits.some((l) => /escalated tickets? (was|were) not checked because CareSignal reached its time limit for the escalated tickets \(11 seconds\)/.test(l)), answer.limits.join(' | '));
+    assert.ok(!answer.limits.some((l) => l.includes('(20 seconds)') && l.includes('escalated')), answer.limits.join(' | '));
     // The baseline still had its own time.
     assert.equal(answer.figures.baseline.tickets, 3);
     assert.equal(answer.figures.baseline.notChecked, 0);
@@ -428,7 +462,9 @@ describe('deadline and caps', () => {
     assert.equal(answer.figures.escalated.responded, 1);
     assert.equal(answer.figures.baseline.tickets, 100);
     assert.equal(answer.figures.baseline.notChecked, 100);
-    assert.equal(answer.figures.baseline.medianTimeToFirstResponse, 'no ticket in this sample has a first response yet');
+    // None could be checked: unavailable, never "no first response yet".
+    assert.equal(answer.figures.baseline.medianTimeToFirstResponse, UNAVAILABLE);
+    assert.equal(answer.figures.baseline.medianMinutes, null);
     assert.ok(answer.limits.some((l) => l.startsWith('CareSignal reached its time limit (20 seconds) before it had read every baseline ticket')));
     assert.ok(answer.limits.some((l) => l.startsWith('100 baseline tickets were not checked')));
   });
@@ -443,7 +479,7 @@ describe('deadline and caps', () => {
     });
     const answer = await actionsFor(jira, { now: () => t }).getResponseTimes({ projectKey: 'ES' });
     assert.equal(answer.figures.escalated.tickets, 0);
-    assert.ok(answer.limits.some((l) => l.includes('before it had read every flagged ticket') && l.includes('0 flagged tickets')));
+    assert.ok(answer.limits.some((l) => l.includes('before it had read every flagged ticket') && l.includes('0 flagged tickets') && l.includes('(11 seconds)')));
   });
 
   test('a capped sample is never silent', async () => {

@@ -66,7 +66,7 @@ export const UNAVAILABLE = "couldn't get this figure (the query failed; try agai
 export const COUNTS_NOTE =
   'Counts are approximate and include only tickets the person asking can see. A ticket counts in a period when it was created in that period.';
 export const MEDIAN_NOTE =
-  "The median time to decision runs from the ticket being created to an agent's Confirm or Dismiss in CareSignal, for decided tickets only (at most the 200 most recent). Tickets still pending are not in it. CareSignal does not track time to first response.";
+  "The median time to decision runs from the ticket being created to an agent's Confirm or Dismiss in CareSignal, for decided tickets only (at most the 200 most recent). Tickets still pending are not in it. This is not time to first response; get-response-times gives that.";
 export const RESPONSE_NOTE =
   "Time to first response runs from the ticket being created to the first public comment by someone who is not the reporter, not a portal customer and not an app. Internal notes, including CareSignal's own, never count. The median and the 90th percentile cover tickets with a response only; tickets with no reply yet and tickets not checked are counted apart. These are the rules of the CareSignal report page. The time to decision (Confirm or Dismiss) is a different figure.";
 export const BASELINE_NOTE =
@@ -265,7 +265,8 @@ const readScope = (payload, { withPeriod = true } = {}) => {
 //     time is shared: the escalated tickets until RESPONSE_ESCALATED_MS
 //     after the start, the baseline until RESPONSE_DEADLINE_MS. After each
 //     deadline no new Jira call is started, so the answer comes back about
-//     RESPONSE_DEADLINE_MS after the start, plus one request in flight.
+//     RESPONSE_DEADLINE_MS after the start, plus the reads already in
+//     flight (at most RESPONSE_CONCURRENCY comment reads at once).
 //
 // Time limits (Forge docs checked 1 Nov 2026): the "Invocation limits" page
 // gives 55 s for "web trigger, action and rovo:agentConnector modules" and
@@ -279,6 +280,7 @@ const readScope = (payload, { withPeriod = true } = {}) => {
 export const RESPONSE_ESCALATED_MS = 11000;
 export const RESPONSE_DEADLINE_MS = 20000;
 const RESPONSE_DEADLINE_SECONDS = RESPONSE_DEADLINE_MS / 1000;
+const RESPONSE_ESCALATED_SECONDS = RESPONSE_ESCALATED_MS / 1000;
 
 /**
  * The calendar dates (UTC) that "the last N days" covers, as a checked
@@ -291,14 +293,23 @@ export const lastDaysPeriod = (days, nowMs) => {
   return checkPeriod({ from: addDays(to, -days), to }).period;
 };
 
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
 // One group's figures (from responseFigures) for an answer. The durations
 // use the report page's words ("3 h 5 min"); `medianMinutes` and
 // `p90Minutes` are the same values as numbers. With nothing to measure the
-// duration says why, never 0.
+// duration says why, never 0. "No first response yet" is said only when
+// every ticket was checked: a ticket whose comments could not be read is
+// not checked, and a sample where none could be checked is UNAVAILABLE.
 const groupAnswer = (figures) => {
   let why = null;
   if (figures.tickets === 0) why = 'no tickets in this sample';
-  else if (figures.responded === 0) why = 'no ticket in this sample has a first response yet';
+  else if (figures.responded === 0) {
+    if (figures.notChecked === 0) why = 'no ticket in this sample has a first response yet';
+    else if (figures.notChecked >= figures.tickets) why = UNAVAILABLE;
+    else
+      why = `no first response in the ${plural(figures.noResponse, 'ticket', 'tickets')} checked; ${plural(figures.notChecked, 'ticket', 'tickets')} could not be checked`;
+  }
   const words = (minutes) => why || minutesWords(minutes) || UNAVAILABLE;
   return {
     tickets: figures.tickets,
@@ -312,15 +323,14 @@ const groupAnswer = (figures) => {
   };
 };
 
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 const datesText = (span) => (span ? `${span.from} to ${span.to}` : null);
 
 // Plain sentences for every cap and cut-off, so the agent can pass them on.
-const limitsOf = ({ flagged, escalatedTimedOut, baseline, readCount }) => {
+const limitsOf = ({ flagged, escalatedTimedOut, escalated, baseline, readCount }) => {
   const limits = [];
   if (flagged && flagged.timedOut) {
     limits.push(
-      `CareSignal reached its time limit (${RESPONSE_DEADLINE_SECONDS} seconds) before it had read every flagged ticket in the period, so the escalated figures come only from the ${plural(readCount, 'flagged ticket', 'flagged tickets')} it read, the oldest first.`
+      `CareSignal reached its time limit for the escalated tickets (${RESPONSE_ESCALATED_SECONDS} seconds) before it had read every flagged ticket in the period, so the escalated figures come only from the ${plural(readCount, 'flagged ticket', 'flagged tickets')} it read, the oldest first.`
     );
   } else if (flagged && flagged.capped) {
     limits.push(
@@ -329,7 +339,13 @@ const limitsOf = ({ flagged, escalatedTimedOut, baseline, readCount }) => {
   }
   if (escalatedTimedOut > 0) {
     limits.push(
-      `${plural(escalatedTimedOut, 'escalated ticket was', 'escalated tickets were')} not checked because CareSignal reached its time limit (${RESPONSE_DEADLINE_SECONDS} seconds); they are counted as not checked.`
+      `${plural(escalatedTimedOut, 'escalated ticket was', 'escalated tickets were')} not checked because CareSignal reached its time limit for the escalated tickets (${RESPONSE_ESCALATED_SECONDS} seconds); they are counted as not checked.`
+    );
+  }
+  const escalatedOther = escalated && typeof escalated === 'object' ? escalated.notChecked - escalatedTimedOut : 0;
+  if (escalatedOther > 0) {
+    limits.push(
+      `${plural(escalatedOther, 'escalated ticket', 'escalated tickets')} could not be checked: their comments could not be read (for example a Jira error or no permission) or there were too many to read. They are counted as not checked, not as having no reply.`
     );
   }
   if (baseline && baseline.searchTimedOut) {
@@ -342,6 +358,12 @@ const limitsOf = ({ flagged, escalatedTimedOut, baseline, readCount }) => {
   if (baseline && baseline.timedOut > 0) {
     limits.push(
       `${plural(baseline.timedOut, 'baseline ticket was', 'baseline tickets were')} not checked because CareSignal reached its time limit (${RESPONSE_DEADLINE_SECONDS} seconds); they are counted as not checked.`
+    );
+  }
+  const baselineOther = baseline ? baseline.notChecked - (baseline.timedOut || 0) : 0;
+  if (baselineOther > 0) {
+    limits.push(
+      `${plural(baselineOther, 'baseline ticket', 'baseline tickets')} could not be checked: their comments could not be read (for example a Jira error or no permission) or there were too many to read. They are counted as not checked, not as having no reply.`
     );
   }
   return limits;
@@ -549,6 +571,7 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
       limits: limitsOf({
         flagged: sample && sample.flagged,
         escalatedTimedOut,
+        escalated,
         baseline: baseline && baseline.figures,
         readCount: sample ? sample.facts.length : 0,
       }),

@@ -319,7 +319,9 @@ describe('answers', () => {
       medianFromLatest200Only: false,
     });
     assert.deepEqual(answer.notes, [COUNTS_NOTE, MEDIAN_NOTE]);
-    assert.match(MEDIAN_NOTE, /does not track time to first response/);
+    // Not "first response is not tracked": get-response-times gives it.
+    assert.match(MEDIAN_NOTE, /This is not time to first response; get-response-times gives that\./);
+    assert.doesNotMatch(MEDIAN_NOTE, /does not track/);
   });
 
   test('get-category-stats: no decided tickets', async () => {
