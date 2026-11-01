@@ -14,6 +14,7 @@ import {
   checkPeriod,
   dateWords,
   lastFullMonth,
+  minutesWords,
   monthPeriod,
   periodWords,
 } from '../shared/report.js';
@@ -115,13 +116,7 @@ export const countText = (value) => (isCount(value) ? String(value) : MISSING);
 export const countShareText = (count, share) => (isCount(count) && isCount(share) ? `${count} (${share}%)` : countText(count));
 
 /** Whole minutes as "45 min", "3 h 5 min" or "2 days 4 h"; MISSING for null. */
-export const minutesText = (minutes) => {
-  if (!isCount(minutes)) return MISSING;
-  if (minutes < 60) return `${minutes} min`;
-  if (minutes < 48 * 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-  const days = Math.floor(minutes / (24 * 60));
-  return `${days} days ${Math.floor((minutes % (24 * 60)) / 60)} h`;
-};
+export const minutesText = (minutes) => minutesWords(minutes) ?? MISSING;
 
 /** "25%", or MISSING. */
 export const percentText = (value) => (isCount(value) ? `${value}%` : MISSING);

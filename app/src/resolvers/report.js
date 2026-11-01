@@ -43,16 +43,11 @@
 // only echoed back for the page and the CSV, after cleanTimeZone: Jira uses
 // the viewer's own profile time zone for the dates, whatever we send.
 
-import { createReportSource, reportScope, FLAGGED_CAP, BASELINE_CAP, REPORT_DEADLINE_MS } from '../report/source.js';
-import {
-  ticketFacts,
-  ticketRow,
-  reviewFigures,
-  actionFigures,
-  escalatedResponseFigures,
-  responseFigures,
-  sharePercent,
-} from '../report/figures.js';
+import { createReportSource, reportScope, FLAGGED_CAP, REPORT_DEADLINE_MS } from '../report/source.js';
+import { ticketRow, reviewFigures, actionFigures, escalatedResponseFigures, sharePercent } from '../report/figures.js';
+// The flagged and baseline reads are shared with the Rovo action and MCP
+// tool for response times (issue #54), so both give the same figures.
+import { readFlaggedFacts, readBaselineFigures } from '../report/responses.js';
 import { CATEGORY_KEYS } from './dashboard.js';
 import { CATEGORIES } from '../detection/rules.js';
 import { psrNeedsFor } from '../detection/psr.js';
@@ -172,9 +167,8 @@ export const createReportResolvers = ({
     }
     const psrNeeds = psrNeedsFor(settings.preset);
 
-    const [counts, flagged] = await Promise.all([source.counts(input.scope), source.flaggedTickets(input.scope)]);
-    const facts = flagged ? flagged.issues.map((issue) => ticketFacts(issue, { psrNeeds })).filter(Boolean) : [];
-    const read = flagged ? facts.map((f) => flagged.issues.find((i) => i && i.key === f.key)) : [];
+    const [counts, sample] = await Promise.all([source.counts(input.scope), readFlaggedFacts(source, input.scope, { psrNeeds })]);
+    const { flagged = null, facts = [], read = [] } = sample || {};
     const { responses, timedOut } = flagged ? await source.firstResponses(read) : { responses: new Map(), timedOut: 0 };
 
     const category = (key) => ({
@@ -242,30 +236,22 @@ export const createReportResolvers = ({
     // The escalated sample's dates, inside the period; else the whole period.
     const searched = subPeriod(input.period, { from: payload.baselineFrom, to: payload.baselineTo });
     const scope = reportScope(input.projectKey, periodJql(searched));
-    const baseline = await source.baselineTickets(scope);
+    // The figures, the cap, and what the deadline cut short (tickets whose
+    // comments were not read, and whether the search itself stopped early).
+    const baseline = await readBaselineFigures(source, scope);
     if (!baseline) return { ok: true, scope: scopeOf(input), baseline: null };
-    const { responses, timedOut } = await source.firstResponses(baseline.issues);
     const out = {
       ok: true,
       scope: scopeOf(input),
       baseline: {
-        ...responseFigures([...responses.values()]),
-        capped: baseline.capped,
-        cap: BASELINE_CAP,
-        // Tickets the deadline cut short: comments not read, plus whether
-        // the search itself stopped early.
-        timedOut,
-        searchTimedOut: baseline.timedOut,
+        ...baseline.figures,
         budgetSeconds: DEADLINE_SECONDS,
         // The dates searched, and the dates the tickets read were created on.
         searched: { from: searched.from, to: searched.to },
         // True when the search used the escalated sample's dates (subPeriod
         // hands back the period itself when it did not).
         matchesSample: searched !== input.period,
-        span: dateSpan(
-          baseline.issues.map((issue) => issue && issue.fields && issue.fields.created),
-          input.timeZone
-        ),
+        span: dateSpan(baseline.created, input.timeZone),
       },
     };
     await keepBaseline(req, out);

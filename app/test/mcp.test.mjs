@@ -17,7 +17,7 @@ import { PROPERTY_KEY } from '../src/processing/processIssue.js';
 import * as rovoEntry from '../src/rovo/index.js';
 
 const NOW = Date.parse('2026-11-01T12:00:00.000Z');
-const TOOL_NAMES = ['caresignal_overview', 'caresignal_category_stats', 'caresignal_review_backlog'];
+const TOOL_NAMES = ['caresignal_overview', 'caresignal_category_stats', 'caresignal_review_backlog', 'caresignal_response_times'];
 
 const response = (status, body) => ({
   ok: status >= 200 && status < 300,
@@ -123,7 +123,7 @@ describe('manifest: the rovo:mcp module and its tools', () => {
   const [agent] = manifest.modules['rovo:agent'];
   const entrySource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
 
-  test('one MCP server listing the three tools, within the documented limits', () => {
+  test('one MCP server listing the four tools, within the documented limits', () => {
     assert.equal(manifest.modules['rovo:mcp'].length, 1);
     assert.match(mcp.key, /^[a-zA-Z0-9_-]+$/);
     assert.ok(mcp.name.length > 0 && mcp.name.length <= 30);
@@ -159,11 +159,18 @@ describe('manifest: the rovo:mcp module and its tools', () => {
     const overview = actions.caresignal_overview.inputs;
     const category = actions.caresignal_category_stats.inputs;
     const backlog = actions.caresignal_review_backlog.inputs;
+    const responseTimes = actions.caresignal_response_times.inputs;
     assert.deepEqual(Object.keys(overview), ['period', 'projectKey']);
+    assert.deepEqual(Object.keys(responseTimes), ['category', 'period', 'projectKey']);
+    // The category is optional for response times: without one, all
+    // escalated tickets.
+    assert.equal(responseTimes.category.type, 'string');
+    assert.equal(responseTimes.category.required, false);
+    for (const key of CATEGORY_KEYS) assert.match(responseTimes.category.description, new RegExp(`\\b${key}\\b`));
     assert.deepEqual(Object.keys(category), ['category', 'period', 'projectKey']);
     assert.deepEqual(Object.keys(backlog), ['projectKey']);
 
-    for (const period of [overview.period, category.period]) {
+    for (const period of [overview.period, category.period, responseTimes.period]) {
       assert.equal(period.type, 'integer');
       assert.equal(period.required, false);
       assert.match(period.description, new RegExp(`${PERIODS.slice(0, -1).join(', ')} or ${PERIODS.at(-1)} \\(as a number\\), default 30`));
@@ -172,7 +179,7 @@ describe('manifest: the rovo:mcp module and its tools', () => {
     assert.equal(category.category.type, 'string');
     assert.equal(category.category.required, true);
     for (const key of CATEGORY_KEYS) assert.match(category.category.description, new RegExp(`\\b${key}\\b`));
-    for (const projectKey of [overview.projectKey, category.projectKey, backlog.projectKey]) {
+    for (const projectKey of [overview.projectKey, category.projectKey, backlog.projectKey, responseTimes.projectKey]) {
       assert.equal(projectKey.type, 'string');
       assert.equal(projectKey.required, false);
       assert.match(projectKey.description, /uppercase letter followed by uppercase letters, digits or underscores/);
@@ -180,10 +187,10 @@ describe('manifest: the rovo:mcp module and its tools', () => {
     }
   });
 
-  test('the Rovo agent keeps its own three actions; no new scope; nothing remote', () => {
-    assert.deepEqual(agent.actions, ['get-overview', 'get-category-stats', 'get-review-backlog']);
+  test('the Rovo agent keeps its own four actions; no new scope; nothing remote', () => {
+    assert.deepEqual(agent.actions, ['get-overview', 'get-category-stats', 'get-review-backlog', 'get-response-times']);
     assert.deepEqual(Object.keys(actions).sort(), [...agent.actions, ...TOOL_NAMES].sort());
-    assert.deepEqual(manifest.permissions.scopes, ['read:jira-work', 'write:jira-work', 'write:servicedesk-request', 'storage:app']);
+    assert.deepEqual(manifest.permissions.scopes, ['read:jira-work', 'write:jira-work', 'write:servicedesk-request', 'storage:app', 'report:personal-data']); // report:personal-data from #44
     assert.equal(manifest.remotes, undefined);
     assert.equal(manifest.permissions.external, undefined);
   });
@@ -372,6 +379,9 @@ describe('parity with the Rovo actions', () => {
     ['caresignal_category_stats', 'getCategoryStats', { category: 'medical', period: 90 }],
     ['caresignal_review_backlog', 'getReviewBacklog', { projectKey: 'ES' }],
     ['caresignal_review_backlog', 'getReviewBacklog', {}],
+    ['caresignal_response_times', 'getResponseTimes', { category: 'bereavement', projectKey: 'ES', period: 30 }],
+    ['caresignal_response_times', 'getResponseTimes', { period: 7 }],
+    ['caresignal_response_times', 'getResponseTimes', { category: 'grief' }],
     ['caresignal_overview', 'getOverview', { period: 14 }],
     ['caresignal_category_stats', 'getCategoryStats', { category: 'grief' }],
   ];
@@ -425,7 +435,12 @@ describe('data minimisation', () => {
       const keys = allKeys(answer);
       for (const key of FORBIDDEN_KEYS) assert.ok(!keys.has(key), `${tool}: ${key}`);
     }
-    // The searches never ask Jira for ticket text either.
-    for (const c of jira.calls.filter((x) => x.path === SEARCH_PATH)) assert.deepEqual(c.body.fields, ['created']);
+    // The searches never ask Jira for ticket text either: `created` only,
+    // plus `reporter` for the response-times searches (the first-response
+    // rules need the reporter's accountId; it is never returned).
+    for (const c of jira.calls.filter((x) => x.path === SEARCH_PATH)) {
+      const expected = c.body.jql.includes('ORDER BY created ASC') && !c.body.jql.includes('caresignalStatus') ? ['created', 'reporter'] : ['created'];
+      assert.deepEqual(c.body.fields, expected, c.body.jql);
+    }
   });
 });

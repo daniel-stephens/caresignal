@@ -1,8 +1,8 @@
 // Forge resolver for the CareSignal agent panel and the dashboard gadget
 // (see manifest.yml).
 //
-// getPanel, decide, getHistory, getDashboard, getDashboardMedian, getSettings
-// and saveSettings run every Jira call as the signed-in user (`asUser()`), so
+// getPanel, decide, getHistory, getDashboard, getDashboardMedian, getSettings,
+// saveSettings and the "Get started" resolvers (issue #56) run every Jira call as the signed-in user (`asUser()`), so
 // Jira's own permission checks apply. check
 // proves the agent may edit the ticket (as the user) and then runs
 // processIssue as the app, like the issue-created trigger. The logic lives in
@@ -16,6 +16,8 @@ import { createHistoryResolver } from './history.js';
 import { createDashboardResolver, createDashboardMedianResolver } from './dashboard.js';
 import { kvs as forgeKvs } from '@forge/kvs';
 import { createSettingsResolvers } from './settings.js';
+import { createGetStartedResolvers } from './getStarted.js';
+import { backfillQueue } from '../backfill/index.js';
 import { createReportResolvers } from './report.js';
 import { loadSettings as loadStoredSettings } from '../settings/store.js';
 import { createPortalResolvers, createCustomerPreferencesResolver } from './preferences.js';
@@ -117,6 +119,24 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   });
   resolver.define('getSettings', settings.getSettings);
   resolver.define('saveSettings', settings.saveSettings);
+  // The "Get started" section of the same page (issue #56): health checks
+  // and "Check recent tickets". Admins only, checked the same way; the
+  // backfill itself runs on a Forge queue (see ../backfill/run.js).
+  const getStarted = createGetStartedResolvers({
+    requestJira: deps.requestJira || userRequester(),
+    // As the app only to read the app user's time zone (issue #56 review).
+    appRequestJira: deps.appRequestJira || appRequester(),
+    kvs: deps.kvs || forgeKvs,
+    queue: deps.backfillQueue || backfillQueue,
+    loadSettings,
+    logger: deps.logger || console,
+  });
+  resolver.define('getGetStarted', getStarted.getGetStarted);
+  resolver.define('getBackfill', getStarted.getBackfill);
+  resolver.define('previewBackfill', getStarted.previewBackfill);
+  resolver.define('startBackfill', getStarted.startBackfill);
+  resolver.define('stopBackfill', getStarted.stopBackfill);
+  resolver.define('resumeBackfill', getStarted.resumeBackfill);
   // The reporter's own support preferences (issue #38), read-only, for the
   // top of the panel. The reporter is read as the agent; see ./preferences.js.
   resolver.define(

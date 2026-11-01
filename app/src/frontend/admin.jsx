@@ -53,6 +53,7 @@ import {
   auditRows,
 } from './settingsView.js';
 import { formatDateTime } from './view.js';
+import { GetStarted } from './GetStarted.jsx';
 
 // Call a resolver and always get { ok, ... } back, even if invoke rejects.
 const call = async (name, payload) => {
@@ -282,11 +283,18 @@ const App = () => {
   }
 
   // No page heading: Jira already shows the module title ("CareSignal
-  // settings", PAGE_TITLE) at the top of an admin page.
+  // settings", PAGE_TITLE) at the top of an admin page. The two sections
+  // have their own headings.
+  // "Get started" (issue #56) comes first: it loads on its own, so the
+  // settings form never waits for the health checks.
   return (
-    <Stack space="space.300">
-      <Text>{PAGE_INTRO}</Text>
-      {body}
+    <Stack space="space.500">
+      <GetStarted />
+      <Stack space="space.300">
+        <Heading size="medium">Settings</Heading>
+        <Text>{PAGE_INTRO}</Text>
+        {body}
+      </Stack>
     </Stack>
   );
 };

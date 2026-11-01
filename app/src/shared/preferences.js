@@ -31,31 +31,26 @@
 // text.
 
 import { PRESETS } from './settings.js';
+import { isStorableAccountId } from './accountId.js';
 
 export const PREFERENCES_VERSION = 1;
 
 // The KVS key prefix. One record per person, keyed by their Atlassian
 // accountId. KVS keys must match /^(?!\s+$)[a-zA-Z0-9:._\s-#]+$/ and be at
 // most 500 characters (Forge "KVS and Custom Entity Store limits"); an
-// accountId that passes ACCOUNT_ID below always fits.
+// accountId that passes ACCOUNT_ID (./accountId.js) always fits.
 export const KEY_PREFIX = 'caresignal-preferences:';
 
-// Atlassian accountIds only use these characters (for example
-// "712020:3f2a1b4c-..." or "qm:..."), the same allow-list as
-// ../resolvers/history.js.
-export const ACCOUNT_ID = /^[A-Za-z0-9:_-]{1,128}$/;
-
-// Forge gives every anonymous visitor the same accountId, "unidentified"
-// (Forge docs, "Access to Forge apps for unlicensed JSM users"). Storing
-// under it would share one record between strangers, so it is refused.
-export const ANONYMOUS_ACCOUNT_ID = 'unidentified';
+// Which accountIds may be stored: the usual shape, never the shared
+// anonymous "unidentified" or Jira's "unknown" (./accountId.js).
+export { ACCOUNT_ID, ANONYMOUS_ACCOUNT_ID, UNKNOWN_ACCOUNT_ID } from './accountId.js';
 
 /**
  * The KVS key for this accountId, or null when the accountId is missing,
- * anonymous or not of the usual shape. Callers treat null as "not signed in".
+ * anonymous ("unidentified"), "unknown" or not of the usual shape. Callers treat null as "not signed in".
  */
 export const preferencesKey = (accountId) => {
-  if (typeof accountId !== 'string' || accountId === ANONYMOUS_ACCOUNT_ID || !ACCOUNT_ID.test(accountId)) return null;
+  if (!isStorableAccountId(accountId)) return null;
   return `${KEY_PREFIX}${accountId}`;
 };
 

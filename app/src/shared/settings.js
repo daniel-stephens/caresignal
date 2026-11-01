@@ -12,6 +12,8 @@
 // comments, show customer history). Until an admin saves something, nothing
 // changes. A reader that cannot load the settings uses these defaults too.
 
+import { isStorableAccountId } from './accountId.js';
+
 // Bump when the stored shape changes, and teach normaliseSettings to read the
 // older shape.
 export const SETTINGS_VERSION = 1;
@@ -255,7 +257,8 @@ export const auditEntry = ({ before, after, accountId, at }) => {
   const fields = changedFields(a, b);
   return {
     at,
-    by: typeof accountId === 'string' ? accountId : null,
+    // Never "unknown" or "unidentified" (./accountId.js).
+    by: isStorableAccountId(accountId) ? accountId : null,
     fields,
     changes: fields.map((field) => (TEXT_FIELDS.includes(field) ? { field } : { field, from: a[field], to: b[field] })),
   };

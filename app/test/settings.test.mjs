@@ -287,6 +287,17 @@ describe('settings store (KVS)', () => {
     assert.ok(logger.lines.some((l) => /settings version 2 read as version 1/.test(l)));
   });
 
+  test('save: never stores the accountIds "unknown" or "unidentified" (#44)', async () => {
+    for (const accountId of ['unknown', 'unidentified']) {
+      const kvs = fakeKvs();
+      const input = settingsWith({ preset: 'finance' });
+      const result = await saveSettings({ kvs, logger: quiet(), input, revision: 0, accountId, now: NOW });
+      assert.equal(result.ok, true);
+      assert.equal(kvs.data[SETTINGS_KEY].updatedBy, null);
+      assert.equal(kvs.data[AUDIT_KEY][0].by, null);
+    }
+  });
+
   test('save: writes the settings and the log in one transaction', async () => {
     const kvs = fakeKvs();
     const input = settingsWith({ preset: 'finance', showHistory: false });

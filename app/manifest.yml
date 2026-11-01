@@ -124,12 +124,38 @@ modules:
       resolver:
         function: resolver
       title: CareSignal settings
+  # "Check recent tickets" on the settings page (issue #56): a queue, so a
+  # run of up to 100 tickets is not bound by a resolver's 25 seconds. The
+  # startBackfill resolver (admins only) pushes one event; the worker checks
+  # tickets for up to 2 minutes, saves its place in KVS and pushes the next
+  # event. Module syntax from the Forge "Async events API" page (Sep 1,
+  # 2026): a consumer names its queue and a function directly. Scopes: none
+  # added (async events need none; the worker uses read:jira-work and
+  # write:jira-work as the app, like the trigger, and storage:app).
+  consumer:
+    - key: caresignal-backfill-consumer
+      queue: caresignal-backfill
+      function: backfill-worker
+    # Personal data reporting (issue #44): a cycle that runs out of time, or
+    # a page to retry after a 429 or 5xx, pushes its KVS cursor onto this
+    # queue (Forge async events) and this consumer carries on from it.
+    - key: caresignal-privacy-continue
+      queue: caresignal-privacy
+      function: privacy-continue
+    # Audit log retention (issue #55): a purge that runs out of time, or
+    # still finds expired entries, pushes the next step onto this queue and
+    # this consumer carries on, so a backlog never builds up.
+    - key: caresignal-audit-purge-consumer
+      queue: caresignal-audit-purge
+      function: audit-purge-continue
 
   # Rovo agent for team leads and vulnerability champions (issue #42). It
   # answers questions such as "How many bereavement cases did we receive this
-  # month, and how fast did we respond?" from the three actions below, which
+  # month, and how fast did we respond?" from the four actions below. Three
   # give the same figures as the overview gadget (they reuse its queries; see
-  # src/rovo/insights.js). Counts, ticket keys and durations only.
+  # src/rovo/insights.js); get-response-times (issue #54) gives the
+  # compliance report's time to first response against its baseline (it
+  # reuses the report's code). Counts, ticket keys and durations only.
   #
   # Module syntax checked in the Forge rovo:agent and action references
   # (Nov 1, 2026): `name` at most 30 characters; `prompt` a string;
@@ -142,7 +168,7 @@ modules:
   rovo:agent:
     - key: caresignal-insights
       name: CareSignal Insights
-      description: Answers team leads' questions about vulnerable-customer signals in service desk tickets, such as how many bereavement cases came in this month and how quickly they were reviewed. Counts, ticket keys and durations only.
+      description: Answers team leads' questions about vulnerable-customer signals in service desk tickets, such as how many bereavement cases came in this month and how quickly the team first responded. Counts, ticket keys and durations only.
       prompt: |
         You are CareSignal Insights. You help team leads and vulnerability champions in a Jira Service Management team understand how their service desk handles customers in vulnerable situations. CareSignal is an app that flags tickets with vulnerability signals in six categories: medical (serious illness or medical dependency), bereavement, financial (financial hardship), disability, abuse (abuse or coercion) and scams (confusion or scams). Agents then confirm or dismiss each flag.
 
@@ -156,14 +182,22 @@ modules:
 
         Choosing an action
         - get-overview: flagged, escalated and crisis counts, flagged tickets by category, the review status (pending, confirmed, dismissed) and the dismiss rate.
-        - get-category-stats: one category's flagged count and median time to decision. Use it for questions about one category, such as "how many bereavement cases" or "how fast did we respond to bereavement cases".
+        - get-category-stats: one category's flagged count and median time to decision. Use it for questions about one category, such as "how many bereavement cases".
+        - get-response-times: time to first response for escalated tickets (all, or one category), median and 90th percentile, against the baseline of tickets CareSignal checked and did not flag on the same dates, with how many tickets had no reply yet or were not checked. Use it for "how fast did we respond", "how quickly did we reply" or "response time". For a question about one category, pass that category.
         - get-review-backlog: escalated tickets still waiting for review, and the oldest one's key and age. This covers tickets created in the last 12 months, whatever period the user names; say so.
+        - A question with two parts, such as "How many bereavement cases did we receive this month, and how fast did we respond?", needs two actions: get-category-stats for the count and get-response-times with the same category and period for the response. Answer both parts.
         - Period: pass the user's words as `period`, such as "this week", "this month", "last month", "this quarter", "last 90 days", or 7, 30 or 90. CareSignal supports the last 7, 30 or 90 days only. "This week" and "last week" are 7 days, "this month" and "last month" are 30 days, "this quarter", "last quarter" and "last 3 months" are 90 days. If the user asks for another period (for example "today", "this year" or a date range), say that CareSignal counts the last 7, 30 or 90 days, and offer the nearest one. With no period, leave it out (30 days).
         - Project: pass a Jira project key (for example ES) as `projectKey` when the user names a project. Leave it out for every service desk project the user can see.
 
+        Time to first response
+        - "How fast did we respond" means time to first response: the time from a ticket being created to the first public reply by an agent. Give the escalated median (and the 90th percentile if useful) from get-response-times, next to the baseline median, and say how many tickets each covers (`tickets`, `responded`, `noReplyYet`, `notChecked`).
+        - Time to decision (from get-category-stats: ticket created to the agent's Confirm or Dismiss of CareSignal's flag) is a different figure. Give it only as a separate figure, named as time to decision, never as the response time.
+        - If `limits` has anything, say it plainly: the sample was capped or CareSignal ran out of time, so the figures cover only part of the period.
+        - If a duration is text such as "no ticket in this sample has a first response yet", say that. Never estimate a time.
+
         What CareSignal does not track (say so plainly)
-        - Time to first response, or any reply time. The nearest figure is the median time to decision: from the ticket being created to an agent confirming or dismissing CareSignal's flag. When asked "how fast did we respond", give that figure, call it the time to decision, and say that time to first response, for escalated tickets against tickets CareSignal checked and did not flag, is on the "CareSignal report" page in the service project's sidebar. Do not estimate a first response time.
-        - Outcomes for the customer, resolution times, or which agent handled a ticket.
+        - Resolution times, or any reply time other than the first response.
+        - Outcomes for the customer, or which agent handled a ticket.
         - The audit trail or history of decisions over time. CareSignal keeps an audit log, but you cannot read it; saved reports are on the "CareSignal report" page.
 
         Privacy rules
@@ -181,8 +215,10 @@ modules:
         - get-overview
         - get-category-stats
         - get-review-backlog
-  # The agent's actions (issue #42). Each runs as the person asking Rovo
-  # (`asUser()`), like the gadget, so it only counts tickets they can browse.
+        - get-response-times
+  # The agent's actions (issue #42; get-response-times is issue #54). Each
+  # runs as the person asking Rovo (`asUser()`), like the gadget, so it only
+  # counts tickets they can browse.
   # `actionVerb: GET`, because they only read. Every input is optional
   # (`required: false`) and checked in src/rovo/insights.js: a missing
   # category or a bad key, period or category gets a plain error message.
@@ -237,8 +273,34 @@ modules:
           type: string
           required: false
           description: A Jira project key, such as ES. Leave it out for every service desk project the user can see.
-    # The MCP tools (issue #47), listed in the `rovo:mcp` module below. Same
-    # figures as the three actions above, from the same code
+    # Time to first response (issue #54), from the compliance report's code
+    # (src/report/), for escalated tickets against the unflagged baseline.
+    # It reads comments (one call per ticket), so it has its own deadline
+    # inside the Forge time limit; see "Response times" in
+    # src/rovo/insights.js. Same scope as the others: read:jira-work.
+    - key: get-response-times
+      name: Get CareSignal response times
+      function: rovo-response-times
+      actionVerb: GET
+      description: Time to first response (median and 90th percentile) for escalated tickets, optionally in one category, against unflagged tickets on the same dates, for a period and, optionally, one project. Counts and durations only.
+      inputs:
+        category:
+          title: Category
+          type: string
+          required: false
+          description: Optional. One of medical, bereavement, financial, disability, abuse or scams. Leave it out for all escalated tickets.
+        period:
+          title: Period
+          type: string
+          required: false
+          description: The period, as the user said it, such as "this week", "this month", "last month", "this quarter", or 7, 30 or 90 (days). CareSignal counts the last 7, 30 or 90 days. Leave it out for 30 days.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key, such as ES. Leave it out for every service desk project the user can see.
+    # The MCP tools (issues #47 and #54), listed in the `rovo:mcp` module
+    # below. Same figures as the four actions above, from the same code
     # (src/rovo/mcp.js wraps src/rovo/insights.js), as the person calling
     # the tool. They are separate actions so that their descriptions and
     # inputs can be written for any MCP client's model, not only for the
@@ -294,7 +356,28 @@ modules:
           type: string
           required: false
           description: A Jira project key, an uppercase letter followed by uppercase letters, digits or underscores, such as ES or SUPPORT. Not a project name or ID. Leave it out for every service desk project the caller can see.
-  # MCP server (issue #47): exposes the three caresignal_* actions above as
+    - key: caresignal_response_times
+      name: CareSignal response times
+      function: mcp-response-times
+      actionVerb: GET
+      description: "Read-only. Time to first response (median, p90) for escalated CareSignal tickets created in the last 7, 30 or 90 days, optionally one category, against unflagged tickets on the same dates. JSON with scope, sample and limits. Never 0 for a failure."
+      inputs:
+        category:
+          title: Category
+          type: string
+          required: false
+          description: Optional. Exactly one of medical, bereavement, financial, disability, abuse or scams (lowercase key). Leave it out for all escalated tickets.
+        period:
+          title: Period (days)
+          type: integer
+          required: false
+          description: "Days back from now, counting tickets by created date: 7, 30 or 90 (as a number), default 30. Not a calendar month or quarter."
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key, an uppercase letter followed by uppercase letters, digits or underscores, such as ES or SUPPORT. Not a project name or ID. Leave it out for every service desk project the caller can see.
+  # MCP server (issues #47 and #54): exposes the four caresignal_* actions above as
   # tools to MCP clients, so a team lead can ask from Claude or another
   # client as well as from Rovo. Module checked in the Forge rovo:mcp
   # reference and the "Read Jira issues with a Rovo MCP tool" tutorial
@@ -323,6 +406,7 @@ modules:
         - caresignal_overview
         - caresignal_category_stats
         - caresignal_review_backlog
+        - caresignal_response_times
   # "My support preferences" (issue #38): the app's only customer-facing UI.
   # Customers tell us, in their own time, how they want to be supported, and
   # can change or delete it at any time. Both modules are UI Kit
@@ -401,17 +485,32 @@ modules:
         - avi:jira:commented:issue
       filter:
         ignoreSelf: true
-  # Audit log retention (issue #55): once a week, delete audit events and
-  # saved report snapshots older than 5 years (src/audit/log.js,
-  # RETENTION_YEARS; the source for the period is in README.md, "Audit
-  # log"). Forge scheduled triggers support `interval: week`; they are not
-  # retried and may run twice, and a second run finds nothing to delete.
-  # Scopes: none added (storage:app). Runs on Atlassian: a Forge function
-  # and Forge-hosted storage only.
+  # Personal data reporting and closed-account erasure (issue #44). Once a
+  # day, but the handler starts a reporting cycle only if the last one began
+  # 7 or more days ago (the default cycle period in the Forge user privacy
+  # guidelines). The cycle is claimed with one atomic KVS write, so a
+  # duplicate run or a deploy that resets the schedule does not start a
+  # second cycle. It reports the accountIds of the "My support preferences"
+  # records and of the settings and settings log to Atlassian, deletes the
+  # preferences of closed accounts and clears closed accounts from the
+  # settings; see src/privacy/reporter.js.
+  #
+  # Runs on Atlassian: a scheduled trigger and a queue consumer are Forge
+  # functions on Atlassian-hosted compute, with no `remote` and no egress.
   scheduledTrigger:
+    - key: caresignal-privacy-report
+      function: privacy-reporter
+      interval: day
+    # Audit log retention (issue #55): once a day, delete audit events and
+    # saved report snapshots older than the retention period an admin sets
+    # on the settings page (whole years, default 6). A long purge continues
+    # through the `caresignal-audit-purge` queue (consumer above). Scheduled
+    # triggers are not retried and may run twice; a second run finds less or
+    # nothing to delete. Scopes: none added (storage:app). Runs on
+    # Atlassian: Forge functions and Forge-hosted storage only.
     - key: caresignal-audit-retention
       function: audit-retention
-      interval: week
+      interval: day
   # Indexes the `caresignal` issue property so JQL can search it, e.g.
   #   caresignalEscalated = "true"
   #   issue.property[caresignal].escalated = "true"
@@ -465,6 +564,8 @@ modules:
       handler: index.categoryStatsAction
     - key: rovo-review-backlog
       handler: index.reviewBacklogAction
+    - key: rovo-response-times
+      handler: index.responseTimesAction
     # The CareSignal Insights MCP tools (issue #47).
     - key: mcp-overview
       handler: index.overviewTool
@@ -472,12 +573,34 @@ modules:
       handler: index.categoryStatsTool
     - key: mcp-review-backlog
       handler: index.reviewBacklogTool
+    - key: mcp-response-times
+      handler: index.responseTimesTool
     # The customer portal resolvers (issue #38); see the portal modules above.
     - key: portal-resolver
       handler: index.portalHandler
-    # Weekly audit log retention (issue #55); see scheduledTrigger above.
+    # The "Check recent tickets" queue worker (issue #56). A consumer
+    # function may run up to 900 seconds (default 55); 300 leaves a wide
+    # margin over its 2-minute working budget (see src/backfill/run.js).
+    - key: backfill-worker
+      handler: index.backfillHandler
+      timeoutSeconds: 300
+    # Personal data reporting (issue #44): the daily scheduled trigger and
+    # the consumer of the `caresignal-privacy` queue. Both keep to the
+    # default 55-second timeout; a long cycle continues in the queue.
+    - key: privacy-reporter
+      handler: index.privacyReportHandler
+    - key: privacy-continue
+      handler: index.privacyContinueHandler
+    # Audit log retention (issue #55): the daily scheduled trigger and the
+    # consumer of the `caresignal-audit-purge` queue. 120 seconds each: a
+    # run works for at most AUDIT_PURGE_BUDGET_MS (60 s, see
+    # src/audit/log.js) and then hands the rest to the queue.
     - key: audit-retention
       handler: index.auditRetentionHandler
+      timeoutSeconds: 120
+    - key: audit-purge-continue
+      handler: index.auditPurgeContinueHandler
+      timeoutSeconds: 120
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -515,6 +638,12 @@ permissions:
     # (no egress, data residency follows the site), so the app stays eligible
     # for Runs on Atlassian.
     - storage:app
+    # Atlassian's personal data reporting API, privacy.reportPersonalData
+    # from @forge/api (issue #44). The Forge user privacy guidelines name
+    # this scope; the Privacy API page itself does not (checked 1 Nov 2026).
+    # It is the only new scope #44 adds. A new scope is a major version
+    # upgrade, so site admins must approve the update on existing installs.
+    - report:personal-data
 app:
   runtime:
     name: nodejs24.x
