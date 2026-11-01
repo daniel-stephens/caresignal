@@ -87,6 +87,10 @@
 //     function time limit (25 s). The 13 counts run in parallel, so their
 //     waits overlap. A 429 is logged, like a 5xx (review item 3).
 //
+// The CareSignal Insights Rovo agent (issue #42, ../rovo/insights.js) reuses
+// this module's JQL builders, createDashboardQueries and the getDashboard
+// resolver, so the agent and the gadget always give the same figures.
+//
 // This module does not import @forge/api; ./index.js passes the requester in,
 // so tests can use a fake Jira.
 

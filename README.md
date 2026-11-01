@@ -88,6 +88,41 @@ It shows counts and ticket keys only: no quotes, no summaries, no customer names
 
 Note: Atlassian plans to deprecate `jira:dashboardGadget` by 17 May 2027 in favour of the new `dashboards:widget` module; the gadget will need to move to it before then.
 
+## Ask Rovo
+
+Team leads and vulnerability champions can ask the **CareSignal Insights** Rovo agent about the same figures as the overview gadget, in plain language. Open Rovo chat in Jira, choose **CareSignal Insights** from the agents, and ask, for example:
+
+- "How many bereavement cases did we receive this month, and how fast did we respond?"
+- "Give me the CareSignal overview for the last 30 days."
+- "How many escalated tickets are waiting for review, and which is the oldest?"
+- "What is the dismiss rate in ES this quarter?"
+
+**What it answers.** The agent has three actions and answers only from them:
+
+| Action | Gives |
+|---|---|
+| `get-overview` | flagged, escalated and crisis counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate |
+| `get-category-stats` | for one category (`medical`, `bereavement`, `financial`, `disability`, `abuse`, `scams`): flagged tickets and the median time to decision |
+| `get-review-backlog` | escalated tickets still pending review, and the oldest one's key and age (tickets created in the last 12 months, like the gadget) |
+
+Each answer says which project and period the figures cover. With no project, the figures cover every service desk project you can see. A figure whose query failed comes back as "couldn't get this figure", never as a number, and the agent says so.
+
+**Periods.** CareSignal counts tickets **created** in the last 7, 30 or 90 days, counted back from now, the same choices as the gadget. Words are mapped like this:
+
+| You say | Counted as |
+|---|---|
+| "this week", "last week", "past week", "7 days" | last 7 days |
+| "this month", "last month", "past month", "4 weeks", "30 days" (or no period) | last 30 days |
+| "this quarter", "last quarter", "last 3 months", "90 days" | last 90 days |
+
+So "last month" is the last 30 days, not the previous calendar month, and the answer says so. Other periods ("today", "this year", a date range) are refused with the periods CareSignal can count, never guessed. The full list of phrases is `PERIOD_PHRASES` in `app/src/rovo/insights.js`.
+
+**What it can't answer.** CareSignal does not track time to first response or any reply time; asked "how fast did we respond", the agent gives the median time to decision (ticket created to the agent's Confirm or Dismiss, decided tickets only) and says that first response is not tracked yet. It has no outcomes, resolution times or per-agent figures, and no audit trail of decisions over time (planned for later).
+
+**Data rules.** The same as the gadget. The actions run as the person asking (`asUser()`), so Jira only counts tickets they can browse, and a project they can't see gets "not found, or you can't see it" and no figures. Answers hold counts, ticket keys and durations only: no quotes, summaries, customer names or comment text. Asked about a specific customer or what a ticket says, the agent declines and points to the CareSignal panel on the ticket.
+
+**How it works.** The `rovo:agent` module and three `action` modules are in `app/manifest.yml`; each action has its own Forge function in `app/src/rovo/`, because the Forge docs do not say whether a function is told which action called it. The actions reuse the gadget's code: `get-overview` calls the gadget's `getDashboard` resolver, and the other two use its query builders and query functions (`createDashboardQueries` in `app/src/resolvers/dashboard.js`), with the same retry on HTTP 429. The category median adds the category's clause to the gadget's decided-ticket JQL. The actions are read-only (`actionVerb: GET`), need only `read:jira-work`, and add no scope; they run on Forge functions, so the app stays eligible for Runs on Atlassian. Rovo must be enabled on the site.
+
 ## My support preferences (customer portal)
 
 CareSignal guesses at needs from what customers write. The more respectful way is to ask. In the help centre, customers can tell us how they want to be supported, in their own words and in their own time, and they can change it or delete it whenever they like ("tell us once"). The customer UI never says "flagged", "detected", "vulnerable" or "risk": it talks about support and preferences. Nothing is pre-ticked, everything is optional, and the tests check the wording (including GOV.UK style: no contractions such as "don't").
