@@ -124,6 +124,18 @@ modules:
       resolver:
         function: resolver
       title: CareSignal settings
+  # "Check recent tickets" on the settings page (issue #56): a queue, so a
+  # run of up to 100 tickets is not bound by a resolver's 25 seconds. The
+  # startBackfill resolver (admins only) pushes one event; the worker checks
+  # tickets for up to 2 minutes, saves its place in KVS and pushes the next
+  # event. Module syntax from the Forge "Async events API" page (Sep 1,
+  # 2026): a consumer names its queue and a function directly. Scopes: none
+  # added (async events need none; the worker uses read:jira-work and
+  # write:jira-work as the app, like the trigger, and storage:app).
+  consumer:
+    - key: caresignal-backfill-consumer
+      queue: caresignal-backfill
+      function: backfill-worker
 
   # Rovo agent for team leads and vulnerability champions (issue #42). It
   # answers questions such as "How many bereavement cases did we receive this
@@ -464,6 +476,12 @@ modules:
     # The customer portal resolvers (issue #38); see the portal modules above.
     - key: portal-resolver
       handler: index.portalHandler
+    # The "Check recent tickets" queue worker (issue #56). A consumer
+    # function may run up to 900 seconds (default 55); 300 leaves a wide
+    # margin over its 2-minute working budget (see src/backfill/run.js).
+    - key: backfill-worker
+      handler: index.backfillHandler
+      timeoutSeconds: 300
 resources:
   - key: main
     path: src/frontend/index.jsx
