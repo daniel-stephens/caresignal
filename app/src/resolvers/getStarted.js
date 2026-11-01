@@ -48,6 +48,7 @@ import { CHECKED_JQL, PRIORITY_CARE_JQL, HEALTH, BACKFILL_STATUS, BACKFILL_REASO
 import {
   BACKFILL_KEY,
   newRunState,
+  storedRunState,
   publicRunState,
   isStale,
   stepEvent,
@@ -268,7 +269,7 @@ export const createGetStartedResolvers = ({
   // After a failed push: mark the run failed, so the page offers Resume.
   const markQueueFailed = async (state) => {
     const failed = { ...state, status: BACKFILL_STATUS.FAILED, reason: BACKFILL_REASON.QUEUE, updatedAt: now().toISOString() };
-    await kvs.set(BACKFILL_KEY, failed);
+    await kvs.set(BACKFILL_KEY, storedRunState(failed));
     return { ok: false, error: { code: GET_STARTED_ERROR.QUEUE }, backfill: publicRunState(failed, now()) };
   };
 
@@ -389,7 +390,7 @@ export const createGetStartedResolvers = ({
     const { appZone, estimate } = await plan(projectKey, at);
 
     const state = newRunState({ runId: newRunId(), projectKey, accountId: req.context.accountId, now: at, estimate, timeZone: appZone });
-    await kvs.set(BACKFILL_KEY, state);
+    await kvs.set(BACKFILL_KEY, storedRunState(state));
     if (!(await push(state.runId, state.step))) return markQueueFailed(state);
     logger.log('CareSignal get started: backfill started');
     return { ok: true, backfill: publicRunState(state, at) };
@@ -438,7 +439,7 @@ export const createGetStartedResolvers = ({
       finishedAt: null,
       updatedAt: at.toISOString(),
     };
-    await kvs.set(BACKFILL_KEY, resumed);
+    await kvs.set(BACKFILL_KEY, storedRunState(resumed));
     if (!(await push(resumed.runId, step))) return markQueueFailed(resumed);
     return { ok: true, backfill: publicRunState(resumed, at) };
   });

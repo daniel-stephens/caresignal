@@ -29,9 +29,15 @@ import { readSettings as readStoredSettings, SETTINGS_KEY } from '../src/setting
 import { createSnapshotStore, buildSnapshotFiles, sealCsv, verifyCsv, DRAFT_PREFIX } from '../src/report/snapshot.js';
 import { saveResultText, savedReportText, hashText, savedWhoText } from '../src/frontend/reportView.js';
 import { createHandler } from '../src/trigger.js';
+import { createStaffRegistry } from '../src/privacy/staff.js';
 import { createCommentHandler } from '../src/commentTrigger.js';
 
 // --- Helpers ------------------------------------------------------------------
+
+// Events store a pseudonym, never an accountId (issue #62). This turns one
+// back into the accountId through the staff register in the same fake KVS.
+const whoIs = (kvs, by) => createStaffRegistry({ kvs }).resolve(by);
+const PSEUDONYM_SHAPE = /^staff-[0-9a-f]{32}$/;
 
 const quiet = () => {
   const lines = [];
@@ -504,8 +510,13 @@ describe('decision events from the panel', () => {
     // A conflict (stale revision) writes nothing and logs nothing.
     await panel.decide(req('dismiss', 'stale'));
     const events = storedEvents(kvs).sort((a, b) => (a.at < b.at ? -1 : 1));
+    // Each agent has one pseudonym, and no event holds an accountId.
+    assert.ok(events.every((e) => PSEUDONYM_SHAPE.test(e.by)));
+    assert.equal(events[0].by, events[2].by);
+    assert.notEqual(events[0].by, events[1].by);
+    assert.doesNotMatch(JSON.stringify(events), /agent-1|agent-2/);
     assert.deepEqual(
-      events.map((e) => [e.decision, e.previous, e.by]),
+      await Promise.all(events.map(async (e) => [e.decision, e.previous, await whoIs(kvs, e.by)])),
       [
         ['confirmed', 'pending', 'agent-1'],
         ['dismissed', 'confirmed', 'agent-2'],
@@ -536,7 +547,7 @@ describe('decision events from the panel', () => {
     const view = await panel.getPanel(req());
     assert.equal(view.ok, true);
     const events = storedEvents(kvs);
-    assert.deepEqual(events.map((e) => [e.type, e.decision, e.previous, e.by, e.at]), [
+    assert.deepEqual(await Promise.all(events.map(async (e) => [e.type, e.decision, e.previous, await whoIs(kvs, e.by), e.at])), [
       ['decision', 'dismissed', 'unknown', 'agent-1', NOW().toISOString()],
     ]);
     // The id is the one decide would have written: rebuilding again only reads.
@@ -560,7 +571,9 @@ describe('decision events from the panel', () => {
     const panel = createPanelResolvers({ sleep: async () => {}, requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
     await panel.getPanel(req());
     const events = storedEvents(kvs);
-    assert.deepEqual(events.map((e) => [e.decision, e.previous, e.by, e.at]), [['dismissed', 'unknown', 'agent-1', '2026-11-01T09:00:00.000Z']]);
+    assert.deepEqual(await Promise.all(events.map(async (e) => [e.decision, e.previous, await whoIs(kvs, e.by), e.at])), [
+      ['dismissed', 'unknown', 'agent-1', '2026-11-01T09:00:00.000Z'],
+    ]);
     assert.equal(events[0].id, decisionEvent({ issueId: '10001', decision: 'dismissed', previous: 'pending', by: 'agent-1', at: '2026-11-01T09:00:00.000Z' }).id);
     await panel.getPanel(req());
     assert.equal(storedEvents(kvs).length, 1);
@@ -639,8 +652,11 @@ describe('support events from the panel (issue #39)', () => {
     // Loading the panel afterwards does not log anything more.
     await panel.getPanel(req({}));
     const events = storedEvents(kvs).sort((a, b) => (a.at < b.at ? -1 : 1));
+    // Who acted is a pseudonym (issue #62), never the accountId.
+    assert.ok(events.every((e) => PSEUDONYM_SHAPE.test(e.by)));
+    assert.doesNotMatch(JSON.stringify(events), /agent-1|agent-2/);
     assert.deepEqual(
-      events.map((e) => [e.type, e.decision, e.previous, e.status, e.by]),
+      await Promise.all(events.map(async (e) => [e.type, e.decision, e.previous, e.status, await whoIs(kvs, e.by)])),
       [
         ['support', 'support-marked', 'pending', 'support', 'agent-1'],
         ['support', 'support-undone', 'support', 'pending', 'agent-2'],
@@ -722,7 +738,8 @@ describe('settings events', () => {
     const events = storedEvents(kvs);
     assert.equal(events.length, 1);
     assert.equal(events[0].type, 'settings');
-    assert.equal(events[0].by, 'admin-1');
+    assert.match(events[0].by, PSEUDONYM_SHAPE);
+    assert.equal(await whoIs(kvs, events[0].by), 'admin-1');
     assert.equal(events[0].revision, 1);
     assert.deepEqual(events[0].fields, ['preset', 'aiCheck']);
     assert.deepEqual(events[0].changes, [
@@ -972,8 +989,12 @@ describe('report snapshots', () => {
     let n = 0;
     const store = createSnapshotStore({ kvs, now: NOW, randomId: () => `00000000-0000-4000-8000-00000000000${n++}` });
     const draftId = await store.saveDraft('lead-1', reportResult());
-    assert.deepEqual(kvs.calls[0][2], { ttl: { value: 1, unit: 'DAYS' } });
-    assert.ok(kvs.calls[0][1].startsWith(DRAFT_PREFIX));
+    // The draft (after the viewer's pseudonym, issue #62) expires in a day
+    // and holds the pseudonym, never the accountId.
+    const draftSet = kvs.calls.find((c) => c[0] === 'set' && String(c[1]).startsWith(DRAFT_PREFIX));
+    assert.deepEqual(draftSet[2], { ttl: { value: 1, unit: 'DAYS' } });
+    assert.match(kvs.plain.get(`${DRAFT_PREFIX}${draftId}`).value.owner, /^staff-[0-9a-f]{32}$/);
+    assert.doesNotMatch(JSON.stringify(kvs.plain.get(`${DRAFT_PREFIX}${draftId}`).value), /lead-1/);
     assert.equal(await store.saveBaseline(draftId, 'lead-2', { ok: true, scope: reportResult().scope }), false);
     // A baseline for another project, period or time zone is refused (review item 6).
     const other = (scope) => ({ ok: true, scope: { ...reportResult().scope, ...scope }, baseline: { tickets: 9 } });

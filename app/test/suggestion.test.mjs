@@ -348,11 +348,15 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
 
   test('support events pass the audit allow-list with their fields, and a retry gives the same id', () => {
     const event = supportEvent({ issueId: '10001', previous: 'confirmed', status: 'support', by: 'agent-1', at: '2026-11-01T09:00:00.000Z' });
-    const clean = cleanEvent(event);
+    // The writer puts the agent's pseudonym in `by` before cleanEvent, which
+    // keeps only a pseudonym (issue #62).
+    const pseudonym = 'staff-0123456789abcdef0123456789abcdef';
+    const clean = cleanEvent({ ...event, by: pseudonym });
     assert.deepEqual(
       { type: clean.type, decision: clean.decision, previous: clean.previous, status: clean.status, by: clean.by },
-      { type: 'support', decision: 'support-marked', previous: 'confirmed', status: 'support', by: 'agent-1' }
+      { type: 'support', decision: 'support-marked', previous: 'confirmed', status: 'support', by: pseudonym }
     );
+    assert.equal(cleanEvent(event).by, undefined);
     assert.equal(supportEvent({ issueId: '10001', previous: 'pending', status: 'support', by: 'agent-1', at: '2026-11-01T09:00:00.000Z' }).id, event.id);
     const undo = cleanEvent(supportEvent({ issueId: '10001', undo: true, previous: 'support', status: 'pending', by: 'agent-1', at: '2026-11-01T09:00:00.000Z' }));
     assert.equal(undo.decision, 'support-undone');

@@ -16,7 +16,7 @@
 //              (categories []), because "checked, nothing found" is evidence.
 //   decision   An agent pressed Confirm or Dismiss: the decision, the status
 //              before it (so a switch from Confirm to Dismiss shows as one),
-//              the agent's accountId and the time.
+//              who decided (as a pseudonym, see below) and the time.
 //   action     CareSignal raised the priority or added an internal note.
 //   reopen     A later customer comment re-opened a dismissed ticket, or
 //              one an agent had marked as a support need (previous
@@ -24,13 +24,13 @@
 //   support    An agent pressed "Mark as support need" (decision
 //              "support-marked") or "Move back to Priority Care"
 //              ("support-undone"), issue #39: the status before and after,
-//              the agent's accountId and the time. CareSignal never lowers
+//              who acted (as a pseudonym, see below) and the time. CareSignal never lowers
 //              urgency on its own, so this is the only way a ticket leaves
 //              Priority Care, and every one is logged.
 //   settings   A Jira admin saved the CareSignal settings: which fields
 //              changed, old and new values for the preset and the on/off
 //              settings (the priority name is not recorded, as in the
-//              settings log), the admin's accountId and the revision.
+//              settings log), who saved (as a pseudonym) and the revision.
 //
 // Never customer text
 // -------------------
@@ -38,10 +38,20 @@
 // ever goes into an event. cleanEvent() below is an allow-list: it copies
 // only known fields, and every string must match a strict pattern (digits for
 // Jira ids, a fixed list of words for categories and statuses, the
-// accountId pattern for the agent or admin). Anything else is dropped, so
-// even a bug in a caller cannot put free text in the log. The only
-// accountIds are those of the agent who decided and the admin who saved the
-// settings; the customer's is never read here.
+// pseudonym pattern for the agent or admin). Anything else is dropped, so
+// even a bug in a caller cannot put free text in the log. The customer's
+// accountId is never read here.
+//
+// No accountIds either (issue #62)
+// --------------------------------
+// The builders below take the agent's or admin's accountId as `by`, but the
+// writer (./log.js) swaps it for that person's pseudonym
+// (../privacy/staff.js) before cleanEvent() runs, and cleanEvent() keeps
+// `by` only when it is a pseudonym. So a stored event never holds an
+// accountId, and once Atlassian reports the account closed and the
+// pseudonym's link is erased, the event is anonymous without being changed.
+// For the same reason no event id is computed from an accountId: an id
+// built from one could be checked against a guessed accountId.
 //
 // Idempotency
 // -----------
@@ -59,11 +69,12 @@
 //   reopen               issue and comment id.
 //   action               issue, what was done, and the ticket or comment
 //                        run that did it (and the note's own id for a note).
-//   decision             issue, decision, agent and the decision's time.
+//   decision             issue, decision and the decision's time (not the
+//                        agent: see "No accountIds either" above).
 //   support              issue, "support-marked" or "support-undone", and
-//                        the time; never the agent (see supportEvent), so
-//                        markSupport's own retries and a repair write it
-//                        once.
+//                        the time; never the agent either (see
+//                        supportEvent), so markSupport's own retries and a
+//                        repair write it once.
 //                        `decide` keeps one time across its own retries,
 //                        and the panel can rebuild a missing one from the
 //                        stored decidedBy/decidedAt (previous "unknown").
@@ -77,6 +88,7 @@
 // snapshots.
 
 import { createHash } from 'node:crypto';
+import { isPseudonym } from '../shared/accountId.js';
 
 // Bump when the stored shape changes, so a reader can tell old events apart.
 export const AUDIT_EVENT_VERSION = 1;
@@ -101,9 +113,6 @@ const ORIGINS = ['ticket', 'comment'];
 const JIRA_ID = /^\d{1,20}$/;
 // The panel may only know the issue key (for example "ES-12").
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]{0,49}-\d{1,20}$/;
-// Atlassian accountIds: letters, digits, ':' and '-' (for example
-// "5b10ac8d82e05b22cc7d4ef5" or "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077").
-const ACCOUNT_ID = /^[A-Za-z0-9:_-]{1,128}$/;
 // Settings field names and their non-text values: a preset key, a boolean or
 // a whole number (the audit log retention in years).
 const SETTING_FIELD = /^[A-Za-z]{1,40}$/;
@@ -171,7 +180,8 @@ export const cleanEvent = (event) => {
   put('status', oneOf(STATUSES, event.status));
   put('action', oneOf(ACTIONS, event.action));
   put('noteCommentId', idOf(event.noteCommentId));
-  put('by', matches(ACCOUNT_ID, event.by));
+  // Who acted: a staff pseudonym only, never an accountId (issue #62).
+  put('by', isPseudonym(event.by) ? event.by : undefined);
   if (Number.isInteger(event.revision) && event.revision > 0) put('revision', event.revision);
   if (Array.isArray(event.fields)) put('fields', event.fields.filter((f) => matches(SETTING_FIELD, f)));
   if (Array.isArray(event.changes)) {
@@ -303,9 +313,12 @@ export const ticketActionEvents = (issueId, prior, property, at) =>
     at
   );
 
-/** An agent's Confirm or Dismiss, including a switch from one to the other. */
+/**
+ * An agent's Confirm or Dismiss, including a switch from one to the other.
+ * `by` is the agent's accountId; the writer stores their pseudonym instead.
+ */
 export const decisionEvent = ({ issueId, decision, previous, by, at }) => ({
-  id: eventId(['decision', String(issueId), decision, by, at]),
+  id: eventId(['decision', String(issueId), decision, at]),
   type: 'decision',
   at,
   issueId,
@@ -315,16 +328,29 @@ export const decisionEvent = ({ issueId, decision, previous, by, at }) => ({
 });
 
 /**
+ * The id the #55 build gave the same decision: it hashed the agent's
+ * accountId too. Only ever computed, never stored as a new event's id. The
+ * panel checks it before rebuilding a decision event, so a decision that
+ * build already logged is not logged again under a pseudonym; a second
+ * entry would let anyone who can read the log match the two (same issue,
+ * decision and time) and link the pseudonym to the accountId (PR #65
+ * review, item 2).
+ */
+export const legacyDecisionEventId = ({ issueId, decision, by, at }) => eventId(['decision', String(issueId), decision, by, at]);
+
+/**
  * "Mark as support need" (`undo` false) or its undo (`undo` true: "Move
  * back to Priority Care", or a Confirm or Dismiss on a marked ticket), issue
  * #39. `previous` and `status` are the review status before and after; for
  * the mark, `status` is "support". The id is built from the issue, the
  * support status ("support-marked" or "support-undone") and the time only,
- * never from `by` (PR #52 review round 4, following #62: an id built from
- * an accountId could be checked against a guessed one). `by` is passed
- * through to the audit writer, which stores the agent's pseudonym once #62
- * lands. A retry of the same call, and a repair from the stored property,
- * give the same id.
+ * never from `by` (PR #52 review round 4, as for decisions since #62: an
+ * id built from an accountId could be checked against a guessed one). `by`
+ * is the agent's accountId, passed through to the audit writer, which
+ * stores the agent's pseudonym (see "No accountIds either" above). A retry
+ * of the same call, and a repair from the stored property, give the same
+ * id. No build before this one logged support events on main, so there is
+ * no older id to check (compare legacyDecisionEventId).
  */
 export const supportEvent = ({ issueId, undo = false, previous, status, by, at }) => {
   const decision = undo ? 'support-undone' : 'support-marked';

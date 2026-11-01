@@ -407,7 +407,7 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
       {decidedLine ? (
         <Inline space="space.050" alignBlock="center" shouldWrap>
           <Text color="color.text.subtle">{decidedLine}</Text>
-          {view.decidedBy ? <User accountId={view.decidedBy} /> : <Text>an unknown user</Text>}
+          {view.decidedBy ? <User accountId={view.decidedBy} /> : <Text>{view.decidedByFormer ? 'a former user' : 'an unknown user'}</Text>}
         </Inline>
       ) : null}
       {view.detectedAt ? (

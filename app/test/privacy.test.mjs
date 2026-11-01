@@ -348,6 +348,14 @@ describe('reporting cycle', () => {
       skipped: 0,
       pagesSkipped: 0,
       deleteFailed: 0,
+      staffPages: 1,
+      alreadyReported: 0,
+      staffErased: 0,
+      ticketPages: 0,
+      registered: 0,
+      registerFailed: 0,
+      ticketsErased: 0,
+      ticketErrors: 0,
     });
     // The cycle is recorded, with no personal data in it.
     assert.deepEqual(kvs.data.get(CYCLE_KEY), { version: 1, startedAt: NOW.toISOString() });
@@ -827,10 +835,13 @@ describe('time limit and queue', () => {
     assert.equal(reported.length, n);
     assert.equal(new Set(reported).size, n);
     for (const id of Object.keys(statuses)) assert.equal(kvs.data.has(preferencesKey(id)), false);
-    // The queue body has a cursor, times and counts, never an accountId.
-    assert.ok(bodies.every((body) => Object.keys(body).sort().join() === 'attempt,cursor,cycle,previousMarker,reported'));
+    // The queue body has a cursor, times and counts, never an accountId. The
+    // preferences events look as they did before #62; the last one starts
+    // the staff register phase (issue #62).
+    assert.ok(bodies.slice(0, 3).every((body) => Object.keys(body).sort().join() === 'attempt,cursor,cycle,previousMarker,reported'));
+    assert.deepEqual(bodies[3], { cursor: null, attempt: 0, cycle: NOW.toISOString(), reported: n, previousMarker: null, phase: 'staff' });
     // `reported` is the running total of the cycle so far.
-    assert.deepEqual(bodies.map((body) => body.reported), [PAGE_SIZE, PAGE_SIZE * 2, PAGE_SIZE * 3]);
+    assert.deepEqual(bodies.map((body) => body.reported), [PAGE_SIZE, PAGE_SIZE * 2, PAGE_SIZE * 3, n]);
     assertNoPersonalData(logger);
   });
 

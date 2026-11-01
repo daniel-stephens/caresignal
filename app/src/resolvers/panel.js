@@ -61,8 +61,9 @@ import {
 } from '../processing/processIssue.js';
 import { MAX_HISTORY, SETTLE_MS } from '../processing/processComment.js';
 import { fitProperty } from '../processing/propertySize.js';
-import { decisionEvent, supportEvent, noAudit } from '../audit/events.js';
+import { decisionEvent, legacyDecisionEventId, supportEvent, noAudit } from '../audit/events.js';
 import { checkUncheckedTicket, ALREADY_CHECKED } from '../processing/checkTicket.js';
+import { CLOSED_ACCOUNT } from '../shared/accountId.js';
 
 // The panel states the frontend knows how to show.
 export const STATE = {
@@ -406,7 +407,10 @@ export const buildView = (property, { state, settings } = {}) => {
       ? { registerNote: { title: FCA_REGISTER_TITLE, text: FCA_REGISTER_TEXT } }
       : {}),
     detectedAt: property.detectedAt || null,
-    decidedBy: property.decidedBy || null,
+    // A closed account's accountId is replaced by CLOSED_ACCOUNT (issue #62);
+    // the panel then says "a former user".
+    decidedBy: property.decidedBy && property.decidedBy !== CLOSED_ACCOUNT ? property.decidedBy : null,
+    ...(property.decidedBy === CLOSED_ACCOUNT ? { decidedByFormer: true } : {}),
     decidedAt: property.decidedAt || null,
     priorityRaised: property.priorityRaised === true,
     noteAdded: Boolean(property.noteCommentId),
@@ -585,7 +589,10 @@ export const createPanelResolvers = ({
   const ensureDecisionEvent = async (issueId, property) => {
     if (!property) return;
     const isText = (value) => typeof value === 'string' && value !== '';
-    const decided = (entry) => entry && DECIDED_STATUSES.includes(entry.status) && isText(entry.decidedBy) && isText(entry.decidedAt);
+    // A closed account's accountId is replaced by CLOSED_ACCOUNT (issue
+    // #62): nothing is rebuilt for it.
+    const actor = (value) => isText(value) && value !== CLOSED_ACCOUNT;
+    const decided = (entry) => entry && DECIDED_STATUSES.includes(entry.status) && actor(entry.decidedBy) && isText(entry.decidedAt);
     const history = (Array.isArray(property.history) ? property.history : []).filter((h) => h && typeof h === 'object');
     // Round 4 (S3): every event is rebuilt from the entry that names the
     // person who did it, with the same id as the live event, so a repair
@@ -600,22 +607,27 @@ export const createPanelResolvers = ({
     //   - its undo (`undoneBy`/`undoneAt`): "Move back to Priority Care", or
     //     a Confirm or Dismiss on a marked ticket.
     const events = [];
-    const decision = (status, by, at, previous = 'unknown') => events.push(decisionEvent({ issueId, decision: status, previous, by, at }));
+    // `alsoKnownAs`: the id the #55 build used for a decision (issue #62),
+    // so a decision it already logged is not logged again.
+    const decision = (status, by, at, previous = 'unknown') => {
+      const fields = { issueId, decision: status, previous, by, at };
+      events.push({ ...decisionEvent(fields), alsoKnownAs: [legacyDecisionEventId(fields)] });
+    };
     const support = (undo, by, at, previous, status) =>
       events.push(supportEvent({ issueId, undo, previous: previous || 'unknown', status, by, at }));
     for (const h of history) {
       if (decided(h)) decision(h.status, h.decidedBy, h.decidedAt);
-      if (isText(h.markedSupportBy) && isText(h.markedSupportAt)) {
+      if (actor(h.markedSupportBy) && isText(h.markedSupportAt)) {
         support(false, h.markedSupportBy, h.markedSupportAt, DECIDED_STATUSES.includes(h.status) ? h.status : 'pending', 'support');
       }
-      if (h.status === 'support' && isText(h.decidedBy) && isText(h.decidedAt)) support(false, h.decidedBy, h.decidedAt, 'unknown', 'support');
-      if (isText(h.undoneBy) && isText(h.undoneAt)) {
+      if (h.status === 'support' && actor(h.decidedBy) && isText(h.decidedAt)) support(false, h.decidedBy, h.decidedAt, 'unknown', 'support');
+      if (actor(h.undoneBy) && isText(h.undoneAt)) {
         support(true, h.undoneBy, h.undoneAt, 'support', h.undoneWith || h.undoneTo || undefined);
         if (DECIDED_STATUSES.includes(h.undoneWith)) decision(h.undoneWith, h.undoneBy, h.undoneAt, 'support');
       }
     }
     if (isMarkedSupport(property)) {
-      if (isText(property.decidedBy) && isText(property.decidedAt)) support(false, property.decidedBy, property.decidedAt, 'unknown', 'support');
+      if (actor(property.decidedBy) && isText(property.decidedAt)) support(false, property.decidedBy, property.decidedAt, 'unknown', 'support');
     } else if (decided(property)) {
       // After an undo the top level is the undoing agent, rebuilt above
       // from the undo entry. Only a plain Confirm or Dismiss is added here.

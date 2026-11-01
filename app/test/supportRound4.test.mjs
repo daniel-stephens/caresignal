@@ -130,8 +130,15 @@ describe('B1: the allowlist is linear on any input', () => {
       const ours = () => detect(ticket, { llm: false, log: quiet });
       await ours();
       main();
-      const baseline = await timeOf(main);
-      const pr = await timeOf(ours);
+      // Measured in turns, so both see the same load (test files run in
+      // parallel), and compared by the fastest run, which is the least
+      // noisy measure of the work itself.
+      let baseline = Infinity;
+      let pr = Infinity;
+      for (let i = 0; i < 9; i += 1) {
+        baseline = Math.min(baseline, await timeOf(main, 1));
+        pr = Math.min(pr, await timeOf(ours, 1));
+      }
       // 5 ms of slack for timer noise on a fast baseline.
       assert.ok(pr <= 2 * baseline + 5, `detect ${pr.toFixed(1)} ms, main ${baseline.toFixed(1)} ms`);
       assert.equal((await ours()).supportEligible, false);
@@ -466,7 +473,10 @@ describe('S3: the audit trail of a mark, its undo, and a decision on a marked ti
     const b = supportEvent({ ...fields, by: 'agent-2' });
     assert.equal(a.id, b.id);
     assert.equal(a.by, 'agent-1');
-    assert.equal(cleanEvent(a).by, 'agent-1');
+    // The writer swaps the accountId for a pseudonym before cleanEvent,
+    // which keeps `by` only as a pseudonym (#62).
+    assert.equal(cleanEvent(a).by, undefined);
+    assert.equal(cleanEvent({ ...a, by: 'staff-0123456789abcdef0123456789abcdef' }).by, 'staff-0123456789abcdef0123456789abcdef');
     assert.notEqual(supportEvent({ ...fields, undo: true, by: 'agent-1' }).id, a.id);
     assert.notEqual(supportEvent({ ...fields, at: '2026-11-01T09:00:01.000Z', by: 'agent-1' }).id, a.id);
     // The decision event is #62's to change; it is left as main has it.
