@@ -65,6 +65,24 @@ modules:
       function: issue-created
       events:
         - avi:jira:created:issue
+  # Checks later customer comments (issue #27). Jira sends this event when a
+  # comment is created or edited; it needs only read:jira-work. The handler
+  # checks public comments from the customer side only and skips anything
+  # that is not a service desk ticket (see src/processing/processComment.js).
+  #
+  # `ignoreSelf` drops events this app caused (our own internal note) before
+  # the function runs, so CareSignal never re-checks its own comments. No
+  # `expression` filter, for the same reason as above: the events reference
+  # does not document the fields of `event.comment`.
+  #
+  # Runs on Atlassian: a product-event trigger with a Forge function (no
+  # `remote`, no egress) keeps the app eligible.
+    - key: caresignal-comment-created
+      function: comment-created
+      events:
+        - avi:jira:commented:issue
+      filter:
+        ignoreSelf: true
   # Indexes the `caresignal` issue property so JQL can search it, e.g.
   #   caresignalEscalated = "true"
   #   issue.property[caresignal].escalated = "true"
@@ -105,6 +123,9 @@ modules:
       handler: index.handler
     - key: issue-created
       handler: index.issueCreatedHandler
+    # Checks later customer comments (issue #27).
+    - key: comment-created
+      handler: index.commentCreatedHandler
     # Returns the status lozenge for the jira:issueContext module.
     - key: status-glance
       handler: index.statusHandler
@@ -116,7 +137,9 @@ resources:
 permissions:
   scopes:
     # Read issue fields, issue properties, edit metadata (the priorities this
-    # issue allows) and existing comments (duplicate-note check).
+    # issue allows) and comments (the duplicate-note check, and reading a
+    # customer comment for issue #27). It is also the scope the
+    # avi:jira:commented:issue event needs, so #27 adds no scope.
     - read:jira-work
     # Store the issue property, edit the priority, and delete our note if
     # Jira ever creates it as a public comment.

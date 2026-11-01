@@ -23,7 +23,15 @@ import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { suggestPsr } from '../detection/psr.js';
 import { adfToText } from './adf.js';
-import { MODERATED_TEXT, SUBJECT_PREFIX, isModerated, isModerationOnly, signalTitle } from '../shared/status.js';
+import { applyCommentRecords } from '../detection/commentMerge.js';
+import {
+  MODERATED_TEXT,
+  SUBJECT_PREFIX,
+  COMMENT_PREFIX,
+  isModerated,
+  isModerationOnly,
+  signalTitle,
+} from '../shared/status.js';
 
 // Issue property key. The `jira:entityProperty` module in manifest.yml indexes
 // this property so JQL can query it.
@@ -40,6 +48,15 @@ export const PROPERTY_KEY = 'caresignal';
 // [{ id, need, code?, why, summary? }]. It is a new field that older readers
 // ignore, so the version stays 3. A property written before #25 has no
 // `psr`; the panel then works the suggestions out from the stored signals.
+// Issue #27 (customer comments) added, again without a new version:
+//   - `comments`: one record per customer comment checked (at most 20), see
+//     ./processComment.js;
+//   - on a signal, `commentEvidence` ([{ commentId, text }], quotes from
+//     later comments) and `fromComment: true` when a comment added the
+//     signal or raised it;
+//   - on a PSR suggestion, `comment: true` when its quote is from a comment;
+//   - `history`: earlier decisions, kept when a comment re-opens a dismissed
+//     ticket.
 export const PROPERTY_VERSION = 3;
 
 // Statuses that mean a person has already made a decision. Re-processing must
@@ -54,6 +71,11 @@ export const TARGET_PRIORITY = 'High';
 // produce a second note. Plain words only, so Jira's wiki markup leaves it
 // unchanged.
 export const NOTE_MARKER = 'CareSignal internal note';
+
+// The note added for a later customer comment (issue #27) starts with this
+// text and then "(comment <id>)". It does not contain NOTE_MARKER, so the
+// duplicate check for the first note never mistakes a comment note for it.
+export const COMMENT_NOTE_MARKER = 'CareSignal comment note';
 
 // Error code used when Jira created our note as a PUBLIC comment. We delete it
 // straight away and remember the code in the property, so we never try again
@@ -139,7 +161,7 @@ export const retryAfterSeconds = (response, nowMs = Date.now()) => {
 // (and `retryAfter` when Jira sent one) so callers can decide whether to
 // retry. The message may contain a short Jira error body; it is returned to
 // the caller but never written to the logs (see `errorSummary`).
-const failure = async (what, response) => {
+export const failure = async (what, response) => {
   let detail = '';
   try {
     detail = await response.text();
@@ -158,15 +180,15 @@ const failure = async (what, response) => {
 export const errorSummary = (error) =>
   error && error.code ? error.code : error && error.status ? `HTTP ${error.status}` : 'unexpected error';
 
-const jsonInit = (method, body) => ({
+export const jsonInit = (method, body) => ({
   method,
   headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
   body: JSON.stringify(body),
 });
 
-const GET = { method: 'GET', headers: { Accept: 'application/json' } };
+export const GET = { method: 'GET', headers: { Accept: 'application/json' } };
 
-const issuePath = (issueId) => `/rest/api/3/issue/${encodeURIComponent(issueId)}`;
+export const issuePath = (issueId) => `/rest/api/3/issue/${encodeURIComponent(issueId)}`;
 
 // ---------------------------------------------------------------------------
 // Priority helpers
@@ -226,7 +248,7 @@ export const fetchAllowedPriorities = async (requestJira, issueId) => {
   return priority && Array.isArray(priority.allowedValues) ? priority.allowedValues : null;
 };
 
-const raisePriority = async (requestJira, issueId, current) => {
+export const raisePriority = async (requestJira, issueId, current) => {
   const allowed = await fetchAllowedPriorities(requestJira, issueId);
   if (!allowed) return { raised: false, reason: 'priority-not-editable' };
 
@@ -248,7 +270,7 @@ const NOTE_CRISIS =
   'One or more signals suggest a possible risk to life. Please follow your crisis procedure first.';
 const NOTE_MODERATED_CRISIS =
   'The AI check was blocked, which can happen when a ticket mentions self-harm. Please read the ticket carefully and follow your crisis procedure if it is needed.';
-const NOTE_OUTRO =
+export const NOTE_OUTRO =
   'Please review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person.';
 
 // The JSM comment body is a plain string that Jira renders as wiki markup.
@@ -280,13 +302,17 @@ export const escapeWiki = (text) =>
 // A crisis signal is headed "Possible risk to life", not its category name
 // (see signalTitle). A quote from the ticket summary is shown as
 // Summary: "...", after the description quotes.
-const signalLine = (signal) => {
+export const signalLine = (signal) => {
   if (isModerationOnly(signal)) return MODERATED_TEXT;
   const quotes = [
     ...(Array.isArray(signal.evidence) ? signal.evidence : []).map((e) => `"${escapeWiki(e)}"`),
     ...(Array.isArray(signal.subjectEvidence) ? signal.subjectEvidence : []).map(
       (e) => `${SUBJECT_PREFIX}: "${escapeWiki(e)}"`
     ),
+    // Quotes from later customer comments (issue #27).
+    ...(Array.isArray(signal.commentEvidence) ? signal.commentEvidence : [])
+      .filter((e) => e && typeof e.text === 'string' && e.text)
+      .map((e) => `${COMMENT_PREFIX}: "${escapeWiki(e.text)}"`),
   ];
   const evidence = quotes.length ? `: ${quotes.join('; ')}` : '';
   const moderated = isModerated(signal) ? ` ${MODERATED_TEXT}` : '';
@@ -295,7 +321,7 @@ const signalLine = (signal) => {
 
 // The crisis line. When every crisis flag comes from a blocked AI check, the
 // note does not claim a risk was found in the ticket.
-const crisisLine = (signals) => {
+export const crisisLine = (signals) => {
   if (!hasCrisis(signals)) return [];
   const realCrisis = signals.some((s) => s && s.crisis === true && !isModerated(s));
   return ['', realCrisis ? NOTE_CRISIS : NOTE_MODERATED_CRISIS];
@@ -306,7 +332,7 @@ const crisisLine = (signals) => {
 // text, but they are escaped like customer text anyway, so a future need name
 // with a "-" or "*" cannot change how the note looks.
 const NOTE_PSR_PREFIX = 'Possible Priority Services Register needs to discuss with the customer (only register with their consent)';
-const psrLine = (psr) => {
+export const psrLine = (psr) => {
   const needs = (Array.isArray(psr) ? psr : []).filter((p) => p && typeof p.need === 'string' && p.need);
   return needs.length ? ['', `${NOTE_PSR_PREFIX}: ${needs.map((p) => escapeWiki(p.need)).join('; ')}`] : [];
 };
@@ -330,21 +356,21 @@ export const buildNoteText = (signals, { psr } = {}) =>
   ].join('\n');
 
 /**
- * Look for a note we already posted (it starts with NOTE_MARKER) among the
- * 100 newest comments. Only an internal comment (`jsdPublic === false`)
- * counts. Returns its id, or null.
+ * Look for a note we already posted (it starts with NOTE_MARKER, or with the
+ * `marker` passed in) among the 100 newest comments. Only an internal comment
+ * (`jsdPublic === false`) counts. Returns its id, or null.
  *
  * This is the second guard against duplicate notes. The first is the
  * `noteCommentId` in our issue property, but a crash or timeout between
  * posting the comment and saving the property would lose that id.
  * `GET /rest/api/3/issue/{id}/comment` needs only `read:jira-work`.
  */
-export const findExistingNote = async (requestJira, issueId) => {
+export const findExistingNote = async (requestJira, issueId, marker = NOTE_MARKER) => {
   const response = await requestJira(`${issuePath(issueId)}/comment?orderBy=-created&maxResults=100`, GET);
   if (!response.ok) throw await failure('Checking existing comments', response);
   const page = await response.json();
   const match = ((page && page.comments) || []).find(
-    (c) => c && c.jsdPublic === false && adfToText(c.body).includes(NOTE_MARKER)
+    (c) => c && c.jsdPublic === false && adfToText(c.body).includes(marker)
   );
   return match && match.id != null ? String(match.id) : null;
 };
@@ -378,10 +404,18 @@ const deleteComment = async (requestJira, issueId, commentId) => {
  * code `comment-not-internal`. The caller stores that code so we never try
  * again on this ticket.
  */
-export const addInternalNote = async (requestJira, issueId, signals, { psr } = {}) => {
+export const addInternalNote = (requestJira, issueId, signals, { psr } = {}) =>
+  postInternalNote(requestJira, issueId, buildNoteText(signals, { psr }));
+
+/**
+ * Post `text` as an internal note and return its comment id. The checks are
+ * the ones described for addInternalNote above; the comment trigger (issue
+ * #27) uses this directly with its own note text.
+ */
+export const postInternalNote = async (requestJira, issueId, text) => {
   const response = await requestJira(
     `/rest/servicedeskapi/request/${encodeURIComponent(issueId)}/comment`,
-    jsonInit('POST', { body: buildNoteText(signals, { psr }), public: false })
+    jsonInit('POST', { body: text, public: false })
   );
   if (!response.ok) throw await failure('Adding internal note', response);
 
@@ -410,7 +444,7 @@ export const readProperty = async (requestJira, issueId) => {
   return body ? body.value : null;
 };
 
-const writeProperty = async (requestJira, issueId, value) => {
+export const writeProperty = async (requestJira, issueId, value) => {
   const response = await requestJira(propertyPath(issueId), jsonInit('PUT', value));
   if (!response.ok) throw await failure('Storing CareSignal property', response);
 };
@@ -464,6 +498,9 @@ const writeProperty = async (requestJira, issueId, value) => {
  *     priorityRaised: boolean,          // we changed the priority
  *     noteCommentId: string | null,     // id of our internal note, if added
  *     noteError: "comment-not-internal" | null  // never post again if set
+ *     comments?: [...],                 // customer comments checked later
+ *                                       // (issue #27, ./processComment.js)
+ *     history?: [...]                   // decisions undone by a comment
  *   }
  *
  * Order of work, chosen so a crash, timeout or retry at any point is safe:
@@ -514,14 +551,17 @@ export const processIssue = async (issueId, options = {}) => {
     else llmStatus = 'skipped';
   }
   const detection = await detect(ticket, { llm: llmOption, log: logger });
-  const signals = detection.signals;
+  // A re-run (for example a Forge retry) on a ticket whose later comments
+  // were already checked keeps what those comments found (issue #27). With
+  // no comment records this returns detection.signals unchanged.
+  const prior = existing || {};
+  const signals = applyCommentRecords(detection.signals, prior.comments);
   if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;
   const escalated = shouldEscalate(signals);
 
   // A v1 property has no priorityChecked. If we raised the priority then, we
   // clearly checked it then.
-  const prior = existing || {};
   const property = {
     version: PROPERTY_VERSION,
     flagged: bool(flagged),
@@ -540,6 +580,9 @@ export const processIssue = async (issueId, options = {}) => {
     priorityRaised: prior.priorityRaised === true,
     noteCommentId: prior.noteCommentId || null,
     noteError: prior.noteError || null,
+    // Kept from an earlier run, only when there are some (issue #27).
+    ...(Array.isArray(prior.comments) && prior.comments.length ? { comments: prior.comments } : {}),
+    ...(Array.isArray(prior.history) && prior.history.length ? { history: prior.history } : {}),
   };
 
   // 5. Store the result BEFORE acting. A failure here throws (the trigger
@@ -589,6 +632,24 @@ export const processIssue = async (issueId, options = {}) => {
   }
 
   // 7. Store the final result. A failure here is a real failure, so throw.
-  await writeProperty(requestJira, issueId, property);
-  return { outcome: 'stored', property, errors };
+  //    Only the action results are new, so they are written on top of the
+  //    property as it is NOW. A later customer comment (issue #27) or an
+  //    agent's decision may have been stored since step 5, and writing our
+  //    in-memory copy would wipe it. Issue properties have no compare-and-set,
+  //    so a write in the short gap between this read and this write can still
+  //    be lost; the comment trigger checks its own write and merges again if
+  //    so (see ./processComment.js).
+  const latest = await readProperty(requestJira, issueId);
+  const final = latest
+    ? {
+        ...latest,
+        // Never undo what another run (the comment trigger) already did.
+        priorityChecked: property.priorityChecked || latest.priorityChecked === true,
+        priorityRaised: property.priorityRaised || latest.priorityRaised === true,
+        noteCommentId: property.noteCommentId || latest.noteCommentId || null,
+        noteError: property.noteError || latest.noteError || null,
+      }
+    : property;
+  await writeProperty(requestJira, issueId, final);
+  return { outcome: 'stored', property: final, errors };
 };

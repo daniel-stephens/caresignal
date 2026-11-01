@@ -39,7 +39,10 @@ export const isModerated = (signal) => Boolean(signal) && signal.reason === MODE
  * and with no evidence, so nothing about it came from the ticket text.
  */
 export const isModerationOnly = (signal) =>
-  isModerated(signal) && !hasQuotes(signal.evidence) && !hasQuotes(signal.subjectEvidence);
+  isModerated(signal) &&
+  !hasQuotes(signal.evidence) &&
+  !hasQuotes(signal.subjectEvidence) &&
+  !hasQuotes(signal.commentEvidence);
 
 const hasQuotes = (list) => Array.isArray(list) && list.length > 0;
 
@@ -74,6 +77,15 @@ export const isRealCrisis = (signal) => Boolean(signal) && signal.crisis === tru
 // `subjectEvidence` in ../detection/subject.js.
 export const SUBJECT_PREFIX = 'Summary';
 
+// Evidence quoted from a later customer comment (issue #27), not from the
+// ticket itself, is shown with this text in front, in the panel and in the
+// internal note. FROM_COMMENT_TEXT is the short tag on such signals.
+export const COMMENT_PREFIX = 'From a comment';
+export const FROM_COMMENT_TEXT = 'from a comment';
+
+/** True for a signal that a later customer comment added or raised. */
+export const isFromComment = (signal) => Boolean(signal) && signal.fromComment === true;
+
 /**
  * The short CareSignal status for a ticket, built from the same `view` object
  * that getPanel returns (see buildView in ../resolvers/panel.js). The status
@@ -105,7 +117,11 @@ export const glanceStatus = (view) => {
       // never read as a risk found in the ticket. It stays red because the
       // block can mean the ticket mentions self-harm.
       const moderated = view.crisisReason === MODERATED_REASON;
-      const base = moderated ? MODERATED_LABEL : 'Crisis';
+      // "Crisis · from a comment" when a later customer comment raised it.
+      const crisisFromComment = (Array.isArray(view.signals) ? view.signals : []).some(
+        (s) => isFromComment(s) && s.crisis === true
+      );
+      const base = `${moderated ? MODERATED_LABEL : 'Crisis'}${crisisFromComment ? ` · ${FROM_COMMENT_TEXT}` : ''}`;
       result = {
         label: status === 'confirmed' ? `${base} · Confirmed` : base,
         appearance: 'removed',
@@ -114,8 +130,11 @@ export const glanceStatus = (view) => {
       };
     } else {
       const review = statusLozenge(status);
+      // "2 signals · 1 from a comment · Pending review" (issue #27).
+      const fromComment = (Array.isArray(view.signals) ? view.signals : []).filter(isFromComment).length;
+      const commentPart = fromComment ? ` · ${fromComment} ${FROM_COMMENT_TEXT}` : '';
       result = {
-        label: `${count} ${count === 1 ? 'signal' : 'signals'} · ${review.text}`,
+        label: `${count} ${count === 1 ? 'signal' : 'signals'}${commentPart} · ${review.text}`,
         appearance: review.appearance,
         crisis: false,
       };

@@ -43,6 +43,12 @@ When the evidence quotes match a Priority Services Register (PSR) need (for exam
 
 Matching is deterministic (keyword patterns in `app/src/detection/psr.js`, no LLM call). CareSignal never registers anyone. Needs are shown by description only. Industry code numbers are left out because we could not confirm them from two published sources that agree.
 
+## Later customer comments
+
+Customers often explain their situation in a reply, not in the first message. CareSignal also checks **public comments from the customer side**: the reporter, or a portal customer. Internal comments, agent replies (any licensed account that is not the reporter), app comments and CareSignal's own notes are skipped. Each comment goes through the same detection as a new ticket. What it finds is merged into the `caresignal` property by category: the higher confidence wins, and a crisis from any source stays on. Each comment quote is stored with its comment id, and the panel and the status lozenge mark those signals "from a comment".
+
+A comment raises the priority and adds an internal note (which quotes the comment) only when it adds a new category, takes the ticket over the escalation threshold, or adds a crisis. A dismissed ticket goes back to pending when a comment brings a new medium or high signal; the earlier decision is kept in `history`. A confirmed ticket stays confirmed. At most 20 comments are checked per ticket, only the first 10,000 characters of each are read, and an edited comment is not checked again.
+
 ## LLM settings
 
 Detection uses the phrase rules plus a Forge LLM (Atlassian-hosted Claude). Two Forge environment variables control it:
