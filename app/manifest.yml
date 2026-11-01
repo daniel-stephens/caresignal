@@ -7,12 +7,51 @@ modules:
       render: native
       title: caresignal
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  # Runs detection on every newly created issue. The handler itself skips
+  # anything that is not a Jira Service Management (service_desk) project.
+  trigger:
+    - key: caresignal-issue-created
+      function: issue-created
+      events:
+        - avi:jira:created:issue
+  # Indexes the `caresignal` issue property so JQL can search it, e.g.
+  #   caresignalEscalated = "true"
+  #   issue.property[caresignal].escalated = "true"
+  #   caresignalFlagged = "true" AND caresignalStatus = "pending"
+  #   caresignalCategory = "medical"
+  # Booleans are stored as the strings "true"/"false" (the index has no
+  # boolean type), so always quote them in JQL.
+  jira:entityProperty:
+    - key: caresignal-issue-property
+      entityType: issue
+      propertyKey: caresignal
+      values:
+        - path: flagged
+          type: string
+          searchAlias: caresignalFlagged
+        - path: escalated
+          type: string
+          searchAlias: caresignalEscalated
+        - path: categories
+          type: string
+          searchAlias: caresignalCategory
+        - path: status
+          type: string
+          searchAlias: caresignalStatus
   function:
     - key: resolver
       handler: index.handler
+    - key: issue-created
+      handler: index.issueCreatedHandler
 resources:
   - key: main
     path: src/frontend/index.jsx
+permissions:
+  scopes:
+    # Read issue fields, issue properties and the priority list.
+    - read:jira-work
+    # Store the issue property, edit the priority and add the internal note.
+    - write:jira-work
 app:
   runtime:
     name: nodejs24.x
