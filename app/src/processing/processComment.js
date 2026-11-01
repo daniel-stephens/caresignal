@@ -114,7 +114,7 @@
 
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
-import { hasCrisis, outcomeOf, isEscalatedOutcome } from '../detection/rules.js';
+import { hasCrisis, outcomeOf, isEscalatedOutcome, harmNow, isSupportSignal } from '../detection/rules.js';
 import { suggestPsr, canScanText, pendingFromTexts, psrNeedsFor } from '../detection/psr.js';
 import { settingsOf } from '../shared/settings.js';
 import {
@@ -346,7 +346,11 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
   const compact = compactSignals(signals);
   // This comment's text, for the PSR full-text scan (issue #28).
   const texts = typeof text === 'string' && text ? [{ text, comment: true }] : [];
-  if (compact.length === 0) {
+  // Harm or a plea for help in a comment on a ticket with a support need
+  // (PR #52 review, item S2): the support need becomes priority, even when
+  // the comment has no signal of its own.
+  const harm = harmNow(text) && before.some(isSupportSignal);
+  if (compact.length === 0 && !harm) {
     const quiet = isQuiet(current, commentId) ? quietOf(current) : [...quietOf(current), commentId];
     // A comment without signals can still name a PSR need ("my 2 year old
     // lives with me"). On a ticket whose signals open the full-text scan it
@@ -362,7 +366,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
       reopened: false,
     };
   }
-  const merged = mergeCommentSignals(before, { id: commentId, signals: compact });
+  const merged = mergeCommentSignals(before, { id: commentId, signals: compact, ...(harm ? { harm: true } : {}) });
   const reopened = current.status === 'dismissed' && shouldReopen(merged.changes);
   const escalate =
     shouldEscalateComment(before, merged.signals, merged.changes) && (current.status !== 'dismissed' || reopened);
@@ -384,6 +388,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     ...(escalate || reopened || support ? { claim: token, claimAt: at } : {}),
     ...(reopened ? { reopened: true } : {}),
     ...(support ? { support: true } : {}),
+    ...(harm ? { harm: true } : {}),
   };
 
   // PSR suggestions, with the pending ones moved in once the scan is open
@@ -424,6 +429,11 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
 
 const NOTE_REOPENED =
   'An agent had dismissed this ticket. A later comment from the customer brought a new or stronger signal, so it has been re-opened for review (status back to pending; the earlier decision is kept in the history).';
+
+// A comment with harm or a plea for help on a support ticket (PR #52 review,
+// item S2). The comment is not quoted: it may have no signal of its own.
+const NOTE_HARM =
+  'The ticket had only support needs, but a later comment from the customer suggests harm or urgency now, so it has been raised to priority. Please read the latest comment.';
 
 /**
  * The internal note for a comment that escalated the ticket or re-opened a
@@ -482,6 +492,7 @@ export const buildCommentNoteText = (property, record, ownSignals = null, text =
   return [
     `${commentNoteMarker(record.id)}: ${intro} This note is internal and not visible to the customer.`,
     ...(record.reopened === true ? ['', NOTE_REOPENED] : []),
+    ...(record.harm === true ? ['', NOTE_HARM] : []),
     ...crisisLine(noteSignals),
     // A support need (issue #39): the "Support needs" line.
     ...supportLines(record.support === true ? 'support' : null),
@@ -604,12 +615,22 @@ export const processComment = async (issueId, commentId, options = {}) => {
   //     the id. When `psr` or `pendingPsr` changes, the write is checked and
   //     merged again like 5b (issue #28 review item 7), so a concurrent
   //     writer cannot silently drop the suggestion.
+  //     The exception (PR #52 review, item S2): a comment with harm or a
+  //     plea for help on a ticket with a support need goes on to 5b, where
+  //     the support need becomes priority (see mergeCommentIntoProperty).
+  let quietCurrent = null;
   if (ownSignals && ownSignals.length === 0) {
     const current = await readProperty(requestJira, issueId);
     if (!current) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
     if (recordFor(current, id) || isQuiet(current, id)) {
       return { outcome: 'skipped', reason: 'already-checked', property: current, errors: [] };
     }
+    quietCurrent = current;
+  }
+  const harmUpgrade =
+    quietCurrent !== null && harmNow(text) && Array.isArray(quietCurrent.signals) && quietCurrent.signals.some(isSupportSignal);
+  if (quietCurrent !== null && !harmUpgrade) {
+    const current = quietCurrent;
     const mergeQuiet = (latest) => mergeCommentIntoProperty(latest, { commentId: id, signals: [], at: now().toISOString(), token, text, preset });
     let quietProperty = mergeQuiet(current).property;
     const psrKey = (p) => JSON.stringify([p.psr ?? null, p.pendingPsr ?? null]);
@@ -687,7 +708,9 @@ export const processComment = async (issueId, commentId, options = {}) => {
     },
     check: (after) => {
       const record = recordFor(after, id);
-      if (!record) return 'lost';
+      // A harm-only comment (see 5a) on a ticket whose support need was
+      // gone by the time of the merge is stored as a quiet comment.
+      if (!record) return after && isQuiet(after, id) && ownSignals && ownSignals.length === 0 ? 'ok' : 'lost';
       if (needsActions(after, record, settings) && record.claim !== token) return 'other';
       return 'ok';
     },
@@ -697,6 +720,9 @@ export const processComment = async (issueId, commentId, options = {}) => {
 
   let property = merge.property;
   const record = recordFor(property, id);
+  if (!record) {
+    return { outcome: 'stored', reason: 'no-signals', property, record: null, changes: [], escalated: false, reopened: false, errors: [] };
+  }
   const base = {
     outcome: 'stored',
     record,

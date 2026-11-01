@@ -635,24 +635,25 @@ const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
 //   - "support" (`urgency: 'support'`): a current need that calls for an
 //     adjustment, a record or a register offer, with no urgent action.
 //
-// The phrase rules mark "support" only in a narrow, clearly worded case, and
-// fail towards "priority" whenever there is any doubt. A category's signal is
-// "support" only when ALL of these hold:
-//   1. every medium or high match in that category came from an
-//      `adjustable` rule (disability, or a long-term condition or equipment
-//      at home), and none of them is a crisis;
-//   2. the ticket asks for one of three kinds of adjustment (ADJUSTMENT):
-//      an accessible format, a way of being contacted, or the Priority
-//      Services Register;
-//   3. no crisis rule matched anywhere in the ticket;
-//   4. nothing in the ticket points to harm now (HARM_NOW): supply at risk or
-//      off, money trouble, distress or fear, not coping, a planned
-//      interruption, or a communication barrier that is already stopping the
-//      customer (they cannot read, hear or use what we send, or have missed a
-//      visit or a payment).
-// The LLM gives its own urgency per signal (see ./llm.js), and when the two
-// disagree the more urgent one wins (see ./combine.js). Abuse and crisis are
-// never "support", whatever any detector says (see isSupportSignal).
+// The phrase rules NEVER make a signal "support" on their own (PR #52 review,
+// item B1). A denylist of harm phrases cannot list every way of saying that
+// a ticket is urgent, so a rules-only decision (the AI check turned off, or
+// the LLM failed or timed out) is always exactly what it was before #39:
+// detectSignals returns no `urgency` field at all.
+//
+// A category becomes "support" only when ALL of these hold (see
+// combineSignals in ./combine.js and detect in ./index.js):
+//   1. the LLM ran successfully and its reply said "support" for that
+//      category (see parseLlmResponse in ./llm.js);
+//   2. nothing anywhere in the ticket points to harm now or is a plea for
+//      help (harmNow below). This is a veto: any match keeps every signal at
+//      "priority", whatever the LLM said;
+//   3. the rules make no priority claim for the category: they either did
+//      not find it at medium or high, or every such match came from an
+//      `adjustable` rule and the ticket asks for an adjustment (the support
+//      hint, see supportHints). The hint can only allow the LLM's "support";
+//      it never makes one;
+//   4. it is not a crisis and not abuse (see isSupportSignal).
 
 export const SUPPORT_URGENCY = 'support';
 
@@ -679,39 +680,78 @@ const ADJUSTMENT = new RegExp(
   'i'
 );
 
-// Anything that points to harm or serious detriment now. Any one of these,
-// anywhere in the ticket, keeps every signal at "priority". It follows the
-// issue's definition of priority, and is deliberately broad.
+// Things in a home that stop working.
+const SUPPLY_THING =
+  '(power|electric\\w*|gas|heat|heating|hot water|supply|boiler|meter|meter box|lights?|fridge|freezer|cooker|oven|hob|radiators?|display|screen|battery|batteries)';
+// What happens to them.
+const SUPPLY_FAULT =
+  "(off|out|gone|went|down|died|dies|dying|dead|stopped|broken|broke|failed|failing|cut|capped|blank|going|tripp\\w*|trips|flicker\\w*|interrupted|packed (up|in)|running (down|low|out)|run(ning)? (dry|out|low)|ran (dry|out)|not working|isn'?t working|won'?t (work|light|start|come on|turn on)|doesn'?t work|(has |have |had )?not (come|coming|came) on|hasn'?t come on|isn'?t coming on|keeps? (going|tripping|cutting|dying))";
+
+// Anything that points to harm or serious detriment now, or a plea for help.
+// Any one of these, anywhere in the ticket, keeps every signal at
+// "priority" (the support veto, see harmNow). It follows the issue's
+// definition of priority and is deliberately broad: a false match only
+// keeps a ticket at priority, which is what it was before #39. Widened with
+// every phrase family in the PR #52 review (item B1).
 const HARM_NOW = new RegExp(
   [
-    // Supply at risk, off, or about to be interrupted.
-    '\\b(disconnect\\w*|cut (me |us |him |her |them |it |the \\w+ )?off|cut-?off|power cuts?|outages?|blackouts?|planned (maintenance|work|works|outage|interruption)|supply (interruption|failure)|switched off|self[- ]disconnect\\w*)\\b',
-    '\\b(no|without|lost|losing|off) (power|electric\\w*|gas|heat|heating|hot water|supply)\\b',
+    // Supply at risk, off, interrupted or about to be stopped.
+    '\\b(disconnect\\w*|cut (me |us |him |her |them |it |the \\w+ )?off|cut-?off|power cuts?|outages?|blackouts?|planned (maintenance|work|works|outage|interruption)|supply (interrupt\\w*|failure)|interrupt\\w*|self[- ]disconnect\\w*)\\b',
+    '\\b(switch|switched|switching|turn|turned|turning|shut|shutting) (\\w+ ){0,2}off\\b',
+    '\\bstop(ping)? (my|the|our|your|his|her|their) (supply|gas|electric\\w*|power|heating)\\b',
+    '\\bthreat\\w*\\b',
+    '\\b(no|without|lost|losing|off) (power|electric\\w*|gas|heat|heating|hot water|supply|lights?)\\b',
     // The same the other way round ("the gas has been off since Monday",
-    // "the boiler isn't working"), within a few words.
-    "\\b(power|electric\\w*|gas|heat|heating|hot water|supply|boiler|meter)\\b(\\W+\\w+){0,5}?\\W+(off|out|gone|down|stopped|broken|failed|not working|isn'?t working|won'?t work|doesn'?t work)\\b",
-    "\\b(run out of|no|emergency) credit\\b|\\bcan'?t top ?up\\b|\\b(cold|freezing|warm)\\b",
+    // "the lights flickered and died"), within a few words.
+    `\\b${SUPPLY_THING}\\b(\\W+\\w+){0,5}?\\W+${SUPPLY_FAULT}(?=\\W|$)`,
+    '\\b(run|running|ran) (out|dry|low)\\b',
+    "\\b(run out of|no|emergency|out of) credit\\b|\\btop(ping|ped)? ?up\\b|\\btopped up\\b",
+    '\\bin the dark\\b',
+    "\\bnothing (to (cook|eat|heat)|('?s|is) (on|working))\\b",
+    // Forced prepayment, warrants, capping, entry.
+    "\\b(warrants?|capp(ed|ing)|forced? (entry|fit\\w*)|forcibly|entering (my|the|our|his|her) (property|home|house|flat))\\b",
+    '\\b(fit|fitting|fitted|install\\w*|swap\\w*|switch\\w*|chang\\w*|convert\\w*|mov\\w*|put) (\\w+ ){0,3}(to |onto |on )?(a )?pre-?pay\\w*',
+    // Safety hazards.
+    "\\b(smell\\w*|leak\\w*|spark\\w*|burn\\w*|smoke|smoking|fire|flood\\w*|pour\\w*|drip\\w*|scorch\\w*|exposed wires?|electric shock|shock\\w*|carbon monoxide|co alarm|alarm\\w*)\\b",
+    // Cold home.
+    "\\b(cold|freezing|frozen|frost\\w*|chilly|icy|ice ?box|shiver\\w*|huddl\\w*|blankets?|coats? (on )?indoors|in (our |my |their |his |her )?coats|minus \\d+|below (zero|freezing)|warm)\\b",
+    // Food, health and essentials.
+    "\\b(fever|hungry|hunger|skipp\\w* meals?|no food|nothing to eat|(hasn'?t|haven'?t|has not|have not|not) (eaten|been eating)|spoil\\w*|not well enough|too (ill|unwell|poorly)|stuck)\\b",
     // Money trouble.
-    "\\b(arrears|debts?|behind (on|with)|bailiffs?|enforcement|final (demand|notice|warning)|warrant|court|(can'?t|cannot|unable to|struggling to) (afford|pay))\\b",
-    // Distress, fear, not coping, urgency.
-    "\\b(distress\\w*|upset\\w*|panic\\w*|scared|frightened|terrified|afraid|desperate|urgent\\w*|emergency|struggl\\w*|worried|cop(e|ing)|crisis|overwhelm\\w*|can'?t face)\\b",
-    // A communication barrier that is already stopping the customer.
-    "\\b(can'?t|cannot|can not|couldn'?t|unable to|not able to) (read|hear|see|understand|use|access|get (in|into|through|to)|reach|manage)\\b",
-    '\\b(missed|missing) (my |the |an? |our |his |her )?(appointment|visit|call|payment|letter|bill|engineer|booking)s?\\b',
+    "\\b(arrears|debts?|behind (on|with)|bailiffs?|enforcement|collectors?|debt collect\\w*|final (demand|notice|warning|reminder)s?|court|magistrates?|summons|ccj|hearing date|(can'?t|cannot|unable to|struggling to) (afford|pay)|owe|owes|owing|owed|payment plan|repayment plan|instal?ments?|money (is|'s) tight|tight on money|skint|a penny|no money|overdrawn|overdraft|loan sharks?|payday loans?|food ?banks?)\\b",
+    // Scams.
+    "\\b(scam\\w*|fraud\\w*|con(ned)? me|doorstep|came to the (door|house)|claim(ing|ed)? to be|pretend\\w*|saying (he|she|they) (was|were|is|are) from|took £|fee to keep)\\b",
+    // Distress, fear, not coping, a plea for help, urgency.
+    "\\b(distress\\w*|upset\\w*|panic\\w*|scared|frightened|terrified|afraid|desperate|urgent\\w*|emergency|struggl\\w*|worried|worry\\w*|anxious|anxiety|stress\\w*|cry\\w*|tears|tether|wits'? end|despair\\w*|hopeless|cop(e|ing)|crisis|overwhelm\\w*|can'?t face|help me|please help|hurry|asap|as soon as possible|right away|immediately|(don'?t|do not) know what to do|(haven'?t|have not|can'?t|cannot|not) (slept|sleep|sleeping)|(haven'?t|have not) (left|been out of) the (house|flat|home))\\b",
+    // A communication barrier that is already stopping or harming the
+    // customer: they cannot read, hear or use what we send, did not know,
+    // or have missed something.
+    "\\b(can'?t|cannot|can not|couldn'?t|unable to|not able to|no longer( able to)?) (read|hear|see|understand|use|access|get|reach|manage|make out|keep|put|turn|have|heat|top|cook|charge|stay)\\b",
+    "\\b(missed|missing|never got to|didn'?t get to|couldn'?t get to|lost) (\\w+ ){0,3}(appointments?|appts?|visits?|calls?|payments?|letters?|bills?|engineers?|bookings?|slots?|clinic|hospital|surgery)\\b",
+    "\\b(had no idea|no idea|didn'?t know|did not know|wasn'?t told|was not told|not told|never told|didn'?t hear|didn'?t see|didn'?t realise|didn'?t realize|unread|wasn'?t there|nobody (was in|emailed|told|wrote|rang|called))\\b",
     '\\b(keeps?|kept|keep on) (calling|phoning|ringing|texting)\\b',
     '\\bimpossible\\b',
   ].join('|'),
   'i'
 );
 
-// The categories the rules may mark "support" (see `adjustable`).
-const SUPPORT_CATEGORIES = ['disability', 'medical'];
+// Zero-width characters, removed before the harm check so they cannot split
+// a word.
+const ZERO_WIDTH = /[​-‍⁠﻿­]/g;
 
 /**
- * True when the ticket's wording allows a "support" marker at all: it asks
- * for an adjustment and shows no sign of harm now (see the notes above).
+ * True when anything in the text points to harm now or is a plea for help
+ * (see HARM_NOW). Used as a veto on "support", for a ticket and for a later
+ * comment on a support ticket (see ./commentMerge.js). The text is
+ * normalised first (NFKC, zero-width characters removed, apostrophe
+ * look-alikes straightened, spacing collapsed).
  */
-export const supportMarker = (text) => typeof text === 'string' && ADJUSTMENT.test(text) && !HARM_NOW.test(text);
+export const harmNow = (text) =>
+  typeof text === 'string' &&
+  HARM_NOW.test(text.normalize('NFKC').replace(ZERO_WIDTH, '').replace(APOSTROPHES, "'").replace(/\s+/g, ' '));
+
+// The categories the rules may hint as "support" (see `adjustable`).
+const SUPPORT_CATEGORIES = ['disability', 'medical'];
 
 /**
  * True for a signal that counts as a support need: marked `urgency:
@@ -734,7 +774,20 @@ const APOSTROPHES = /[‘’‚‛′ʼ`´]/g;
  * the category. `crisis` is true when a risk-to-life rule matched, and then the
  * crisis sentence is always one of the evidence snippets.
  */
-export const detectSignals = (text, { now = new Date() } = {}) => {
+export const detectSignals = (text, options) => scanRules(text, options).signals;
+
+/**
+ * The rules' signals plus their support hint (issue #39):
+ *   { signals, supportHints }
+ * `signals` is exactly what detectSignals returns (never an `urgency`
+ * field). `supportHints` lists the categories the rules would allow to be a
+ * support need: disability or medical, every medium or high match from an
+ * `adjustable` rule, no crisis anywhere, and the ticket asks for an
+ * adjustment (ADJUSTMENT). It is only a hint: it can never make a support
+ * need on its own, it only lets an LLM "support" through when the rules also
+ * found the category (see combineSignals in ./combine.js).
+ */
+export const scanRules = (text, { now = new Date() } = {}) => {
   const found = {};
   // The first crisis sentence seen per category, so it can be kept in evidence.
   const crisisSnippets = {};
@@ -742,7 +795,7 @@ export const detectSignals = (text, { now = new Date() } = {}) => {
   // `adjustable`: these stay "priority" (issue #39).
   const priorityOnly = new Set();
 
-  if (typeof text !== 'string') return [];
+  if (typeof text !== 'string') return { signals: [], supportHints: [] };
 
   const normalised = text.replace(APOSTROPHES, "'");
   // The current year, for "back in <year>" (see longAgo). Tests can pass `now`.
@@ -765,7 +818,7 @@ export const detectSignals = (text, { now = new Date() } = {}) => {
       const snippet = trimEvidence(sentence, match);
 
       // A medium or high match from a rule that is not `adjustable` means
-      // this category can never be a support need (see supportMarker).
+      // the rules claim priority for this category (see scanRules).
       if (rank(confidence) >= rank('medium') && !rule.adjustable) priorityOnly.add(rule.category);
 
       // Crisis is OR'd in: once on, a later match never switches it off.
@@ -792,29 +845,25 @@ export const detectSignals = (text, { now = new Date() } = {}) => {
     if (!entry.evidence.includes(snippet)) entry.evidence = [snippet, ...entry.evidence].slice(0, MAX_SNIPPETS);
   }
 
-  // Support needs (issue #39): only medium or high signals in a support
-  // category, with no crisis and no match from a rule that is not
-  // `adjustable`, and only when the ticket asks for an adjustment and shows
-  // no harm now (see supportMarker). Every other signal has no `urgency`
-  // field, which means "priority", so its shape is exactly as before.
-  // A crisis anywhere in the ticket means no support need at all.
-  if (supportMarker(normalised) && !Object.values(found).some((entry) => entry.crisis)) {
-    for (const entry of Object.values(found)) {
-      if (
-        SUPPORT_CATEGORIES.includes(entry.category) &&
-        rank(entry.confidence) >= rank('medium') &&
-        !entry.crisis &&
-        !priorityOnly.has(entry.category)
-      ) {
-        entry.urgency = SUPPORT_URGENCY;
-      }
-    }
-  }
+  // The support hint (see scanRules above). Nothing is added to the signals.
+  const anyCrisis = Object.values(found).some((entry) => entry.crisis);
+  const supportHints =
+    !anyCrisis && ADJUSTMENT.test(normalised)
+      ? Object.values(found)
+          .filter(
+            (entry) =>
+              SUPPORT_CATEGORIES.includes(entry.category) &&
+              rank(entry.confidence) >= rank('medium') &&
+              !priorityOnly.has(entry.category)
+          )
+          .map((entry) => entry.category)
+      : [];
 
   const categoryOrder = Object.keys(CATEGORIES);
-  return Object.values(found).sort(
+  const signals = Object.values(found).sort(
     (a, b) => rank(b.confidence) - rank(a.confidence) || categoryOrder.indexOf(a.category) - categoryOrder.indexOf(b.category)
   );
+  return { signals, supportHints };
 };
 
 // ---------------------------------------------------------------------------
@@ -844,9 +893,6 @@ export const outcomeOf = (signals) => {
 
 /** True for the outcomes that escalate: crisis and priority. */
 export const isEscalatedOutcome = (outcome) => outcome === 'crisis' || outcome === 'priority';
-
-/** The more urgent of two outcomes (see OUTCOMES, least urgent first). */
-export const moreUrgent = (a, b) => (OUTCOMES.indexOf(b) > OUTCOMES.indexOf(a) ? b : a);
 
 // Compatibility shim: a ticket is escalated when its outcome is crisis or
 // priority. Before issue #39 this was "any medium or high signal"; for a

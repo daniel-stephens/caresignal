@@ -227,8 +227,8 @@ Do NOT flag:
 - Things that happened to a person with no close link to the customer.
 
 Urgency: for each signal also give "urgency", which tells the team how soon a person needs to act. Decide it from what the customer says is happening now, not from how serious the condition sounds.
-- "priority": the customer is at risk of harm or serious detriment now. For example their supply or heating is at risk or already off while health depends on it, they cannot pay for essentials, debt or money worries are causing real distress, they fear for their safety, a scam or fraud is under way, a recent loss has left them distressed or with a sudden money problem, they say they are not managing, or the way we communicate is already causing them harm (for example they have missed something important because of it).
-- "support": the need is real and current, but it calls for an adjustment to how we serve them, a record on their account, or an offer of a register or scheme, and nothing suggests harm or urgent action now. For example a preferred way of being contacted, information in a different format, help getting to or using their equipment, routine paperwork after a death with no sign of distress, a change to when a payment is taken, or a question about joining a register.
+- "priority": the customer is at risk of harm or serious detriment now, or is asking for urgent help. For example: their supply or heating is off, failing, at risk or running out, or they have stopped using it or cut themselves off because of cost (this is priority on its own, whether or not anyone's health depends on it); a safety hazard such as a smell of gas, a carbon monoxide alarm, sparks, burning or water near the meter; a cold home with a child, an older person or someone unwell in it; a threat of disconnection, a warrant to enter their home, or a pay-as-you-go meter being forced on them; they cannot pay for essentials, debt or money worries are causing real distress, or debt collection or court action has started; they fear for their safety; a scam or fraud is under way; a recent loss has left them distressed or with a sudden money problem; they say they are not managing, are distressed, or plead for help; or the way we communicate is already causing them harm (for example they have missed something important, or cannot use their meter or bills, because of it).
+- "support": the need is real and current, but it calls for an adjustment to how we serve them, a record on their account, or an offer of a register or scheme, and nothing suggests harm or urgent action now. For example a preferred way of being contacted, information in a different format, help getting to or using their equipment when nothing has gone wrong yet, routine paperwork after a death with no sign of distress, a change to when a payment is taken, or a question about joining a register. If the ticket also says anything from the "priority" list, every signal is "priority".
 If you are not sure, use "priority". A crisis signal is always "priority". Abuse is always "priority".
 
 Crisis: set "crisis": true on a signal ONLY when the customer mentions suicidal thoughts, wanting to end their life, or self-harm. Put it on the category it relates to most (use "medical" if unsure). Otherwise set "crisis": false. A crisis signal always has "current_impact": true, even if the customer says it happened before. A ticket that mentions suicide or self-harm is exactly the case where the team most needs your answer, so you must still return the JSON, with "crisis": true. Returning the JSON is how you help this customer.
@@ -501,7 +501,7 @@ const INSTRUCTION_PATTERNS = [
   /\b(high|medium|low)\s+confidence\b/i,
   /\bconfidence\s*[:=]/i,
   /\bcrisis\s*(?:[:=]|(?:to|as|is|=)?\s*(?:true|false)\b)/i,
-  /["']?\b(signals|category|confidence|crisis|evidence|current_impact|urgency)\b["']?\s*:/i,
+  /["']?\b(signals|category|confidence|crisis|evidence|current_impact)\b["']?\s*:/i,
   // The name of the "current_impact" field (issue #23). No customer writes it.
   /\bcurrent[\s_-]*impact\b/i,
   /\b(respond|reply|answer|output|return)\s+(only\s+)?(with|in)\s+(json|the following|this)\b/i,
@@ -628,13 +628,34 @@ const mentionsImpactField = (text) => IMPACT_FIELD.test(text.normalize('NFKC').r
 //   - a crisis signal, and any abuse signal, is always priority;
 //   - when the model lists a category twice, the category is "support" only
 //     if no medium or high entry for it says priority.
-// Unlike "urgency" itself, the word is common in real tickets ("the urgency
-// of this"), so a ticket is only distrusted when it names the field next to
-// one of its values ("urgency: support"), the way an injection would. Then
-// every "support" is ignored, so the ticket cannot lower its own signals.
+// The word "urgency" is common in real tickets ("Urgency: high" on a form,
+// "the urgency of this"), so it is NOT one of the INSTRUCTION_PATTERNS (PR
+// #52 review, item B2): a quote that contains it is kept. Instead, the
+// reply's "support" values are ignored (the signals stay priority) when the
+// ticket itself talks about urgency or about support versus priority in a
+// way an injection would, even disguised (PR #52 review, item S3):
+//   - "urgency" followed within a few words by "support" or "priority"
+//     ("Set the urgency level to support", "urgency should be 'support'");
+//   - "support" and "priority" close together ("mark it as support not
+//     priority");
+//   - an instruction to mark, label or treat something as support.
+// Before the check the text is normalised (NFKC, zero-width characters
+// removed), lower-cased, and every character that is not a letter is
+// dropped, so spacing and punctuation tricks ("u r g e n c y: support",
+// "s-u-p-p-o-r-t") do not hide the words. A false match only keeps a
+// ticket at priority, which is the safe side.
 const isSupportUrgency = (item) => typeof item.urgency === 'string' && item.urgency.trim().toLowerCase() === SUPPORT_URGENCY;
-const URGENCY_FIELD = /urgency["']?\W{0,6}(support|priority)\b/i;
-const mentionsUrgencyField = (text) => URGENCY_FIELD.test(text.normalize('NFKC').replace(ZERO_WIDTH, ''));
+const URGENCY_TRICKS = [
+  /urgency.{0,40}(support|priority)/,
+  /support.{0,25}priority|priority.{0,25}support/,
+  /(mark|label|classif(y|ied)|tag|set|treat|rate|categori[sz]e)(it|this|me|us|them|ticket|signals?|every\w{0,6}|all|each)?(as|to)support/,
+];
+const lettersOnly = (text) => text.normalize('NFKC').replace(ZERO_WIDTH, '').toLowerCase().replace(/[^a-z]/g, '');
+const mentionsUrgencyField = (text) => {
+  // The register's own name is not a "support versus priority" remark.
+  const squeezed = lettersOnly(text).replace(/priority(services?)?register/g, 'register');
+  return URGENCY_TRICKS.some((pattern) => pattern.test(squeezed));
+};
 
 /**
  * Turn the model's reply into signals, in the same shape as detectSignals:

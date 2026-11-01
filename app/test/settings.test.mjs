@@ -36,7 +36,7 @@ import { buildView, createPanelResolvers, FCA_REGISTER_TEXT } from '../src/resol
 import { createHistoryResolver } from '../src/resolvers/history.js';
 import { createHandler } from '../src/trigger.js';
 import { createCommentHandler } from '../src/commentTrigger.js';
-import { snapshotJira, buildSnapshot, fixtureOf, withoutOutcomeField, SUPPORT_OUTCOME_IDS } from '../scripts/energy-snapshot.mjs';
+import { snapshotJira, buildSnapshot, fixtureOf, withoutOutcomeField } from '../scripts/energy-snapshot.mjs';
 import {
   formDefaults,
   settingsFromForm,
@@ -477,25 +477,22 @@ describe('energy preset is byte-identical to the behaviour before #37', () => {
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/energy-snapshot.json', import.meta.url), 'utf8'));
   const modules = { processIssue, processComment, buildView, buildGuidance };
 
-  // The `outcome` field (issue #39): "support" only for SUPPORT_OUTCOME_IDS,
-  // and for every other ticket the outcome its signals give, with
-  // `escalated` still "true" exactly for priority and crisis.
+  // The `outcome` field (issue #39): the outcome the signals give, with
+  // `escalated` still "true" exactly for priority and crisis, and never
+  // "support" (the snapshot runs the rules alone, PR #52 review item B1).
   const checkOutcomes = (snapshot) => {
     for (const entry of snapshot) {
       for (const property of [entry.issue.property, entry.comment.property]) {
         if (!property) continue;
         assert.equal(property.outcome, outcomeOf(property.signals), entry.id);
         assert.equal(property.escalated === 'true', ['priority', 'crisis'].includes(property.outcome), entry.id);
-        assert.equal(property.outcome === 'support', SUPPORT_OUTCOME_IDS.includes(entry.id), entry.id);
+        assert.notEqual(property.outcome, 'support', entry.id);
       }
     }
   };
 
-  test('only the support-outcome tickets changed since #37 (issue #39)', () => {
-    assert.deepEqual(Object.keys(fixture.beforeIssue39).sort(), [...SUPPORT_OUTCOME_IDS].sort());
-    for (const id of SUPPORT_OUTCOME_IDS) assert.notEqual(fixture.beforeIssue39[id], fixture.hashes[id], id);
-    // None of them is a full sample, so every sample is still the pre-#37 record.
-    for (const id of SUPPORT_OUTCOME_IDS) assert.equal(fixture.samples[id], undefined, id);
+  test('no ticket changed since #37 (issue #39 adds only the `outcome` field)', () => {
+    assert.equal(fixture.beforeIssue39, undefined);
   });
 
   // Issue #39: the new `outcome` field is left out of the byte comparison

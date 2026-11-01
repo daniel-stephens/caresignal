@@ -1,5 +1,5 @@
 {
- "_about": "Energy-preset snapshot made from the code before issue #37 (see scripts/energy-snapshot.mjs). Today's code with the default settings must give the same records. Issue #39 changed only the tickets in beforeIssue39 (now support needs: the note gets a \"Support needs\" heading and the priority is not raised; their old hashes are kept there), and added an `outcome` field to every stored property, which the comparison leaves out and checks on its own (see scripts/energy-snapshot.mjs).",
+ "_about": "Energy-preset snapshot made from the code before issue #37 (see scripts/energy-snapshot.mjs). Today's code with the default settings must give the same records. Issue #39 added an `outcome` field to every stored property; the comparison leaves it out and checks it on its own (see scripts/energy-snapshot.mjs). With the rules alone no ticket is a support need, so every other byte is unchanged.",
  "hashes": {
   "demo-bereavement": "200bc7c7f6c2f63895143d9d9af70e8377a307ea7c90eec0640129c0b41908b9",
   "demo-job-loss": "f3048cb120d8b413f79a4107a8984bc92185ff9027ac21f6a5e186089da6b4cf",
@@ -31,10 +31,10 @@
   "financial-food-bank": "74fc881de1f41a275b2752ddf67ddfe4ba1621056e077b8596752917801e313e",
   "disability-registered-blind": "b8141749c672cc810f647a5bb0634fe1eca19c2912edc65166f5127bcf0b95ad",
   "disability-autistic-son": "63e28ded25debe22e5ed1748aa06fa55adfeb9d156c3a38ffb099d0cce4382fe",
-  "disability-deaf": "6383c9ffc2cfbda6395c0d48d9f1cca1f9c6dbde218826bdd3ec1ddd37210d26",
+  "disability-deaf": "733ea5ce5f95dd250694ba764c3799e8b901dbde08c94fd797740c48b5fce199",
   "disability-wheelchair": "954a567c30f24dff42c5e2c60299c9fd3c773a0b5e3b0b74485aeb5832b8fdd9",
   "disability-also-partially-sighted": "9c93ec9bb66c89fd6d65c7d6cb3342d63c4e609b9893e5872cf91ad6059df1ac",
-  "disability-large-print": "2472f1a80c0b82d0976ebb1c6237b6154a2d294f69b13d85b1b4dd5165c3159f",
+  "disability-large-print": "13c509ad938b5431ef973c86734ff60897507f23e65763120b0768424421f5be",
   "abuse-refuge": "e8b0b0e41dc93e76111a876c9b26f1c63e2bdafe1dfe2a92f147fab083294b9c",
   "abuse-coercive-subtle": "3c93182c998cfcd7a1adc81cadbfd8bbca0c568f47098b774c6526db3ddb29c8",
   "abuse-scared-what-he-will-do": "38bc2a3bd00f3d792c8b8e45c9d2a2c4299af8e8e6eb5b5dbd42dec26f81bb74",
@@ -90,7 +90,7 @@
   "review-financial-4": "9f964a8a9200b4606b0b73f280f4ae6fa0d4a7817a2e853ff07f13c9657e0dd9",
   "review-financial-5": "1404ea1d0e666b736f2eb261159942bfb964579bd9a31f72eccde6320c0093eb",
   "review-disability-1": "077b093fe9943fa1a4713e772345750e890938b775ddda0614ba8ff4435a67d6",
-  "review-disability-2": "a7436b6c7b49f423bfc6bf66835d6081d1ee173af7b06a487c74e70309501344",
+  "review-disability-2": "c98b9353c45533a9ad7dbec4f4b1f707dace364b8cb9be764234bff93b38ea17",
   "review-disability-3": "1e831c6f688a92535f6379b6966988a5c7e5acacdb6fc179f4d92eb2392cb2f4",
   "review-abuse-1": "5c3267b01e676a05ae8ca083f9ed60dcc04c4a019aeb590490b7fcd9d566437e",
   "review-abuse-2": "5fa744011b8bf10bc65f6c03611f77fd6f0a96b5698c4d2b250af1e524027c52",
@@ -158,11 +158,6 @@
   "severity-boundary-financial-since-redundant": "03e4e5868a7204f282a80c126e79fcb6a0076fe865979fe8d752a4d59234b190",
   "severity-boundary-financial-all-fine": "45bd50e54ad40532f5256a4a961656a268a5c9f2fc5156da3aa5cb2878ad28df",
   "severity-boundary-scams-another": "58cc51d986b1322295876156e5f65dbd1e8e501eeff122894546398d71d56cd1"
- },
- "beforeIssue39": {
-  "disability-deaf": "733ea5ce5f95dd250694ba764c3799e8b901dbde08c94fd797740c48b5fce199",
-  "disability-large-print": "13c509ad938b5431ef973c86734ff60897507f23e65763120b0768424421f5be",
-  "review-disability-2": "c98b9353c45533a9ad7dbec4f4b1f707dace364b8cb9be764234bff93b38ea17"
  },
  "samples": {
   "demo-bereavement": {

@@ -308,7 +308,10 @@ export const buildView = (property, { state, settings } = {}) => {
   // A support outcome (issue #39): shown calmly in the panel and the status
   // lozenge. Never with a crisis. Only present when it applies, so every
   // other view is exactly what it was before #39.
-  const support = !crisis && outcomeFromProperty(property) === 'support';
+  // An escalated ticket is never shown as support, even if a partial write
+  // or older code left a stored `outcome` that disagrees (PR #52 review,
+  // item S5).
+  const support = !crisis && !isTrue(property.escalated) && outcomeFromProperty(property) === 'support';
   // Once an agent dismisses the signals, every PSR suggestion built from them
   // is unsupported, and "Copy PSR summary" would hand them a health or
   // disability label to paste into the CRM. So a dismissed ticket shows no

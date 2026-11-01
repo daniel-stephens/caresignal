@@ -17,6 +17,7 @@
 import { processComment as defaultProcessComment, preFilterEvent } from './processing/processComment.js';
 import { isTransientStatus } from './processing/processIssue.js';
 import { appRequester, llmEnabled, retryLater, readSettingsSafely } from './trigger.js';
+import { OUTCOMES as OUTCOME_WORDS } from './detection/rules.js';
 import { DEFAULT_SETTINGS, effectiveLlm } from './shared/settings.js';
 import { loadSettings as loadStoredSettings } from './settings/store.js';
 
@@ -76,7 +77,9 @@ export const createCommentHandler =
       `CareSignal: comment ${commentId} on ${issueId} ${result.outcome}${attempt}` +
         (result.reason ? ` (${result.reason})` : '') +
         (result.outcome === 'stored'
-          ? ` changes=${(result.changes || []).length} escalated=${result.escalated === true} reopened=${result.reopened === true}`
+          ? ` changes=${(result.changes || []).length} escalated=${result.escalated === true} reopened=${result.reopened === true}` +
+            // The outcome after the comment (issue #39): a fixed word, safe to log.
+            (OUTCOME_WORDS.includes(result.property?.outcome) ? ` outcome=${result.property.outcome}` : '')
           : '') +
         (errors.length ? ` errors=${errors.length}` : '')
     );

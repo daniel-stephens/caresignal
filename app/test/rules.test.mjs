@@ -68,8 +68,10 @@ describe('fixture tickets', () => {
       }
 
       assert.equal(shouldEscalate(signals), ticket.escalate, `escalate should be ${ticket.escalate}, got ${got}`);
-      // Issue #39: the outcome, where the fixture states it.
-      if (ticket.outcome) assert.equal(outcomeOf(signals), ticket.outcome, `outcome should be ${ticket.outcome}, got ${got}`);
+      // Issue #39: the rules-only outcome, where the fixture states one
+      // (`rulesOutcome`, or `outcome` when the LLM would not change it).
+      const rulesOutcome = ticket.rulesOutcome || ticket.outcome;
+      if (rulesOutcome) assert.equal(outcomeOf(signals), rulesOutcome, `outcome should be ${rulesOutcome}, got ${got}`);
 
       for (const signal of signals) {
         for (const snippet of signal.evidence) assert.ok(snippet.length <= MAX_EVIDENCE, `evidence too long: ${snippet}`);

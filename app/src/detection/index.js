@@ -34,6 +34,7 @@
 
 import {
   detectSignals,
+  scanRules,
   shouldEscalate,
   hasCrisis,
   outcomeOf,
@@ -44,7 +45,7 @@ import {
 } from './rules.js';
 import { ticketText, rulesText, splitSubjectEvidence } from './subject.js';
 import { detectWithLlm } from './llm.js';
-import { combineSignals } from './combine.js';
+import { combineSignals, supportOptions } from './combine.js';
 import { MODERATED_REASON } from '../shared/status.js';
 
 export {
@@ -150,6 +151,12 @@ export const llmErrorLogFields = (error) => {
  *
  * When llmError is 'moderated', MODERATION_SIGNAL is added to the signals so
  * the ticket is reviewed as a possible crisis (see the note at the top).
+ *
+ * Support needs (issue #39): a signal can be a support need (`urgency:
+ * 'support'`) only when llmStatus is 'ok', the LLM said "support" for that
+ * category, and nothing in the ticket points to harm now (see
+ * supportOptions in ./combine.js). With the LLM off or failed, the signals
+ * are exactly what they were before #39 (never a support need).
  */
 export const detect = async (input, { llm = false, log = console } = {}) => {
   const ticket = typeof input === 'string' ? null : input && typeof input === 'object' ? input : {};
@@ -157,12 +164,13 @@ export const detect = async (input, { llm = false, log = console } = {}) => {
   // With a ticket, quotes found only in the summary move to `subjectEvidence`.
   const finish = (signals) => (ticket ? splitSubjectEvidence(signals, ticket) : signals);
 
-  const ruleSignals = detectSignals(ticket ? rulesText(ticket) : text);
+  const { signals: ruleSignals, supportHints } = scanRules(ticket ? rulesText(ticket) : text);
   if (!llm) return { signals: finish(combineSignals(ruleSignals, [])), llmStatus: 'off', llmError: null };
 
   try {
     const llmSignals = await detectWithLlm(text, { ...(llm === true ? {} : llm), breaks });
-    return { signals: finish(combineSignals(ruleSignals, llmSignals)), llmStatus: 'ok', llmError: null };
+    const support = supportOptions([text, ticket ? rulesText(ticket) : text], supportHints);
+    return { signals: finish(combineSignals(ruleSignals, llmSignals, support)), llmStatus: 'ok', llmError: null };
   } catch (error) {
     const fields = llmErrorLogFields(error);
     log.warn('CareSignal: LLM detection failed, using phrase rules only', fields);

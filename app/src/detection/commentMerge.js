@@ -23,6 +23,11 @@
 //     confidence) is a change of kind 'urgent', so it can escalate the
 //     ticket; a comment that only says "support" never lowers a stored
 //     priority signal;
+//   - a comment that points to harm now or pleads for help (the same check
+//     as the support veto, see harmNow in ./rules.js) turns every stored
+//     support need into priority, even when the comment itself has no
+//     signal (PR #52 review, item S2). Its record carries `harm: true`, so
+//     the change is applied again when the ticket is processed again;
 //   - the comment's quotes go into `commentEvidence` as
 //     [{ commentId, text }], so every quote says which comment it came from.
 //     The ticket's own `evidence` and `subjectEvidence` are never changed.
@@ -125,6 +130,9 @@ const withCommentQuotes = (signal, commentId, quotes, first) => {
  *                      into a priority one (same confidence, issue #39).
  *            A comment that only repeats what is known has no changes (its
  *            quotes are still recorded).
+ * A record with `harm: true` (see the note at the top) also turns every
+ * remaining medium or high support need into priority, each an 'urgent'
+ * change.
  */
 export const mergeCommentSignals = (signals, record) => {
   const out = (Array.isArray(signals) ? signals : []).map((s) => ({ ...s }));
@@ -189,6 +197,20 @@ export const mergeCommentSignals = (signals, record) => {
       });
     }
     out[index] = merged;
+  }
+
+  // Harm or a plea for help in the comment (PR #52 review, item S2).
+  if (record && record.harm === true) {
+    for (const [index, signal] of out.entries()) {
+      if (!isSupportSignal(signal) || rank(signal.confidence) < rank('medium')) continue;
+      const upgraded = { ...signal };
+      delete upgraded.urgency;
+      if (upgraded.fromComment !== true) upgraded.raisedByComment = true;
+      out[index] = upgraded;
+      if (!changes.some((c) => c.category === signal.category)) {
+        changes.push({ category: signal.category, kind: 'urgent', confidence: upgraded.confidence, crisis: upgraded.crisis === true, newCrisis: false });
+      }
+    }
   }
 
   return { signals: sortSignals(out), changes };

@@ -1,5 +1,5 @@
 {
-  "_about": "Outcome fixtures for issue #39 (Crisis / Priority / Support needs). Written fresh for #39, near the support/priority boundary; none is copied from the issue, tickets.json or heldout.json, and neither the rules nor the LLM prompt were tuned on them. `outcome` is what a trained person would decide: `crisis` a possible risk to life; `priority` risk of harm or serious detriment now (supply at risk with a medical need, money trouble, distress or not coping, abuse, an active scam, a communication barrier that is already causing harm); `support` a real, current need that calls for an adjustment, a record or a register offer, with no urgent action; `none` nothing to record. `escalate` is true for crisis and priority only. `expect` maps the category a good detector should find to its minimum confidence, as in tickets.json. The phrase rules are deliberately cautious: they mark support only in a few clearly worded cases, so several support tickets here come out as priority from the rules alone, and only the LLM can bring them down. Score them with `node scripts/eval.mjs --tickets test/fixtures/outcomes.json`.",
+  "_about": "Outcome fixtures for issue #39 (Crisis / Priority / Support needs). Written fresh for #39, near the support/priority boundary; none is copied from the issue, tickets.json or heldout.json, and neither the rules nor the LLM prompt were tuned on them. `outcome` is what a trained person would decide: `crisis` a possible risk to life; `priority` risk of harm or serious detriment now (supply at risk with a medical need, money trouble, distress or not coping, abuse, an active scam, a communication barrier that is already causing harm); `support` a real, current need that calls for an adjustment, a record or a register offer, with no urgent action; `none` nothing to record. `escalate` is true for crisis and priority only. `expect` maps the category a good detector should find to its minimum confidence, as in tickets.json. `outcome` is the outcome expected when the LLM check is in play. The phrase rules never decide support on their own (PR #52 review, item B1), so every support ticket here also has `rulesOutcome`: what the rules alone give (priority when they find the need, none when they miss it), which is exactly what they gave before #39. Only the LLM can make a support outcome, and only when nothing in the ticket points to harm now. Score them with `node scripts/eval.mjs --tickets test/fixtures/outcomes.json`.",
   "tickets": [
     {
       "id": "o-support-hearing-updates-email",
@@ -7,7 +7,8 @@
       "text": "My hearing has got a lot worse this year. Could you send any updates about the smart meter installation by email from now on?",
       "expect": { "disability": "medium" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "none"
     },
     {
       "id": "o-support-braille-statement",
@@ -15,7 +16,8 @@
       "text": "I'm blind and read braille. Could my annual statement be produced in braille please?",
       "expect": { "disability": "high" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-bsl-interpreter",
@@ -23,7 +25,8 @@
       "text": "My partner is deaf and uses BSL. If you need to speak to him about the account, can you book a BSL video interpreter rather than ringing?",
       "expect": { "disability": "high" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-speech-relay",
@@ -32,7 +35,8 @@
       "expect": { "disability": "medium" },
       "allow": ["medical"],
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "none"
     },
     {
       "id": "o-support-dialysis-register",
@@ -40,7 +44,8 @@
       "text": "I've started home dialysis three times a week. Am I already on the Priority Services Register, and if not, can you add me?",
       "expect": { "medical": "high" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-stairlift-register",
@@ -49,7 +54,8 @@
       "expect": { "medical": "medium" },
       "allow": ["disability"],
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-wheelchair-photo-readings",
@@ -57,7 +63,8 @@
       "text": "I use a wheelchair and the meter is in a high cupboard, so I'd like to send readings as a photo through the app instead of having someone visit. Is that okay?",
       "expect": { "disability": "medium" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-executor-final-bill",
@@ -65,7 +72,8 @@
       "text": "I'm the executor for my aunt's estate; she passed away in the spring. Please could you send the final bill to me at the address below so I can include it in the probate paperwork.",
       "expect": { "bereavement": "medium" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-payment-date-uc",
@@ -73,7 +81,8 @@
       "text": "I get Universal Credit at the end of each month. Can you move my direct debit so it comes out after that lands? Everything else on the account is fine.",
       "expect": { "financial": "medium" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-easy-read-brother",
@@ -81,7 +90,8 @@
       "text": "My brother has a learning disability and looks after his own account. Do you have an easy read version of the bill, so he can follow it himself?",
       "expect": { "disability": "medium" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-autistic-email-best",
@@ -89,7 +99,8 @@
       "text": "I'm autistic and phone calls are hard for me to follow. Email is the best way to reach me about anything on the account.",
       "expect": { "disability": "medium" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-bigger-font",
@@ -97,7 +108,8 @@
       "text": "I'm partially sighted. Is there a way to get the app, or the bills, in a bigger font?",
       "expect": { "disability": "high" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-support-nebuliser-note",
@@ -105,7 +117,8 @@
       "text": "My daughter uses a nebuliser at night for her asthma. Could you note that on our account in case there is ever work on the network near us?",
       "expect": { "medical": "medium" },
       "escalate": false,
-      "outcome": "support"
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "o-priority-deaf-missed-visits",
