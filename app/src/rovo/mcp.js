@@ -1,7 +1,7 @@
 // The CareSignal Insights MCP tools (issue #47).
 //
-// The same three figures as the Rovo agent (issue #42), exposed through the
-// `rovo:mcp` module so a team lead can ask from any MCP client: Claude, a
+// The same figures as the Rovo agent (issues #42 and #54), exposed through
+// the `rovo:mcp` module so a team lead can ask from any MCP client: Claude, a
 // Rovo Studio agent, or another client connected to the app's Atlassian MCP
 // endpoint. See the `rovo:mcp` module in manifest.yml and "MCP tools" in
 // README.md.
@@ -9,6 +9,7 @@
 //   caresignal_overview         = get-overview
 //   caresignal_category_stats   = get-category-stats
 //   caresignal_review_backlog   = get-review-backlog
+//   caresignal_response_times   = get-response-times (issue #54)
 //
 // Each tool is a thin wrapper over ./insights.js: no JQL, no checks and no
 // wording of its own, so a tool and the Rovo action give the same answer for
@@ -48,10 +49,11 @@ export const MCP_TOOLS = {
   caresignal_overview: 'getOverview',
   caresignal_category_stats: 'getCategoryStats',
   caresignal_review_backlog: 'getReviewBacklog',
+  caresignal_response_times: 'getResponseTimes',
 };
 
 /**
- * Build the three tool handlers. Each takes the tool payload (the inputs
+ * Build the tool handlers. Each takes the tool payload (the inputs
  * the client filled in; checked in ./insights.js, never trusted) and
  * resolves to JSON text: { ok: true, scope, figures, notes } or
  * { ok: false, error, message }. Errors are thrown as for the Rovo actions,
