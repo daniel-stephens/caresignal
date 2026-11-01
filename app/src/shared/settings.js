@@ -223,7 +223,19 @@ export const effectiveLlm = (envEnabled, settings) => Boolean(envEnabled) && set
 // How many changes the log keeps (newest last).
 export const MAX_AUDIT = 20;
 
-const samePriority = (a, b) => (a && a.id) === (b && b.id) && (a && a.name) === (b && b.name);
+// Two target priorities are the same when they pick the same Jira priority.
+// With both ids known, the ids and names must match (as before). When either
+// has no id (the default "High", or a site whose priorities could not be
+// read), it is matched by name, case-insensitively, exactly as processIssue
+// matches it. So the default { id: null, name: 'High' } and the site's
+// { id: '2', name: 'High' } that the form resolves it to on a first save are
+// not a change (issue #48).
+const samePriority = (a, b) => {
+  const p = a || {};
+  const q = b || {};
+  if (p.id && q.id) return p.id === q.id && p.name === q.name;
+  return typeof p.name === 'string' && typeof q.name === 'string' && p.name.toLowerCase() === q.name.toLowerCase();
+};
 
 /** The fields that differ between two settings objects, in FIELDS order. */
 export const changedFields = (before, after) => {
