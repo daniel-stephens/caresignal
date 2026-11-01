@@ -501,6 +501,21 @@ export const instructionSpans = (text) => {
 
 const overlaps = (start, end, spans) => spans.some(([s, e]) => start < e && end > s);
 
+// A quote must not run across a break (the end of the ticket summary, see
+// ../detection/subject.js), or the summary would be glued to the first
+// description sentence. When it does, only the part after the break (the
+// description) is kept, or the part before it when the part after is too
+// short to be evidence.
+const cutAtBreak = (text, start, end, breaks) => {
+  for (const at of breaks) {
+    if (start < at && end > at) {
+      const after = text.slice(at, end).trim();
+      return after.length >= MIN_EVIDENCE ? after : text.slice(start, at);
+    }
+  }
+  return text.slice(start, end);
+};
+
 /**
  * Find `quote` in the ticket and return the ticket's own text for it
  * (shortened if long), or null when it is not there, too short, or overlaps
@@ -521,7 +536,7 @@ const verbatimQuote = (quote, ticket) => {
     const start = ticket.map.starts[at];
     const end = ticket.map.ends[at + candidate.length - 1];
     if (overlaps(start, end, ticket.instructions)) return null;
-    const original = ticket.text.slice(start, end).trim();
+    const original = cutAtBreak(ticket.text, start, end, ticket.breaks).trim();
     return original.length >= MIN_EVIDENCE ? shortenQuote(original) : null;
   }
   return null;
@@ -533,16 +548,22 @@ const verbatimQuote = (quote, ticket) => {
  * Throws (with a short `code`, no reply text) if the reply is not valid JSON
  * in the expected shape. Signals with an unknown category or confidence, or
  * with no quote found in the ticket, are dropped. A category the model lists
- * twice is merged into one signal.
+ * twice is merged into one signal. A quote that crosses one of `breaks`
+ * (positions in the ticket text, such as the end of the summary) is cut there.
  */
-export const parseLlmResponse = (raw, ticketText) => {
+export const parseLlmResponse = (raw, ticketText, { breaks = [] } = {}) => {
   const parsed = extractJson(raw);
   if (!isPlainObject(parsed) || !Array.isArray(parsed.signals)) {
     throw llmError('no-signals', 'LLM reply did not contain a "signals" array', replyFacts(raw));
   }
 
   const text = String(ticketText ?? '');
-  const ticket = { text, map: foldWithMap(text), instructions: instructionSpans(text) };
+  const ticket = {
+    text,
+    map: foldWithMap(text),
+    instructions: instructionSpans(text),
+    breaks: (Array.isArray(breaks) ? breaks : []).filter(Number.isInteger),
+  };
   const found = {};
 
   for (const item of parsed.signals) {
@@ -827,6 +848,8 @@ export const fetchLlmReply = async (text, options = {}) => (await fetchLlmRespon
  *   model      model id. Default: CARESIGNAL_LLM_MODEL, else DEFAULT_MODEL.
  *   timeoutMs  total time allowed, default DEFAULT_TIMEOUT_MS.
  *   env        where to read CARESIGNAL_LLM_MODEL, default process.env.
+ *   breaks     positions in `text` that a quote must not cross, such as the
+ *              end of the ticket summary (see ./subject.js).
  *
  * Returns signals in the detectSignals shape. Throws on failure, timeout,
  * moderation or an invalid reply; use detect() in ./index.js for the
@@ -836,7 +859,7 @@ export const detectWithLlm = async (text, options = {}) => {
   if (typeof text !== 'string' || text.trim() === '') return [];
   const { text: reply, finishReason } = await fetchLlmResponse(text, options);
   try {
-    return parseLlmResponse(reply, text);
+    return parseLlmResponse(reply, text, { breaks: options.breaks });
   } catch (error) {
     // Add the finish reason so a bad reply can be explained from the logs.
     if (error?.name === 'CareSignalLlmError' && finishReason) error.finishReason = finishReason;

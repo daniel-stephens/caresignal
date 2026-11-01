@@ -33,6 +33,7 @@
 //     adds no signal, so one setup problem cannot flag every ticket.
 
 import { detectSignals, shouldEscalate, hasCrisis, CATEGORIES, CONFIDENCE_LEVELS } from './rules.js';
+import { ticketText, rulesText, splitSubjectEvidence } from './subject.js';
 import { detectWithLlm } from './llm.js';
 import { combineSignals } from './combine.js';
 import { MODERATED_REASON } from '../shared/status.js';
@@ -109,6 +110,12 @@ export const llmErrorLogFields = (error) => {
 /**
  * Detect vulnerability signals in ticket text.
  *
+ * `input` is either a string (any text, used as it is) or a ticket's
+ * `{ summary, description }` (plain text). With a ticket, the summary and the
+ * description are kept apart (see ./subject.js): description sentences are
+ * preferred as evidence, a quote found only in the summary goes in the
+ * signal's `subjectEvidence`, and no quote joins the two.
+ *
  * Options:
  *   llm   false/undefined: rules only.
  *         true: rules + the real Forge LLM.
@@ -124,17 +131,22 @@ export const llmErrorLogFields = (error) => {
  * When llmError is 'moderated', MODERATION_SIGNAL is added to the signals so
  * the ticket is reviewed as a possible crisis (see the note at the top).
  */
-export const detect = async (text, { llm = false, log = console } = {}) => {
-  const ruleSignals = detectSignals(text);
-  if (!llm) return { signals: combineSignals(ruleSignals, []), llmStatus: 'off', llmError: null };
+export const detect = async (input, { llm = false, log = console } = {}) => {
+  const ticket = typeof input === 'string' ? null : input && typeof input === 'object' ? input : {};
+  const { text, breaks } = ticket ? ticketText(ticket) : { text: input, breaks: [] };
+  // With a ticket, quotes found only in the summary move to `subjectEvidence`.
+  const finish = (signals) => (ticket ? splitSubjectEvidence(signals, ticket) : signals);
+
+  const ruleSignals = detectSignals(ticket ? rulesText(ticket) : text);
+  if (!llm) return { signals: finish(combineSignals(ruleSignals, [])), llmStatus: 'off', llmError: null };
 
   try {
-    const llmSignals = await detectWithLlm(text, llm === true ? {} : llm);
-    return { signals: combineSignals(ruleSignals, llmSignals), llmStatus: 'ok', llmError: null };
+    const llmSignals = await detectWithLlm(text, { ...(llm === true ? {} : llm), breaks });
+    return { signals: finish(combineSignals(ruleSignals, llmSignals)), llmStatus: 'ok', llmError: null };
   } catch (error) {
     const fields = llmErrorLogFields(error);
     log.warn('CareSignal: LLM detection failed, using phrase rules only', fields);
     const extra = fields.reason === 'moderated' ? [MODERATION_SIGNAL] : [];
-    return { signals: combineSignals(ruleSignals, extra), llmStatus: 'failed', llmError: fields.reason };
+    return { signals: finish(combineSignals(ruleSignals, extra)), llmStatus: 'failed', llmError: fields.reason };
   }
 };

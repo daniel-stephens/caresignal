@@ -22,7 +22,7 @@ import { shouldEscalate, hasCrisis } from '../detection/rules.js';
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { adfToText } from './adf.js';
-import { MODERATED_TEXT, isModerated, isModerationOnly } from '../shared/status.js';
+import { MODERATED_TEXT, SUBJECT_PREFIX, isModerated, isModerationOnly, signalTitle } from '../shared/status.js';
 
 // Issue property key. The `jira:entityProperty` module in manifest.yml indexes
 // this property so JQL can query it.
@@ -32,7 +32,9 @@ export const PROPERTY_KEY = 'caresignal';
 // v2 added `crisis`, `priorityChecked` and `noteError`.
 // v3 added `llmStatus`, `llmError` and a `source` on each signal.
 // A v3 signal may also carry `reason: "moderated"` (a blocked AI check, issue
-// #19). Older readers ignore unknown fields, so this did not need a new version.
+// #19), and `subjectEvidence`: quotes found only in the ticket summary (issue
+// #20). Older readers ignore unknown fields, so these did not need a new
+// version.
 export const PROPERTY_VERSION = 3;
 
 // Statuses that mean a person has already made a decision. Re-processing must
@@ -254,12 +256,20 @@ export const escapeWiki = (text) => String(text).replace(/[{}[\]|!\\]/g, (ch) =>
 // its line is MODERATED_TEXT, never "Serious illness or medical dependency".
 // When the block was merged into a signal the rules found, MODERATED_TEXT is
 // added after that signal's quotes.
+// A crisis signal is headed "Possible risk to life", not its category name
+// (see signalTitle). A quote from the ticket summary is shown as
+// Subject: "...", after the description quotes.
 const signalLine = (signal) => {
   if (isModerationOnly(signal)) return MODERATED_TEXT;
-  const evidence =
-    signal.evidence && signal.evidence.length ? `: ${signal.evidence.map((e) => `"${escapeWiki(e)}"`).join('; ')}` : '';
+  const quotes = [
+    ...(Array.isArray(signal.evidence) ? signal.evidence : []).map((e) => `"${escapeWiki(e)}"`),
+    ...(Array.isArray(signal.subjectEvidence) ? signal.subjectEvidence : []).map(
+      (e) => `${SUBJECT_PREFIX}: "${escapeWiki(e)}"`
+    ),
+  ];
+  const evidence = quotes.length ? `: ${quotes.join('; ')}` : '';
   const moderated = isModerated(signal) ? ` ${MODERATED_TEXT}` : '';
-  return `${signal.label || signal.category} (${signal.confidence} confidence)${evidence}${moderated}`;
+  return `${signalTitle(signal)} (${signal.confidence} confidence)${evidence}${moderated}`;
 };
 
 // The crisis line. When every crisis flag comes from a blocked AI check, the
@@ -405,7 +415,9 @@ const writeProperty = async (requestJira, issueId, value) => {
  *     categories: ["medical", ...],
  *     signals: [...],                   // merged rule + LLM signals, each with
  *                                       // `source` (rules/llm/both); evidence
- *                                       // snippets only, never the full text
+ *                                       // snippets only, never the full text;
+ *                                       // quotes found only in the summary
+ *                                       // are in `subjectEvidence`
  *     llmStatus: "off" | "ok" | "failed" | "skipped",  // skipped: no time left
  *     llmError: string | null,          // short code when llmStatus is failed
  *     status: "pending" | "clear" | "confirmed" | "dismissed",
@@ -452,7 +464,10 @@ export const processIssue = async (issueId, options = {}) => {
   }
 
   // 4. Detect. The text only lives in memory; we store evidence snippets.
-  const text = [fields.summary || '', adfToText(fields.description)].filter(Boolean).join('\n');
+  //    The summary and the description are passed apart, so evidence can
+  //    prefer the description and show a summary quote as "Subject: ..."
+  //    (see ../detection/subject.js).
+  const ticket = { summary: fields.summary || '', description: adfToText(fields.description) };
   //    The LLM (when on) gets only the time left in the budget.
   let llmOption = false;
   let llmStatus = 'off';
@@ -462,7 +477,7 @@ export const processIssue = async (issueId, options = {}) => {
     if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
     else llmStatus = 'skipped';
   }
-  const detection = await detect(text, { llm: llmOption, log: logger });
+  const detection = await detect(ticket, { llm: llmOption, log: logger });
   const signals = detection.signals;
   if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;

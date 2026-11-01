@@ -39,7 +39,34 @@ export const isModerated = (signal) => Boolean(signal) && signal.reason === MODE
  * and with no evidence, so nothing about it came from the ticket text.
  */
 export const isModerationOnly = (signal) =>
-  isModerated(signal) && !(Array.isArray(signal.evidence) && signal.evidence.length > 0);
+  isModerated(signal) && !hasQuotes(signal.evidence) && !hasQuotes(signal.subjectEvidence);
+
+const hasQuotes = (list) => Array.isArray(list) && list.length > 0;
+
+/**
+ * The heading for one signal in the internal note and the agent panel.
+ *
+ * A crisis signal (`crisis: true`) is shown as CRISIS_TITLE ("Possible risk to
+ * life"), never as its category name. The rules and the LLM attach a crisis
+ * to a category (often "medical"), but "Serious illness or medical
+ * dependency" would hide what the agent needs to know first. The stored
+ * `category` does not change, so JQL searches still work.
+ *
+ * A blocked AI check (`reason: 'moderated'`) keeps its category name here,
+ * because the note and the panel already add MODERATED_TEXT for it (or show
+ * MODERATED_LABEL when it has no quotes at all).
+ */
+export const signalTitle = (signal) => {
+  if (!signal) return '';
+  if (signal.crisis === true && !isModerated(signal)) return CRISIS_TITLE;
+  return signal.label || signal.category || '';
+};
+
+// Evidence quoted from the ticket summary (the subject line), not from the
+// description, is shown with this word in front, so the agent can tell that
+// it is the title the customer typed. See `subjectEvidence` in
+// ../detection/subject.js.
+export const SUBJECT_PREFIX = 'Subject';
 
 /**
  * The short CareSignal status for a ticket, built from the same `view` object
