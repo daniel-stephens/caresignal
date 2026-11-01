@@ -11,3 +11,6 @@ export { handler as backfillHandler } from './backfill';
 // DEV ONLY: live evaluation web trigger. Answers 404 unless the
 // CARESIGNAL_EVAL_KEY Forge variable is set (see README.md).
 export { handler as liveEvalHandler } from './eval/webtrigger';
+// Personal data reporting and closed-account erasure (issue #44): a daily
+// scheduled trigger and the queue consumer that continues a long cycle.
+export { privacyReportHandler, privacyContinueHandler } from './privacyTrigger';

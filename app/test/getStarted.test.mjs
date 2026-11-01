@@ -1216,13 +1216,17 @@ describe('README and manifest', () => {
   });
 
   test('the queue consumer runs the backfill worker with a longer timeout', () => {
-    assert.deepEqual(manifest.modules.consumer, [{ key: 'caresignal-backfill-consumer', queue: 'caresignal-backfill', function: 'backfill-worker' }]);
+    assert.deepEqual(
+      manifest.modules.consumer.find((c) => c.key === 'caresignal-backfill-consumer'),
+      { key: 'caresignal-backfill-consumer', queue: 'caresignal-backfill', function: 'backfill-worker' },
+    );
     const fn = manifest.modules.function.find((f) => f.key === 'backfill-worker');
     assert.deepEqual(fn, { key: 'backfill-worker', handler: 'index.backfillHandler', timeoutSeconds: 300 });
     assert.ok(STEP_BUDGET_MS + 60 * 1000 < fn.timeoutSeconds * 1000);
   });
 
   test('no new scopes', () => {
-    assert.deepEqual(manifest.permissions.scopes, ['read:jira-work', 'write:jira-work', 'write:servicedesk-request', 'storage:app']);
+    // report:personal-data comes from #44 (personal data reporting), not from this feature.
+    assert.deepEqual(manifest.permissions.scopes, ['read:jira-work', 'write:jira-work', 'write:servicedesk-request', 'storage:app', 'report:personal-data']);
   });
 });

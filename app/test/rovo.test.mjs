@@ -590,7 +590,7 @@ describe('manifest', () => {
   });
 
   test('no new scope, and nothing remote', () => {
-    assert.deepEqual(manifest.permissions.scopes, ['read:jira-work', 'write:jira-work', 'write:servicedesk-request', 'storage:app']);
+    assert.deepEqual(manifest.permissions.scopes, ['read:jira-work', 'write:jira-work', 'write:servicedesk-request', 'storage:app', 'report:personal-data']); // report:personal-data from #44
     for (const action of actions) assert.equal(action.endpoint, undefined);
     assert.equal(manifest.remotes, undefined);
     assert.equal(manifest.permissions.external, undefined);

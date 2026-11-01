@@ -190,7 +190,7 @@ describe('manifest: the rovo:mcp module and its tools', () => {
   test('the Rovo agent keeps its own four actions; no new scope; nothing remote', () => {
     assert.deepEqual(agent.actions, ['get-overview', 'get-category-stats', 'get-review-backlog', 'get-response-times']);
     assert.deepEqual(Object.keys(actions).sort(), [...agent.actions, ...TOOL_NAMES].sort());
-    assert.deepEqual(manifest.permissions.scopes, ['read:jira-work', 'write:jira-work', 'write:servicedesk-request', 'storage:app']);
+    assert.deepEqual(manifest.permissions.scopes, ['read:jira-work', 'write:jira-work', 'write:servicedesk-request', 'storage:app', 'report:personal-data']); // report:personal-data from #44
     assert.equal(manifest.remotes, undefined);
     assert.equal(manifest.permissions.external, undefined);
   });
