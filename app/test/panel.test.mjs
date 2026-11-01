@@ -13,9 +13,12 @@ import {
   revisionOf,
   issueIdFrom,
   toPanelError,
+  isConsentError,
+  viewWithoutProperty,
   STATE,
   ERROR,
   MAX_DECIDE_ATTEMPTS,
+  NEW_TICKET_WINDOW_MS,
 } from '../src/resolvers/panel.js';
 
 const ISSUE_ID = '10001';
@@ -32,18 +35,44 @@ const response = (status, body) => ({
 });
 
 const PROPERTY_PATH = `/rest/api/3/issue/${ISSUE_ID}/properties/${PROPERTY_KEY}`;
+const ISSUE_INFO_PATH = `/rest/api/3/issue/${ISSUE_ID}?fields=project,created`;
+const PERMISSIONS_PATH = `/rest/api/3/mypermissions?issueId=${ISSUE_ID}&permissions=EDIT_ISSUES`;
+
+// An old ticket by default: created well before the new-ticket window.
+const OLD_CREATED = '2026-10-01T09:00:00.000+0000';
 
 /**
- * In-memory issue property store. `fail` maps 'get' / 'put' to an HTTP
- * status. `onPut(store)` runs after each successful PUT, so a test can play a
- * concurrent writer.
+ * In-memory issue property store, plus the issue (project type and created
+ * date) and the user's EDIT_ISSUES permission.
+ *
+ * `fail` maps 'get' / 'put' / 'issue' / 'permissions' to an HTTP status.
+ * `onPut(store)` runs after each successful PUT, so a test can play a
+ * concurrent writer. `onAppGet(store)` runs before each property GET made as
+ * the app. Every call is recorded with `who` ('user' or 'app').
  */
-const fakeJira = ({ value = null, fail = {}, onPut } = {}) => {
+const fakeJira = ({
+  value = null,
+  fail = {},
+  onPut,
+  onAppGet,
+  projectTypeKey = 'service_desk',
+  created = OLD_CREATED,
+  canEdit = true,
+} = {}) => {
   const store = { value: value == null ? null : structuredClone(value), puts: [], calls: [] };
-  store.requestJira = async (path, init = {}) => {
+  const handle = async (who, path, init = {}) => {
     const method = init.method || 'GET';
-    store.calls.push({ method, path });
+    store.calls.push({ who, method, path });
+    if (path === ISSUE_INFO_PATH && method === 'GET') {
+      if (fail.issue) return response(fail.issue, { errorMessages: ['secret detail'] });
+      return response(200, { id: ISSUE_ID, fields: { project: { projectTypeKey }, created } });
+    }
+    if (path === PERMISSIONS_PATH && method === 'GET') {
+      if (fail.permissions) return response(fail.permissions, { errorMessages: ['secret detail'] });
+      return response(200, { permissions: { EDIT_ISSUES: { key: 'EDIT_ISSUES', havePermission: canEdit } } });
+    }
     if (path !== PROPERTY_PATH) return response(404, null);
+    if (who === 'app' && method === 'GET' && onAppGet) onAppGet(store);
     if (method === 'GET') {
       if (fail.get) return response(fail.get, { errorMessages: ['secret detail'] });
       return store.value == null ? response(404, null) : response(200, { key: PROPERTY_KEY, value: structuredClone(store.value) });
@@ -58,8 +87,16 @@ const fakeJira = ({ value = null, fail = {}, onPut } = {}) => {
     }
     return response(405, null);
   };
+  store.requestJira = (path, init) => handle('user', path, init);
+  store.appRequestJira = (path, init) => handle('app', path, init);
   return store;
 };
+
+// An error shaped like Forge's NeedsAuthenticationError (see
+// node_modules/@forge/api/out/api/errors.js): name NEEDS_AUTHENTICATION_ERR,
+// status 401.
+const consentError = () =>
+  Object.assign(new Error('Authentication Required'), { name: 'NEEDS_AUTHENTICATION_ERR', status: 401 });
 
 const quietLogger = () => {
   const lines = [];
@@ -99,7 +136,13 @@ const BEREAVEMENT = 'My husband passed away last month and the bill is in his na
 const setup = (jiraOptions, deps = {}) => {
   const jira = fakeJira(jiraOptions);
   const logger = quietLogger();
-  const resolvers = createPanelResolvers({ requestJira: jira.requestJira, now: () => NOW, logger, ...deps });
+  const resolvers = createPanelResolvers({
+    requestJira: jira.requestJira,
+    appRequestJira: jira.appRequestJira,
+    now: () => NOW,
+    logger,
+    ...deps,
+  });
   return { jira, logger, ...resolvers };
 };
 
@@ -144,6 +187,25 @@ describe('helpers', () => {
     assert.deepEqual(toPanelError({ status: 400 }), { code: ERROR.UNEXPECTED, status: 400 });
     assert.deepEqual(toPanelError(new Error('boom')), { code: ERROR.UNEXPECTED });
   });
+
+  test('isConsentError spots only the Forge consent error', () => {
+    assert.equal(isConsentError(consentError()), true);
+    assert.equal(isConsentError({ status: 401 }), false);
+    assert.equal(isConsentError(new Error('NEEDS_AUTHENTICATION_ERR')), false);
+    assert.equal(isConsentError(null), false);
+  });
+
+  test('viewWithoutProperty: other project types, brand-new tickets, and the rest', () => {
+    const recent = new Date(NOW.getTime() - 30 * 1000).toISOString();
+    const justOld = new Date(NOW.getTime() - NEW_TICKET_WINDOW_MS - 1000).toISOString();
+    assert.equal(viewWithoutProperty({ projectTypeKey: 'software', created: recent }, NOW).state, STATE.NOT_SERVICE_DESK);
+    assert.equal(viewWithoutProperty({ projectTypeKey: 'business', created: OLD_CREATED }, NOW).state, STATE.NOT_SERVICE_DESK);
+    assert.equal(viewWithoutProperty({ projectTypeKey: 'service_desk', created: recent }, NOW).state, STATE.CHECKING);
+    assert.equal(viewWithoutProperty({ projectTypeKey: 'service_desk', created: justOld }, NOW).state, STATE.NOT_CHECKED);
+    // Missing values: do not guess.
+    assert.equal(viewWithoutProperty({ projectTypeKey: null, created: null }, NOW).state, STATE.NOT_CHECKED);
+    assert.equal(viewWithoutProperty({ projectTypeKey: 'service_desk', created: 'bad' }, NOW).state, STATE.NOT_CHECKED);
+  });
 });
 
 describe('buildView', () => {
@@ -177,6 +239,9 @@ describe('buildView', () => {
     const view = buildView(storedProperty(CRISIS));
     assert.equal(view.crisis, true);
     assert.equal(view.nextSteps[0], CRISIS_STEP);
+    // The same step is given to the crisis banner.
+    assert.equal(view.crisisStep, CRISIS_STEP);
+    assert.equal(buildView(storedProperty(MEDICAL)).crisisStep, null);
   });
 
   test('the string "false" is not treated as a crisis', () => {
@@ -206,13 +271,41 @@ describe('getPanel', () => {
     const result = await getPanel({ payload: { issueId: 'SOMETHING-ELSE' }, context: context() });
     assert.equal(result.ok, true);
     assert.equal(result.view.state, STATE.SIGNALS);
-    // Only GETs, and only on the context issue (never the payload).
-    assert.deepEqual(jira.calls, [{ method: 'GET', path: PROPERTY_PATH }]);
+    // Only GETs, as the user, and only on the context issue (never the payload).
+    assert.deepEqual(jira.calls, [{ who: 'user', method: 'GET', path: PROPERTY_PATH }]);
   });
 
-  test('returns not-checked when the property is missing', async () => {
-    const { getPanel } = setup({});
+  test('returns not-checked for an older service desk ticket with no property', async () => {
+    const { getPanel, jira } = setup({});
     assert.deepEqual(await getPanel({ context: context() }), { ok: true, view: { state: STATE.NOT_CHECKED } });
+    assert.deepEqual(jira.calls, [
+      { who: 'user', method: 'GET', path: PROPERTY_PATH },
+      { who: 'user', method: 'GET', path: ISSUE_INFO_PATH },
+    ]);
+  });
+
+  test('says "not a service desk ticket" straight away for other project types', async () => {
+    const { getPanel } = setup({ projectTypeKey: 'software' });
+    assert.deepEqual(await getPanel({ context: context() }), { ok: true, view: { state: STATE.NOT_SERVICE_DESK } });
+  });
+
+  test('says "still checking" for a brand-new ticket', async () => {
+    const { getPanel } = setup({ created: new Date(NOW.getTime() - 20 * 1000).toISOString() });
+    assert.deepEqual(await getPanel({ context: context() }), { ok: true, view: { state: STATE.CHECKING } });
+  });
+
+  test('rethrows the consent error so Forge shows "Allow access"', async () => {
+    const logger = quietLogger();
+    const { getPanel } = createPanelResolvers({
+      requestJira: async () => {
+        throw consentError();
+      },
+      appRequestJira: async () => response(200, null),
+      logger,
+    });
+    await assert.rejects(getPanel({ context: context() }), (error) => error.name === 'NEEDS_AUTHENTICATION_ERR');
+    // Not logged as a failure: it is the normal first-use flow.
+    assert.equal(logger.lines.length, 0);
   });
 
   test('a missing issue in the context is an error, not a throw', async () => {
@@ -324,6 +417,63 @@ describe('decide', () => {
     assert.equal(jira.puts.length, 1);
   });
 
+  test('never overwrites a decision another agent made during the retry', async () => {
+    // The order from the review: our first PUT is replaced by re-processing,
+    // then agent B dismisses before our next read.
+    const property = storedProperty(MEDICAL);
+    let puts = 0;
+    let gets = 0;
+    const jira = fakeJira({
+      value: property,
+      onPut: (store) => {
+        puts += 1;
+        if (puts === 1) store.value = { ...property, noteCommentId: '20002' };
+      },
+    });
+    const userGet = jira.requestJira;
+    const requestJira = async (path, init = {}) => {
+      if ((init.method || 'GET') === 'GET' && path === PROPERTY_PATH) {
+        gets += 1;
+        // Read 1: before our write. Read 2: read-back (replaced). Read 3: the
+        // retry, after agent B decided.
+        if (gets === 3) {
+          jira.value = { ...jira.value, status: 'dismissed', decidedBy: OTHER, decidedAt: '2026-11-01T10:00:00.700Z' };
+        }
+      }
+      return userGet(path, init);
+    };
+    const { decide } = createPanelResolvers({
+      requestJira,
+      appRequestJira: jira.appRequestJira,
+      now: () => NOW,
+      logger: quietLogger(),
+    });
+    const result = await decide({ payload: { decision: 'confirm', revision: revisionOf(property) }, context: context() });
+    assert.equal(result.ok, true);
+    assert.equal(result.conflict, true);
+    assert.equal(result.view.status, 'dismissed');
+    assert.equal(result.view.decidedBy, OTHER);
+    // Only our first (replaced) write; agent B's decision is kept.
+    assert.equal(jira.puts.length, 1);
+    assert.equal(jira.value.status, 'dismissed');
+    assert.equal(jira.value.decidedBy, OTHER);
+  });
+
+  test('rethrows the consent error', async () => {
+    const { decide } = createPanelResolvers({
+      requestJira: async () => {
+        throw consentError();
+      },
+      appRequestJira: async () => response(200, null),
+      now: () => NOW,
+      logger: quietLogger(),
+    });
+    await assert.rejects(
+      decide({ payload: { decision: 'confirm', revision: 'x' }, context: context() }),
+      (error) => error.name === 'NEEDS_AUTHENTICATION_ERR'
+    );
+  });
+
   test('gives up with try-again after repeated overwrites', async () => {
     const property = storedProperty(MEDICAL);
     const { decide, jira } = setup({ value: property, onPut: (store) => (store.value = { ...property }) });
@@ -357,11 +507,15 @@ describe('decide', () => {
     assert.deepEqual(result, { ok: false, error: { code: ERROR.NO_PERMISSION, status: 403 } });
   });
 
-  test('works without a revision (older panel) and still writes once', async () => {
+  test('a missing revision writes nothing and returns the fresh view as a conflict', async () => {
     const { decide, jira } = setup({ value: storedProperty(MEDICAL) });
-    const result = await decide({ payload: { decision: 'confirm' }, context: context() });
-    assert.equal(result.view.status, 'confirmed');
-    assert.equal(jira.puts.length, 1);
+    for (const revision of [undefined, null, 42]) {
+      const result = await decide({ payload: { decision: 'confirm', revision }, context: context() });
+      assert.equal(result.ok, true);
+      assert.equal(result.conflict, true);
+      assert.equal(result.view.status, 'pending');
+    }
+    assert.equal(jira.puts.length, 0);
   });
 });
 
@@ -375,17 +529,93 @@ describe('check', () => {
     return { calls, fn };
   };
 
-  test('runs processIssue as the user for a ticket with no property', async () => {
+  test('checks the user first, then runs processIssue as the app', async () => {
     const property = storedProperty(MEDICAL);
     const processIssue = stub({ outcome: 'stored', property, errors: [] });
     const { check, jira } = setup({}, { processIssue: processIssue.fn });
     const result = await check({ context: context() });
     assert.equal(processIssue.calls.length, 1);
     assert.equal(processIssue.calls[0].issueId, ISSUE_ID);
-    assert.equal(processIssue.calls[0].options.requestJira, jira.requestJira);
+    // processIssue gets the app requester, never the user one.
+    assert.equal(processIssue.calls[0].options.requestJira, jira.appRequestJira);
+    // The user checks come first, then the app re-reads the property.
+    assert.deepEqual(jira.calls, [
+      { who: 'user', method: 'GET', path: PROPERTY_PATH },
+      { who: 'user', method: 'GET', path: ISSUE_INFO_PATH },
+      { who: 'user', method: 'GET', path: PERMISSIONS_PATH },
+      { who: 'app', method: 'GET', path: PROPERTY_PATH },
+    ]);
     assert.equal(result.ok, true);
     assert.equal(result.view.state, STATE.SIGNALS);
     assert.equal(result.actionErrors, undefined);
+  });
+
+  test('a user without EDIT_ISSUES gets no-permission and nothing is written', async () => {
+    const processIssue = stub({ outcome: 'stored', property: storedProperty(MEDICAL), errors: [] });
+    const { check, jira } = setup({ canEdit: false }, { processIssue: processIssue.fn });
+    const result = await check({ context: context() });
+    assert.deepEqual(result, { ok: false, error: { code: ERROR.NO_PERMISSION } });
+    assert.equal(processIssue.calls.length, 0);
+    assert.equal(jira.puts.length, 0);
+    assert.ok(jira.calls.every((c) => c.who === 'user' && c.method === 'GET'));
+  });
+
+  test('a user who cannot see the ticket gets not-found and nothing runs as the app', async () => {
+    const processIssue = stub({ outcome: 'stored', property: storedProperty(MEDICAL), errors: [] });
+    const { check, jira } = setup({ fail: { issue: 404 } }, { processIssue: processIssue.fn });
+    const result = await check({ context: context() });
+    assert.deepEqual(result, { ok: false, error: { code: ERROR.NOT_FOUND, status: 404 } });
+    assert.equal(processIssue.calls.length, 0);
+    assert.ok(jira.calls.every((c) => c.who === 'user'));
+  });
+
+  test('a brand-new ticket is not processed (the trigger is still running)', async () => {
+    const processIssue = stub({ outcome: 'stored', property: storedProperty(MEDICAL), errors: [] });
+    const { check } = setup(
+      { created: new Date(NOW.getTime() - 10 * 1000).toISOString() },
+      { processIssue: processIssue.fn }
+    );
+    assert.deepEqual(await check({ context: context() }), { ok: true, view: { state: STATE.CHECKING } });
+    assert.equal(processIssue.calls.length, 0);
+  });
+
+  test('a non service desk ticket is reported without running processIssue', async () => {
+    const processIssue = stub({ outcome: 'stored', property: storedProperty(MEDICAL), errors: [] });
+    const { check } = setup({ projectTypeKey: 'software' }, { processIssue: processIssue.fn });
+    assert.deepEqual(await check({ context: context() }), { ok: true, view: { state: STATE.NOT_SERVICE_DESK } });
+    assert.equal(processIssue.calls.length, 0);
+  });
+
+  test('re-reads the property just before processing and shows it if the trigger got there first', async () => {
+    const processIssue = stub({ outcome: 'stored', property: null, errors: [] });
+    const fromTrigger = storedProperty(BEREAVEMENT);
+    const { check } = setup(
+      {
+        // The trigger stores its result while the user checks run.
+        onAppGet: (store) => {
+          store.value = fromTrigger;
+        },
+      },
+      { processIssue: processIssue.fn }
+    );
+    const result = await check({ context: context() });
+    assert.equal(processIssue.calls.length, 0);
+    assert.equal(result.view.state, STATE.SIGNALS);
+    assert.equal(result.view.signals[0].category, 'bereavement');
+  });
+
+  test('rethrows the consent error from the user checks', async () => {
+    const processIssue = stub({ outcome: 'stored', property: null, errors: [] });
+    const { check } = createPanelResolvers({
+      requestJira: async () => {
+        throw consentError();
+      },
+      appRequestJira: async () => response(200, null),
+      processIssue: processIssue.fn,
+      logger: quietLogger(),
+    });
+    await assert.rejects(check({ context: context() }), (error) => error.name === 'NEEDS_AUTHENTICATION_ERR');
+    assert.equal(processIssue.calls.length, 0);
   });
 
   test('does not re-run when the ticket already has a property', async () => {
@@ -402,7 +632,7 @@ describe('check', () => {
     assert.equal((await check({ context: context() })).view.state, STATE.CLEAR);
   });
 
-  test('reports a non service desk ticket', async () => {
+  test('reports a non service desk ticket found by processIssue', async () => {
     const processIssue = stub({ outcome: 'skipped', reason: 'not-service-desk', errors: [] });
     const { check } = setup({}, { processIssue: processIssue.fn });
     assert.deepEqual(await check({ context: context() }), { ok: true, view: { state: STATE.NOT_SERVICE_DESK } });
@@ -431,8 +661,22 @@ describe('check', () => {
   });
 
   test('works end to end with the real processIssue and a fake Jira', async () => {
-    // A small fake Jira that serves the issue and stores the property.
+    // A small fake Jira that serves the issue and stores the property. The
+    // user requester only answers the property read, the issue read and the
+    // permission check; every write must go through the app requester.
     let stored = null;
+    const userCalls = [];
+    const userRequestJira = async (path, init = {}) => {
+      const method = init.method || 'GET';
+      userCalls.push({ method, path });
+      if (method !== 'GET') return response(403, null);
+      if (path === PROPERTY_PATH) return stored ? response(200, { value: stored }) : response(404, null);
+      if (path === ISSUE_INFO_PATH) {
+        return response(200, { fields: { project: { projectTypeKey: 'service_desk' }, created: OLD_CREATED } });
+      }
+      if (path === PERMISSIONS_PATH) return response(200, { permissions: { EDIT_ISSUES: { havePermission: true } } });
+      return response(404, null);
+    };
     const requestJira = async (path, init = {}) => {
       const method = init.method || 'GET';
       if (path.startsWith(`/rest/api/3/issue/${ISSUE_ID}?fields=`)) {
@@ -458,16 +702,23 @@ describe('check', () => {
       if (path.startsWith('/rest/servicedeskapi/request/')) return response(201, { id: '30001', public: false });
       return response(404, null);
     };
-    const { check } = createPanelResolvers({ requestJira, logger: quietLogger() });
+    const { check } = createPanelResolvers({
+      requestJira: userRequestJira,
+      appRequestJira: requestJira,
+      now: () => NOW,
+      logger: quietLogger(),
+    });
     const result = await check({ context: context() });
     assert.equal(result.ok, true);
     assert.equal(result.view.state, STATE.SIGNALS);
     assert.equal(result.view.signals[0].category, 'bereavement');
     assert.equal(result.view.noteAdded, true);
     assert.equal(stored.status, 'pending');
+    assert.ok(userCalls.every((c) => c.method === 'GET'));
   });
 });
 
-test('createPanelResolvers needs a requester', () => {
+test('createPanelResolvers needs both requesters', () => {
   assert.throws(() => createPanelResolvers({}), TypeError);
+  assert.throws(() => createPanelResolvers({ requestJira: async () => ({}) }), TypeError);
 });

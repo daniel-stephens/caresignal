@@ -1,7 +1,9 @@
 // Forge resolver for the CareSignal agent panel (see manifest.yml).
 //
-// All Jira calls run as the signed-in agent (`asUser()`), so Jira's own
-// permission checks apply. The logic lives in ./panel.js.
+// getPanel and decide run every Jira call as the signed-in agent
+// (`asUser()`), so Jira's own permission checks apply. check proves the agent
+// may edit the ticket (as the user) and then runs processIssue as the app,
+// like the issue-created trigger. The logic lives in ./panel.js.
 
 import ResolverModule from '@forge/resolver';
 import api, { assumeTrustedRoute } from '@forge/api';
@@ -16,6 +18,9 @@ const Resolver = ResolverModule.default || ResolverModule;
  * comes from panel.js or processIssue.js, which encode all dynamic parts with
  * encodeURIComponent, so marking the path as trusted is safe.
  *
+ * If the user has not allowed access yet, Forge throws NeedsAuthenticationError
+ * from here. panel.js lets that error through so Forge shows "Allow access".
+ *
  * `forgeApi` can be swapped in tests.
  */
 export const userRequester =
@@ -24,11 +29,25 @@ export const userRequester =
     forgeApi.asUser().requestJira(assumeTrustedRoute(path), init);
 
 /**
+ * The same kind of requester, but as the app (no user). Used only by the
+ * `check` resolver, after it has checked the user's permissions, to run
+ * processIssue exactly as the trigger does (see ../trigger.js).
+ */
+export const appRequester =
+  (forgeApi = api) =>
+  (path, init) =>
+    forgeApi.asApp().requestJira(assumeTrustedRoute(path), init);
+
+/**
  * Register the panel resolvers on a Resolver. Both arguments can be swapped
  * in tests.
  */
 export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
-  const { getPanel, decide, check } = createPanelResolvers({ requestJira: userRequester(), ...deps });
+  const { getPanel, decide, check } = createPanelResolvers({
+    requestJira: userRequester(),
+    appRequestJira: appRequester(),
+    ...deps,
+  });
   resolver.define('getPanel', getPanel);
   resolver.define('decide', decide);
   resolver.define('check', check);

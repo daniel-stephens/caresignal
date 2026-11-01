@@ -12,6 +12,12 @@ modules:
       render: native
       title: CareSignal
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      # Show the panel only on Jira Service Management tickets. `projectType`
+      # is a documented Jira display condition for modules shown in an issue
+      # or project. getPanel also checks the project type, in case the
+      # condition is ever not applied.
+      displayConditions:
+        projectType: service_desk
   # Runs detection on every newly created issue. The handler itself skips
   # anything that is not a Jira Service Management (service_desk) project.
   #

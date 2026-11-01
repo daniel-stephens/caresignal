@@ -25,15 +25,22 @@ import ForgeReconciler, {
 import { invoke } from '@forge/bridge';
 import {
   FOOTER_TEXT,
-  CONFLICT_TEXT,
-  ACTION_ERRORS_TEXT,
   REPLY_HELP,
+  NOT_CHECKED_TEXT,
+  CHECKING_TEXT,
+  DECISION_HELP,
   statusLozenge,
   confidenceLozenge,
   formatDateTime,
   errorText,
   decisionText,
+  panelBody,
+  noticeFor,
 } from './view.js';
+
+// Links the "Suggested reply" heading to the text area, so a screen reader
+// reads the heading as the field's name.
+const REPLY_HEADING_ID = 'caresignal-reply-heading';
 
 // Call a resolver and always get { ok, ... } back, even if invoke rejects.
 const call = async (name, payload) => {
@@ -87,10 +94,18 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
     <Stack space="space.200">
       {view.crisis ? (
         <SectionMessage appearance="error" title="Possible risk to life">
-          <Text>
-            One or more signals suggest the customer may be at risk. Follow your crisis procedure first, before anything
-            else on this ticket.
-          </Text>
+          <Stack space="space.100">
+            <Text>
+              One or more signals suggest the customer may be at risk. Follow your crisis procedure first, before
+              anything else on this ticket.
+            </Text>
+            {view.crisisStep ? (
+              <Text>
+                <Strong>First step: </Strong>
+                {view.crisisStep}
+              </Text>
+            ) : null}
+          </Stack>
         </SectionMessage>
       ) : null}
 
@@ -134,8 +149,11 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
 
       {view.reply ? (
         <Stack space="space.100">
-          <Heading size="small">Suggested reply</Heading>
+          <Heading size="small" id={REPLY_HEADING_ID}>
+            Suggested reply
+          </Heading>
           <TextArea
+            aria-labelledby={REPLY_HEADING_ID}
             value={reply}
             onChange={(event) => setReply(event && event.target ? event.target.value : reply)}
             minimumRows={6}
@@ -156,9 +174,7 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
 
       <Stack space="space.100">
         <Heading size="small">Your decision</Heading>
-        <Text color="color.text.subtle">
-          Confirm if the signals look right after reading the ticket. Dismiss if they do not apply.
-        </Text>
+        <Text color="color.text.subtle">{DECISION_HELP}</Text>
         <ButtonGroup label="Decision">
           <LoadingButton
             appearance="primary"
@@ -208,12 +224,8 @@ const App = () => {
     setChecking(true);
     setNotice(null);
     const result = await call('check');
-    if (result.ok) {
-      setView(result.view);
-      if (result.actionErrors) setNotice({ appearance: 'warning', text: ACTION_ERRORS_TEXT });
-    } else {
-      setNotice({ appearance: 'error', text: errorText(result.error) });
-    }
+    if (result.ok) setView(result.view);
+    setNotice(noticeFor('check', result));
     setChecking(false);
   };
 
@@ -221,13 +233,8 @@ const App = () => {
     setDeciding(decision);
     setNotice(null);
     const result = await call('decide', { decision, revision: view && view.revision });
-    if (result.ok) {
-      setView(result.view);
-      if (result.conflict) setNotice({ appearance: 'warning', text: CONFLICT_TEXT });
-      else setNotice({ appearance: 'success', text: decision === 'confirm' ? 'Signals confirmed.' : 'Signals dismissed.' });
-    } else {
-      setNotice({ appearance: 'error', text: errorText(result.error) });
-    }
+    if (result.ok) setView(result.view);
+    setNotice(noticeFor(decision, result));
     setDeciding(null);
   };
 
@@ -238,59 +245,78 @@ const App = () => {
   ) : null;
 
   let body;
-  if (loading) {
-    body = (
-      <Inline space="space.100" alignBlock="center">
-        <Spinner size="medium" label="Loading CareSignal" />
-        <Text>Loading CareSignal…</Text>
-      </Inline>
-    );
-  } else if (loadError) {
-    body = (
-      <SectionMessage appearance="error" title="CareSignal could not load">
+  switch (panelBody({ loading, loadError, view })) {
+    case 'loading':
+      // The spinner label is read aloud; no second "Loading" text.
+      body = <Spinner size="medium" label="Loading CareSignal" />;
+      break;
+    case 'error':
+      body = (
+        <SectionMessage appearance="error" title="CareSignal could not load">
+          <Stack space="space.100">
+            <Text>{errorText(loadError)}</Text>
+            <Box>
+              <Button onClick={load}>Try again</Button>
+            </Box>
+          </Stack>
+        </SectionMessage>
+      );
+      break;
+    case 'checking':
+      // A brand-new ticket: the trigger is probably still running, so offer
+      // Reload, not "Check this ticket" (which could run at the same time).
+      body = (
         <Stack space="space.100">
-          <Text>{errorText(loadError)}</Text>
-          <Box>
-            <Button onClick={load}>Try again</Button>
-          </Box>
+          {noticeBox}
+          <EmptyState
+            header={CHECKING_TEXT.header}
+            description={CHECKING_TEXT.description}
+            primaryAction={<Button onClick={load}>Reload</Button>}
+          />
         </Stack>
-      </SectionMessage>
-    );
-  } else if (!view || view.state === 'not-checked') {
-    body = (
-      <Stack space="space.100">
-        {noticeBox}
-        <EmptyState
-          header="Not checked yet"
-          description="CareSignal has not checked this ticket. This usually means it was created before the app was installed."
-          primaryAction={
-            <LoadingButton appearance="primary" isLoading={checking} onClick={check}>
-              Check this ticket
-            </LoadingButton>
-          }
-        />
-      </Stack>
-    );
-  } else if (view.state === 'not-service-desk') {
-    body = (
-      <SectionMessage appearance="information" title="Not a service desk ticket">
-        <Text>CareSignal only checks tickets in Jira Service Management projects.</Text>
-      </SectionMessage>
-    );
-  } else if (view.state === 'clear') {
-    body = (
-      <Stack space="space.100">
-        {noticeBox}
-        <EmptyState
-          header="No signals found"
-          description={`CareSignal found no signs of vulnerability in this ticket${
-            view.detectedAt ? ` (checked ${formatDateTime(view.detectedAt)})` : ''
-          }. Always use your own judgement.`}
-        />
-      </Stack>
-    );
-  } else {
-    body = <SignalsView view={view} notice={noticeBox} deciding={deciding} onDecide={decide} />;
+      );
+      break;
+    case 'not-service-desk':
+      body = (
+        <Stack space="space.100">
+          {noticeBox}
+          <SectionMessage appearance="information" title="Not a service desk ticket">
+            <Text>CareSignal only checks tickets in Jira Service Management projects.</Text>
+          </SectionMessage>
+        </Stack>
+      );
+      break;
+    case 'clear':
+      body = (
+        <Stack space="space.100">
+          {noticeBox}
+          <EmptyState
+            header="No signals found"
+            description={`CareSignal found no signs of vulnerability in this ticket${
+              view.detectedAt ? ` (checked ${formatDateTime(view.detectedAt)})` : ''
+            }. Always use your own judgement.`}
+          />
+        </Stack>
+      );
+      break;
+    case 'signals':
+      body = <SignalsView view={view} notice={noticeBox} deciding={deciding} onDecide={decide} />;
+      break;
+    default:
+      body = (
+        <Stack space="space.100">
+          {noticeBox}
+          <EmptyState
+            header={NOT_CHECKED_TEXT.header}
+            description={NOT_CHECKED_TEXT.description}
+            primaryAction={
+              <LoadingButton appearance="primary" isLoading={checking} onClick={check}>
+                Check this ticket
+              </LoadingButton>
+            }
+          />
+        </Stack>
+      );
   }
 
   return (

@@ -14,10 +14,11 @@ const STATUS = {
 };
 export const statusLozenge = (status) => STATUS[status] || STATUS.pending;
 
-// Lozenge for a signal's confidence.
+// Lozenge for a signal's confidence. Red ('removed') is kept for "Possible
+// risk to life" only, so it always means the same thing.
 const CONFIDENCE = {
-  high: { text: 'High confidence', appearance: 'removed' },
-  medium: { text: 'Medium confidence', appearance: 'moved' },
+  high: { text: 'High confidence', appearance: 'moved' },
+  medium: { text: 'Medium confidence', appearance: 'inprogress' },
   low: { text: 'Low confidence', appearance: 'default' },
 };
 export const confidenceLozenge = (confidence) => CONFIDENCE[confidence] || CONFIDENCE.low;
@@ -58,6 +59,44 @@ export const CONFLICT_TEXT =
 // Shown after "Check this ticket" when a priority or note step failed.
 export const ACTION_ERRORS_TEXT =
   'Signals were saved, but raising the priority or adding the internal note did not finish. Please check the priority yourself and add an internal note if one is needed.';
+
+// Empty states for a ticket with no CareSignal data yet.
+export const NOT_CHECKED_TEXT = {
+  header: 'Not checked yet',
+  description: 'CareSignal has not checked this ticket yet.',
+};
+export const CHECKING_TEXT = {
+  header: 'CareSignal is still checking this ticket',
+  description: 'This ticket was created a moment ago. Reload in a minute to see the result.',
+};
+
+// Under "Your decision".
+export const DECISION_HELP =
+  'Confirm if the signals look right after reading the ticket. Dismiss if the signals do not apply to this customer.';
+
+/**
+ * Which body the panel shows. Kept here (not in index.jsx) so it can be unit
+ * tested without UI Kit. Returns one of: 'loading', 'error', 'not-checked',
+ * 'checking', 'not-service-desk', 'clear', 'signals'.
+ */
+export const panelBody = ({ loading, loadError, view }) => {
+  if (loading) return 'loading';
+  if (loadError) return 'error';
+  const state = view && view.state;
+  if (['checking', 'not-service-desk', 'clear', 'signals'].includes(state)) return state;
+  return 'not-checked';
+};
+
+/**
+ * The notice to show after a resolver call, or null.
+ * `action` is 'check' or 'confirm' / 'dismiss'.
+ */
+export const noticeFor = (action, result) => {
+  if (!result || !result.ok) return { appearance: 'error', text: errorText(result && result.error) };
+  if (action === 'check') return result.actionErrors ? { appearance: 'warning', text: ACTION_ERRORS_TEXT } : null;
+  if (result.conflict) return { appearance: 'warning', text: CONFLICT_TEXT };
+  return { appearance: 'success', text: action === 'confirm' ? 'Signals confirmed.' : 'Signals dismissed.' };
+};
 
 export const REPLY_HELP =
   'Edit the reply here, then select all of it (Ctrl+A or Cmd+A) and copy it into your response. Nothing is sent automatically.';

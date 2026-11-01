@@ -9,8 +9,14 @@ import {
   formatDateTime,
   errorText,
   decisionText,
+  panelBody,
+  noticeFor,
+  NOT_CHECKED_TEXT,
+  CHECKING_TEXT,
+  CONFLICT_TEXT,
+  ACTION_ERRORS_TEXT,
 } from '../src/frontend/view.js';
-import { ERROR } from '../src/resolvers/panel.js';
+import { ERROR, STATE } from '../src/resolvers/panel.js';
 
 test('footer text matches the issue exactly', () => {
   assert.equal(
@@ -51,4 +57,38 @@ test('decisionText describes a decision and is empty while pending', () => {
   assert.equal(decisionText(null), '');
   assert.equal(decisionText({ status: 'confirmed' }), 'Confirmed by');
   assert.match(decisionText({ status: 'dismissed', decidedAt: '2026-10-31T09:00:00.000Z' }, 'en-GB'), /^Dismissed on .*2026.* by$/);
+});
+
+test('red is kept for "Possible risk to life": confidence never uses it', () => {
+  for (const level of ['high', 'medium', 'low']) assert.notEqual(confidenceLozenge(level).appearance, 'removed');
+});
+
+test('panelBody picks the body for each state', () => {
+  assert.equal(panelBody({ loading: true, loadError: { code: 'x' }, view: null }), 'loading');
+  assert.equal(panelBody({ loading: false, loadError: { code: 'x' }, view: null }), 'error');
+  assert.equal(panelBody({ loading: false, view: null }), 'not-checked');
+  assert.equal(panelBody({ loading: false, view: { state: STATE.NOT_CHECKED } }), 'not-checked');
+  assert.equal(panelBody({ loading: false, view: { state: STATE.CHECKING } }), 'checking');
+  assert.equal(panelBody({ loading: false, view: { state: STATE.NOT_SERVICE_DESK } }), 'not-service-desk');
+  assert.equal(panelBody({ loading: false, view: { state: STATE.CLEAR } }), 'clear');
+  assert.equal(panelBody({ loading: false, view: { state: STATE.SIGNALS } }), 'signals');
+  assert.equal(panelBody({ loading: false, view: { state: 'from-the-future' } }), 'not-checked');
+});
+
+test('noticeFor gives the right notice after each action', () => {
+  assert.equal(noticeFor('check', { ok: true, view: {} }), null);
+  assert.deepEqual(noticeFor('check', { ok: true, actionErrors: 1 }), { appearance: 'warning', text: ACTION_ERRORS_TEXT });
+  assert.deepEqual(noticeFor('confirm', { ok: true, conflict: true }), { appearance: 'warning', text: CONFLICT_TEXT });
+  assert.equal(noticeFor('confirm', { ok: true }).text, 'Signals confirmed.');
+  assert.equal(noticeFor('dismiss', { ok: true }).appearance, 'success');
+  assert.deepEqual(noticeFor('check', { ok: false, error: { code: 'no-permission' } }), {
+    appearance: 'error',
+    text: errorText({ code: 'no-permission' }),
+  });
+  assert.equal(noticeFor('confirm', undefined).appearance, 'error');
+});
+
+test('the not-checked wording is neutral', () => {
+  assert.doesNotMatch(NOT_CHECKED_TEXT.description, /installed/);
+  assert.match(CHECKING_TEXT.header, /still checking/);
 });
