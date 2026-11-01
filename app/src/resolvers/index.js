@@ -19,6 +19,8 @@ import { createSettingsResolvers } from './settings.js';
 import { createReportResolvers } from './report.js';
 import { loadSettings as loadStoredSettings } from '../settings/store.js';
 import { createPortalResolvers, createCustomerPreferencesResolver } from './preferences.js';
+import { createAuditWriter } from '../audit/log.js';
+import { createSnapshotStore } from '../report/snapshot.js';
 
 // @forge/resolver is CommonJS. The Forge bundler gives us the class as the
 // default import; plain Node (unit tests) gives the module object instead.
@@ -59,11 +61,15 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   // current settings and no copy outlives it. A failed read gives the
   // defaults (see ../settings/store.js).
   const loadSettings = deps.loadSettings || (() => loadStoredSettings({ kvs: deps.kvs || forgeKvs, logger: deps.logger || console }));
+  // The append-only audit log (issue #55), written as the app. Decisions,
+  // the checks "Check this ticket" runs and settings saves go through it.
+  const audit = deps.audit || createAuditWriter({ kvs: deps.kvs || forgeKvs, logger: deps.logger || console });
   const { getPanel, decide, check } = createPanelResolvers({
     requestJira: userRequester(),
     appRequestJira: appRequester(),
     ...deps,
     loadSettings,
+    audit,
   });
   resolver.define('getPanel', getPanel);
   resolver.define('decide', decide);
@@ -93,15 +99,21 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
     requestJira: deps.requestJira || userRequester(),
     loadSettings,
     logger: deps.logger || console,
+    // Saved report snapshots (issue #55), stored as the app.
+    snapshots: deps.snapshots || createSnapshotStore({ kvs: deps.kvs || forgeKvs }),
   });
   resolver.define('getReport', report.getReport);
   resolver.define('getReportBaseline', report.getReportBaseline);
+  resolver.define('saveReport', report.saveReport);
+  resolver.define('listReports', report.listReports);
+  resolver.define('getSavedReport', report.getSavedReport);
   // The "CareSignal settings" admin page (issue #37). Both check, as the
   // signed-in user, that they are a Jira admin; see ./settings.js.
   const settings = createSettingsResolvers({
     requestJira: deps.requestJira || userRequester(),
     kvs: deps.kvs || forgeKvs,
     logger: deps.logger || console,
+    audit,
   });
   resolver.define('getSettings', settings.getSettings);
   resolver.define('saveSettings', settings.saveSettings);

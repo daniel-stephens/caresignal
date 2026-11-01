@@ -489,4 +489,37 @@ export const summaryRows = (display, baseline, result) => {
   return rows;
 };
 
+// --- Saved reports (issue #55) ------------------------------------------------
+
+export const SAVE_HELP_TEXT =
+  'Save this report to keep these exact figures. CareSignal stores both CSV files as they are now, with when they were generated and saved and a SHA-256 hash of each, so you can show later that they have not changed. Saved reports cannot be edited or deleted; they are kept for 5 years.';
+export const SAVE_UNAVAILABLE_TEXT = 'This report cannot be saved right now. Run it again to save it.';
+export const SAVED_EMPTY_TEXT = 'No saved reports for this project yet.';
+export const VERIFY_TEXT =
+  "The last line of each saved file is its SHA-256 hash, of every byte above that line. To check a file yourself: sed '$d' FILE.csv | shasum -a 256";
+
+const SAVE_ERROR_TEXT = {
+  'no-draft': 'This report can no longer be saved (it was run more than a day ago, or by someone else). Run it again, then save it.',
+  'not-signed-in': 'Sign in to Jira to save reports.',
+};
+
+/** The message after "Save this report": { appearance, text }. */
+export const saveResultText = (result) => {
+  if (result && result.ok && result.snapshot) {
+    return {
+      appearance: 'success',
+      text: `Saved. Generated ${ranAtText(result.snapshot.ranAt)} UTC, saved ${ranAtText(result.snapshot.savedAt)} UTC. It is listed under "Saved reports".`,
+    };
+  }
+  const code = result && result.error && result.error.code;
+  return { appearance: 'error', text: SAVE_ERROR_TEXT[code] || 'CareSignal could not save this report. Try again in a moment.' };
+};
+
+/** One line for a saved report in the list: period, generated and saved times. */
+export const savedReportText = (meta) =>
+  `${periodWords(meta.period)} · generated ${ranAtText(meta.ranAt)} UTC · saved ${ranAtText(meta.savedAt)} UTC`;
+
+/** The hash shown under a saved file: "SHA-256 1a2b…" (the full hash is in the file). */
+export const hashText = (sha256) => (typeof sha256 === 'string' && sha256 ? `SHA-256 ${sha256}` : '');
+
 export { dateWords, periodWords };

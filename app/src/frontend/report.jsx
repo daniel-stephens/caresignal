@@ -18,6 +18,12 @@
 //
 // The form follows the gadget's pattern (issue #35): Form + useForm with
 // uncontrolled fields, so typing is never overwritten by a re-render.
+//
+// Saved reports (issue #55): "Save this report" asks the saveReport
+// resolver to freeze the figures this page just got (the server keeps its
+// own copy of them as a draft, so the browser never sends figures), and the
+// "Saved reports" section lists the project's saved reports. Each saved
+// file downloads exactly as stored, with its SHA-256 line at the end.
 
 import React, { useEffect, useMemo, useState } from 'react';
 import ForgeReconciler, {
@@ -43,6 +49,7 @@ import ForgeReconciler, {
   Text,
   TextArea,
   Textfield,
+  User,
   useForm,
   useProductContext,
 } from '@forge/react';
@@ -61,6 +68,13 @@ import {
   baselineDisplay,
   baselineRequest,
   summaryRows,
+  SAVE_HELP_TEXT,
+  SAVE_UNAVAILABLE_TEXT,
+  SAVED_EMPTY_TEXT,
+  VERIFY_TEXT,
+  saveResultText,
+  savedReportText,
+  hashText,
 } from './reportView.js';
 import { summaryCsv, ticketsCsv, csvFileName } from './reportCsv.js';
 
@@ -159,7 +173,96 @@ const RESPONSE_COLUMNS = [
   ['notChecked', 'Not checked'],
 ];
 
-const Export = ({ result, display, baseline }) => {
+// "Save this report" (issue #55). Only the draft id goes to the server.
+const SaveReport = ({ draftId, onSaved }) => {
+  const [state, setState] = useState(null);
+  if (!draftId) return <Covers>{SAVE_UNAVAILABLE_TEXT}</Covers>;
+  const save = async () => {
+    setState({ saving: true });
+    let result;
+    try {
+      result = await invoke('saveReport', { draftId });
+    } catch {
+      result = null;
+    }
+    setState({ message: saveResultText(result) });
+    if (result && result.ok) onSaved();
+  };
+  return (
+    <Stack space="space.100">
+      <Covers>{SAVE_HELP_TEXT}</Covers>
+      <Inline>
+        <Button appearance="primary" isDisabled={Boolean(state && state.saving)} onClick={save}>
+          {state && state.saving ? 'Saving…' : 'Save this report'}
+        </Button>
+      </Inline>
+      {state && state.message ? (
+        <SectionMessage appearance={state.message.appearance}>
+          <Text>{state.message.text}</Text>
+        </SectionMessage>
+      ) : null}
+    </Stack>
+  );
+};
+
+// A saved file, fetched again when it is downloaded, so it is always the
+// stored text, byte for byte.
+const savedFile = (id, kind) => async () => {
+  const result = await invoke('getSavedReport', { id });
+  const file = result && result.ok && result.snapshot.files.find((f) => f.kind === kind);
+  if (!file) throw new Error('CareSignal could not load the saved report');
+  return new Blob([file.text], { type: 'text/csv;charset=utf-8' });
+};
+
+// The project's saved reports, newest first (issue #55). `version` changes
+// after a save, so the list loads again.
+const SavedReports = ({ projectKey, version }) => {
+  const [list, setList] = useState(undefined);
+  useEffect(() => {
+    let active = true;
+    setList(undefined);
+    (async () => {
+      let result;
+      try {
+        result = await invoke('listReports', { projectKey });
+      } catch {
+        result = null;
+      }
+      if (active) setList(result);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [projectKey, version]);
+
+  return (
+    <Stack space="space.100">
+      <Heading size="small">{`Saved reports for ${projectKey}`}</Heading>
+      <Covers>{VERIFY_TEXT}</Covers>
+      {list === undefined ? <Spinner label="Loading saved reports" /> : null}
+      {list === null || (list && !list.ok) ? <Text>CareSignal could not load the saved reports.</Text> : null}
+      {list && list.ok && list.reports.length === 0 ? <Text>{SAVED_EMPTY_TEXT}</Text> : null}
+      {list && list.ok
+        ? list.reports.map((r) => (
+            <Stack key={r.id} space="space.050">
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <Text>{savedReportText(r)}</Text>
+                {r.savedBy ? <User accountId={r.savedBy} /> : null}
+              </Inline>
+              {r.files.map((f) => (
+                <Stack key={f.kind} space="space.025">
+                  <FileCard fileName={f.name} fileType="text/csv" onDownload={savedFile(r.id, f.kind)} />
+                  <Covers>{hashText(f.sha256)}</Covers>
+                </Stack>
+              ))}
+            </Stack>
+          ))
+        : null}
+    </Stack>
+  );
+};
+
+const Export = ({ result, display, baseline, onSaved }) => {
   const [showText, setShowText] = useState(false);
   const summary = summaryCsv(summaryRows(display, baseline, result));
   const tickets = ticketsCsv(result.rows);
@@ -190,11 +293,12 @@ const Export = ({ result, display, baseline }) => {
           {result.rows ? <TextArea isReadOnly isMonospaced value={tickets} minimumRows={6} /> : null}
         </Stack>
       ) : null}
+      <SaveReport key={result.draftId || 'none'} draftId={result.draftId} onSaved={onSaved} />
     </Stack>
   );
 };
 
-const Report = ({ request }) => {
+const Report = ({ request, onSaved }) => {
   const [result, setResult] = useState(null);
   const [baselineResult, setBaselineResult] = useState(undefined);
 
@@ -215,7 +319,8 @@ const Report = ({ request }) => {
       // Only once the main figures are on screen (its own time limit).
       let base;
       try {
-        base = await invoke('getReportBaseline', baselineRequest(request, main));
+        // The draft id ties the baseline to this report's draft (issue #55).
+        base = await invoke('getReportBaseline', { ...baselineRequest(request, main), ...(main.draftId ? { draftId: main.draftId } : {}) });
       } catch {
         base = null;
       }
@@ -340,7 +445,7 @@ const Report = ({ request }) => {
       {baseline.state === 'loading' ? (
         <Spinner label="Preparing the export" />
       ) : (
-        <Export result={result} display={display} baseline={baseline} />
+        <Export result={result} display={display} baseline={baseline} onSaved={onSaved} />
       )}
     </Stack>
   );
@@ -351,6 +456,8 @@ const App = () => {
   // null until the viewer runs the report; then the request object. A new
   // object on every Run, so running the same period again reloads it.
   const [request, setRequest] = useState(null);
+  // Bumped after a save, so the saved reports list loads again.
+  const [savedVersion, setSavedVersion] = useState(0);
   const projectKey = context && context.extension && context.extension.project ? context.extension.project.key : '';
   const timeZone = context ? context.timezone : null;
   // The default report (the current project, last full month) runs as soon
@@ -372,7 +479,12 @@ const App = () => {
     <Stack space="space.300">
       <Heading size="large">{PAGE_TITLE}</Heading>
       <Controls defaults={defaults} months={monthOptions(today)} onRun={(r) => setRequest({ ...r, timeZone })} />
-      {shown ? <Report request={shown} /> : <Text color="color.text.subtle">Choose a project and a period, then run the report.</Text>}
+      {shown ? (
+        <Report request={shown} onSaved={() => setSavedVersion(savedVersion + 1)} />
+      ) : (
+        <Text color="color.text.subtle">Choose a project and a period, then run the report.</Text>
+      )}
+      {shown && shown.projectKey ? <SavedReports projectKey={shown.projectKey} version={savedVersion} /> : null}
     </Stack>
   );
 };

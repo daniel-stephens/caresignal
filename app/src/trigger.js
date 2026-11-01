@@ -14,6 +14,7 @@ import {
 } from './processing/processIssue.js';
 import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, effectiveLlm } from './shared/settings.js';
 import { loadSettings as loadStoredSettings } from './settings/store.js';
+import { createAuditWriter } from './audit/log.js';
 
 // Adapter from the plain `(path, init)` requester that processIssue expects to
 // Forge's `requestJira`, which only accepts Route objects. processIssue builds
@@ -74,6 +75,8 @@ export const createHandler =
     logger = console,
     llm = llmEnabled(),
     loadSettings = async () => DEFAULT_SETTINGS,
+    // The audit log writer (issue #55); none by default, the real one below.
+    audit = null,
   } = {}) =>
   async (event) => {
     const issueId = event && event.issue && event.issue.id;
@@ -88,7 +91,7 @@ export const createHandler =
 
     let result;
     try {
-      result = await processIssue(issueId, { requestJira, logger, llm: effectiveLlm(llm, settings) ? llm : false, settings });
+      result = await processIssue(issueId, { requestJira, logger, llm: effectiveLlm(llm, settings) ? llm : false, settings, ...(audit ? { audit } : {}) });
     } catch (error) {
       // Rate limits (429) and Jira outages (5xx) are worth a retry. Anything
       // else (403, 404, bad data) would fail the same way again, so log it
@@ -140,4 +143,4 @@ export const readSettingsSafely = async (loadSettings, logger = console) => {
 // on the next deploy without a code change. The settings are read from Forge
 // storage on each event (issue #37).
 export const handler = (event) =>
-  createHandler({ llm: llmEnabled(), loadSettings: () => loadStoredSettings({ logger: console }) })(event);
+  createHandler({ llm: llmEnabled(), loadSettings: () => loadStoredSettings({ logger: console }), audit: createAuditWriter({ logger: console }) })(event);

@@ -164,7 +164,7 @@ modules:
         What CareSignal does not track (say so plainly)
         - Time to first response, or any reply time. The nearest figure is the median time to decision: from the ticket being created to an agent confirming or dismissing CareSignal's flag. When asked "how fast did we respond", give that figure, call it the time to decision, and say that time to first response, for escalated tickets against tickets CareSignal checked and did not flag, is on the "CareSignal report" page in the service project's sidebar. Do not estimate a first response time.
         - Outcomes for the customer, resolution times, or which agent handled a ticket.
-        - An audit trail or history of decisions over time. This is planned for a later version.
+        - The audit trail or history of decisions over time. CareSignal keeps an audit log, but you cannot read it; saved reports are on the "CareSignal report" page.
 
         Privacy rules
         - You only see counts, ticket keys and durations. Never ask for, guess or describe ticket contents, quotes, summaries, customer names or comments.
@@ -401,6 +401,17 @@ modules:
         - avi:jira:commented:issue
       filter:
         ignoreSelf: true
+  # Audit log retention (issue #55): once a week, delete audit events and
+  # saved report snapshots older than 5 years (src/audit/log.js,
+  # RETENTION_YEARS; the source for the period is in README.md, "Audit
+  # log"). Forge scheduled triggers support `interval: week`; they are not
+  # retried and may run twice, and a second run finds nothing to delete.
+  # Scopes: none added (storage:app). Runs on Atlassian: a Forge function
+  # and Forge-hosted storage only.
+  scheduledTrigger:
+    - key: caresignal-audit-retention
+      function: audit-retention
+      interval: week
   # Indexes the `caresignal` issue property so JQL can search it, e.g.
   #   caresignalEscalated = "true"
   #   issue.property[caresignal].escalated = "true"
@@ -464,6 +475,9 @@ modules:
     # The customer portal resolvers (issue #38); see the portal modules above.
     - key: portal-resolver
       handler: index.portalHandler
+    # Weekly audit log retention (issue #55); see scheduledTrigger above.
+    - key: audit-retention
+      handler: index.auditRetentionHandler
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -495,6 +509,8 @@ permissions:
     # The Forge Key-Value Store, through @forge/kvs. One scope, shared by:
     #   - the CareSignal settings and their change log (issue #37);
     #   - customers' own support preferences (issue #38).
+    #   - the append-only audit log and the saved report snapshots
+    #     (issue #55), as Custom Entity Store entities (app.storage below).
     # It is the only new scope either issue adds. KVS is Forge-hosted storage
     # (no egress, data residency follows the site), so the app stays eligible
     # for Runs on Atlassian.
@@ -504,4 +520,65 @@ app:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
+  # Custom Entity Store entities (issue #55), part of KVS (`@forge/kvs`,
+  # scope storage:app; no new scope). Forge docs, "Defining entities"
+  # (checked 1 Nov 2026): `storage` is a child of `app`; an entity or
+  # attribute can never be removed once deployed, only added to; indexes
+  # in staging or production can't be deleted. So these are kept small.
+  #
+  # audit-event: the append-only audit log (src/audit/log.js). One entity
+  # per event, keyed by the event id (a SHA-256, see src/audit/events.js),
+  # written once with keyPolicy FAIL_IF_EXISTS and never updated.
+  #   kind     detection, decision, action, reopen or settings
+  #   at       ISO time of the event
+  #   subject  "issue:<id>" or "settings"
+  #   details  the whole event (allow-listed fields only, never customer
+  #            text)
+  #   by-at       all events by time (the retention purge)
+  #   by-subject  one ticket's events by time
+  #
+  # report-snapshot: a saved report (src/report/snapshot.js), keyed by its
+  # id, written once with FAIL_IF_EXISTS and never updated.
+  #   by-project   a project's saved reports, newest first (the report page)
+  #   by-saved-at  all snapshots by time (the retention purge)
+  storage:
+    entities:
+      - name: audit-event
+        attributes:
+          kind:
+            type: string
+          at:
+            type: string
+          subject:
+            type: string
+          details:
+            type: any
+        indexes:
+          - name: by-at
+            range:
+              - at
+          - name: by-subject
+            partition:
+              - subject
+            range:
+              - at
+      - name: report-snapshot
+        attributes:
+          projectKey:
+            type: string
+          savedAt:
+            type: string
+          savedBy:
+            type: string
+          details:
+            type: any
+        indexes:
+          - name: by-project
+            partition:
+              - projectKey
+            range:
+              - savedAt
+          - name: by-saved-at
+            range:
+              - savedAt
   id: ari:cloud:ecosystem::app/5b9e2e81-0c6b-4cae-9900-0fa45d45343f

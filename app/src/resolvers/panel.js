@@ -47,6 +47,7 @@ import {
   DECIDED_STATUSES,
 } from '../processing/processIssue.js';
 import { fitProperty } from '../processing/propertySize.js';
+import { decisionEvent, noAudit } from '../audit/events.js';
 
 // The panel states the frontend knows how to show.
 export const STATE = {
@@ -373,6 +374,9 @@ const guarded = async (name, logger, fn) => {
  * @param {Function} [deps.loadSettings]  Returns the CareSignal settings
  *        (issue #37); called once per resolver call. DEFAULT_SETTINGS by
  *        default; ./index.js passes the Forge storage loader.
+ * @param {Function} [deps.audit]  The audit log writer (issue #55); never
+ *        throws. Every Confirm and Dismiss is logged, including a switch
+ *        from one to the other, and `check` passes it to processIssue.
  */
 export const createPanelResolvers = ({
   requestJira,
@@ -381,6 +385,7 @@ export const createPanelResolvers = ({
   now = () => new Date(),
   logger = console,
   loadSettings = async () => DEFAULT_SETTINGS,
+  audit = noAudit,
 } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createPanelResolvers needs requestJira');
   if (typeof appRequestJira !== 'function') throw new TypeError('createPanelResolvers needs appRequestJira');
@@ -470,6 +475,9 @@ export const createPanelResolvers = ({
 
         const after = await read(requestJira, issueId);
         if (after && after.status === status && after.decidedBy === accountId && after.decidedAt === decidedAt) {
+          // The audit log (issue #55). `decidedAt` is the same on every
+          // attempt of this call, so the event is written once.
+          await audit(decisionEvent({ issueId, decision: status, previous: current.status, by: accountId, at: decidedAt }));
           return { ok: true, view: buildView(after, { settings }) };
         }
         if (!after) throw panelError(ERROR.NO_PROPERTY);
@@ -525,7 +533,7 @@ export const createPanelResolvers = ({
 
       // The same settings as this call's view (issue #37), so the run and
       // what the panel shows agree.
-      const result = await processIssue(issueId, { requestJira: appRequestJira, logger, settings });
+      const result = await processIssue(issueId, { requestJira: appRequestJira, logger, settings, audit });
       if (result.outcome === 'skipped' && result.reason === 'not-service-desk') {
         return { ok: true, view: buildView(null, { state: STATE.NOT_SERVICE_DESK }) };
       }

@@ -126,6 +126,7 @@ import {
 } from '../detection/commentMerge.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 import { adfToText } from './adf.js';
+import { commentEvents, actionEvents, noAudit } from '../audit/events.js';
 import {
   GET,
   issuePath,
@@ -525,6 +526,8 @@ export const processComment = async (issueId, commentId, options = {}) => {
   } = options;
   const settings = settingsOf(options.settings);
   const { preset } = settings;
+  // The audit log writer (issue #55, ../audit/log.js); never throws.
+  const audit = options.audit || noAudit;
   const startedMs = clock();
   if (typeof requestJira !== 'function') throw new TypeError('processComment needs options.requestJira');
   if (issueId == null || issueId === '') throw new TypeError('processComment needs an issue id');
@@ -690,6 +693,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
     escalated: record.escalate === true,
     reopened: merge.info.reopened,
   };
+  await audit(commentEvents(issueId, id, record, merge.info, now().toISOString()));
   // Another delivery of this event claimed the actions after our write.
   if (merge.verdict === 'other' || !needsActions(property, record, settings)) return { ...base, property, errors: [] };
 
@@ -807,6 +811,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
     },
   });
   if (saved.property) property = saved.property;
+  await audit(actionEvents(issueId, { raised: patch.priorityRaised, noteCommentId: patch.noteCommentId, commentId: id }, now().toISOString()));
   // The record could not be put back: a retry merges the comment again.
   if (saved.done || saved.conflict) errors.push(conflictError());
   return { ...base, property, record: recordFor(property, id) || record, errors };

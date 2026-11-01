@@ -2,6 +2,8 @@
 export { handler, statusHandler, portalHandler } from './resolvers';
 export { handler as issueCreatedHandler } from './trigger';
 export { handler as commentCreatedHandler } from './commentTrigger';
+// Weekly audit log retention (issue #55).
+export { handler as auditRetentionHandler } from './auditTrigger';
 // The CareSignal Insights Rovo agent's actions (issue #42).
 export { overviewAction, categoryStatsAction, reviewBacklogAction } from './rovo';
 // The same insights as MCP tools (issue #47).

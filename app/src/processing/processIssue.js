@@ -26,6 +26,7 @@ import { settingsOf, presetInfo } from '../shared/settings.js';
 import { adfToText } from './adf.js';
 import { applyCommentRecords, keepCommentEvidence } from '../detection/commentMerge.js';
 import { fitProperty } from './propertySize.js';
+import { ticketDetectionEvent, ticketActionEvents, noAudit } from '../audit/events.js';
 import {
   MODERATED_TEXT,
   SUBJECT_PREFIX,
@@ -683,6 +684,8 @@ export const firstDetectedAtFor = (prior, flagged, detectedAt) => {
  */
 export const processIssue = async (issueId, options = {}) => {
   const { requestJira, logger = defaultLogger, now = () => new Date(), llm: llmRequested = false, clock = Date.now } = options;
+  // The audit log writer (issue #55, ../audit/log.js); never throws.
+  const audit = options.audit || noAudit;
   const settings = settingsOf(options.settings);
   // The AI check setting can only turn the LLM off (issue #37).
   const llm = settings.aiCheck ? llmRequested : false;
@@ -802,7 +805,10 @@ export const processIssue = async (issueId, options = {}) => {
   };
 
   // 5b. Store the result BEFORE acting. A failure here throws (the trigger
-  //    retries on 429/5xx).
+  //    retries on 429/5xx). The audit event goes first, so a crash between
+  //    the two cannot lose it: a retry finds the same change and the same
+  //    event id (issue #55).
+  await audit(ticketDetectionEvent(issueId, prior, property, detectedAt));
   await writeProperty(requestJira, issueId, property);
   if (!escalated) return { outcome: 'stored', property, errors: [] };
   // A crisis forces both actions; otherwise the settings decide (issue #37,
@@ -876,5 +882,6 @@ export const processIssue = async (issueId, options = {}) => {
       }
     : property;
   await writeProperty(requestJira, issueId, final);
+  await audit(ticketActionEvents(issueId, prior, property, now().toISOString()));
   return { outcome: 'stored', property: final, errors };
 };

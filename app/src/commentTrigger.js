@@ -19,6 +19,7 @@ import { isTransientStatus } from './processing/processIssue.js';
 import { appRequester, llmEnabled, retryLater, readSettingsSafely } from './trigger.js';
 import { DEFAULT_SETTINGS, effectiveLlm } from './shared/settings.js';
 import { loadSettings as loadStoredSettings } from './settings/store.js';
+import { createAuditWriter } from './audit/log.js';
 
 // How long to wait when the ticket has no CareSignal property yet (the
 // issue-created trigger is still running), and how many times. Forge allows
@@ -37,6 +38,8 @@ export const createCommentHandler =
     logger = console,
     llm = llmEnabled(),
     loadSettings = async () => DEFAULT_SETTINGS,
+    // The audit log writer (issue #55); none by default, the real one below.
+    audit = null,
   } = {}) =>
   async (event) => {
     const skip = preFilterEvent(event);
@@ -60,7 +63,7 @@ export const createCommentHandler =
 
     let result;
     try {
-      result = await processComment(issueId, commentId, { requestJira, logger, llm: effectiveLlm(llm, settings) ? llm : false, settings });
+      result = await processComment(issueId, commentId, { requestJira, logger, llm: effectiveLlm(llm, settings) ? llm : false, settings, ...(audit ? { audit } : {}) });
     } catch (error) {
       if (isTransientStatus(error.status)) {
         logger.warn(`CareSignal: comment ${commentId} on ${issueId} hit HTTP ${error.status}${attempt}; asking Forge to retry`);
@@ -96,4 +99,4 @@ export const createCommentHandler =
 // The LLM flag and the settings are read on each event, like the
 // issue-created trigger.
 export const handler = (event) =>
-  createCommentHandler({ llm: llmEnabled(), loadSettings: () => loadStoredSettings({ logger: console }) })(event);
+  createCommentHandler({ llm: llmEnabled(), loadSettings: () => loadStoredSettings({ logger: console }), audit: createAuditWriter({ logger: console }) })(event);
