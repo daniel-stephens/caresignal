@@ -735,7 +735,9 @@ describe('crisis tickets and reply shapes (issue #19)', () => {
       replyFacts(raw);
       assert.throws(() => parseLlmResponse(raw, WRONG_TICKET));
       const ms = performance.now() - started;
-      assert.ok(ms < 50, `took ${ms.toFixed(1)} ms`);
+      // Guards against quadratic scanning (seconds on this input), not small
+      // timing noise: 50 ms failed now and then when other test runs shared the CPU.
+      assert.ok(ms < 500, `took ${ms.toFixed(1)} ms`);
     }
     assert.ok(MAX_SCAN_CHARS >= 10000);
   });
