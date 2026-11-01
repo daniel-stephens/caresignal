@@ -53,3 +53,4 @@ Thumbs.db
 
 # Live eval output (holds ticket evidence quotes)
 live-results*.json
+live-results*.json.tmp

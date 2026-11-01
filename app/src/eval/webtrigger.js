@@ -3,32 +3,34 @@
 // can be measured. `@forge/llm` only runs inside the Forge runtime, which is
 // why this has to be a Forge function and not a plain Node script.
 //
-// How it is used (see README.md, "Live evaluation"):
-//   1. forge variables set --encrypt CARESIGNAL_EVAL_KEY <long random value>
-//   2. forge deploy -e development
-//   3. forge webtrigger create -f caresignal-live-eval -e development ...
-//   4. node scripts/run-live-eval.mjs <tickets.json> <web trigger url>
+// The web trigger is NOT in the committed manifest.yml. It is added only for
+// a development deploy by `node scripts/live-eval-manifest.mjs deploy`,
+// which puts manifest.yml back afterwards. See README.md, "Live evaluation":
+//   1. forge variables set -e development --encrypt CARESIGNAL_EVAL_KEY <long random value>
+//   2. node scripts/live-eval-manifest.mjs deploy --site <site>.atlassian.net
+//   3. node scripts/run-live-eval.mjs <tickets.json> <web trigger url>
 //
-// Why it is safe to ship in the manifest
-// --------------------------------------
+// Guards in case it is ever deployed
+// ----------------------------------
 // Forge web trigger URLs are public and Forge does not check who calls them,
 // so this handler does its own checks:
 //   - If the CARESIGNAL_EVAL_KEY environment variable is not set, it answers
-//     404 to everything. Forge variables are set per environment, so the
-//     trigger is off in production unless someone sets the key there.
-//   - It also answers 404 when Forge says it is running in the production
-//     environment, even if the key is set there by mistake.
+//     404 to everything. Forge variables are set per environment.
+//   - It answers 404 unless Forge says it is running in the DEVELOPMENT
+//     environment. Production, staging and an unknown environment (for
+//     example if the app context cannot be read) are all refused.
 //   - Every request must send the key in the `x-caresignal-eval-key` header
 //     (or `Authorization: Bearer <key>`). The key is compared in constant time.
 //
 // Privacy: tickets can hold health and abuse details. This handler never logs
 // ticket text, evidence or the request body; it logs only counts.
 //
-// Time limit: Forge stops a web trigger after a fixed time. Each LLM call is
-// capped at DEFAULT_TIMEOUT_MS (8 s) by detect(), the handler runs a few
+// Time limit: Forge stops a web trigger after 55 s. This handler aims for a
+// lot less (BUDGET_MS, 20 s), to leave room for a slow start. Each LLM call
+// is capped at DEFAULT_TIMEOUT_MS (8 s) by detect(), the handler runs a few
 // tickets at once, and it does not START a ticket once too little time is
 // left. Tickets it did not start come back with llmStatus 'skipped' and the
-// runner script sends them again. That keeps every call under BUDGET_MS.
+// runner script sends them again.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { getAppContext } from '@forge/api';
@@ -52,9 +54,9 @@ export const MAX_BODY_CHARS = 512 * 1024;
 export const CONCURRENCY = 3;
 
 /**
- * Total time one call may take, in ms. The issue asks for well under 25 s.
- * A ticket is only started if it can finish (one LLM timeout plus a little
- * slack) before this budget runs out.
+ * Total time one call may take, in ms. Forge allows a web trigger 55 s; 20 s
+ * is well inside that. A ticket is only started if it can finish (one LLM
+ * timeout plus a little slack) before this budget runs out.
  */
 export const BUDGET_MS = 20000;
 const SLACK_MS = 1000;
@@ -100,10 +102,14 @@ export const keysMatch = (given, expected) => {
   return timingSafeEqual(a, b);
 };
 
-/** Whether Forge reports the production environment. Unknown means no. */
-export const isProduction = (appContext) => {
+/**
+ * Whether Forge reports the DEVELOPMENT environment. Anything else, including
+ * an app context that is missing or cannot be read, counts as no, so the
+ * handler stays off when in doubt.
+ */
+export const isDevelopment = (appContext) => {
   try {
-    return String(appContext()?.environmentType || '').toUpperCase() === 'PRODUCTION';
+    return String(appContext()?.environmentType || '').toUpperCase() === 'DEVELOPMENT';
   } catch {
     return false;
   }
@@ -163,8 +169,8 @@ export const createEvalHandler = ({
   const started = now();
   const expected = String(env?.[EVAL_KEY_ENV] ?? '').trim();
 
-  // Off unless the key is set, and never on in production.
-  if (!expected || isProduction(appContext)) return notFound();
+  // Off unless the key is set, and only on in the development environment.
+  if (!expected || !isDevelopment(appContext)) return notFound();
   if (!keysMatch(presentedKey(request?.headers), expected)) return respond(401, { error: 'missing or wrong key' });
   if (String(request?.method || '').toUpperCase() !== 'POST') return respond(405, { error: 'use POST' });
 

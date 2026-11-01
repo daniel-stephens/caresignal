@@ -50,7 +50,11 @@ If the LLM fails, times out (8 s at most) or is rate limited, the ticket is hand
 
 `@forge/llm` only runs inside Forge, so the rules + LLM score can't be measured from a laptop. A dev-only web trigger runs the real detection on test tickets inside Forge, and two local scripts send the tickets and score the results.
 
-The web trigger is **not** in the committed `manifest.yml`. It must be a `dynamic` web trigger, and `forge lint` says adding one is a major version upgrade that loses "Runs on Atlassian". So you add it for a development deploy only and remove it when you are done. Never deploy it to production. The handler also protects itself: it returns 404 unless `CARESIGNAL_EVAL_KEY` is set, always returns 404 in production, and needs the key in the `x-caresignal-eval-key` header (compared in constant time). It logs counts only, never ticket text.
+The web trigger is **not** in the committed `manifest.yml`. It must be a `dynamic` web trigger, only `static` web triggers can be part of "Runs on Atlassian", and `forge lint` says adding one is a major version upgrade. So one command adds it, deploys to development, and puts `manifest.yml` back straight away. Never deploy it to production. These guards are in place:
+
+- `node scripts/live-eval-manifest.mjs deploy` only deploys to development. It refuses any other environment, and it puts `manifest.yml` back even if a step fails or you press Ctrl-C.
+- `npm run lint` and `npm test` fail if `manifest.yml` has the trigger. Forge has no hook for our own checks before `forge deploy`, so run `npm run lint` before any production deploy.
+- The handler returns 404 unless `CARESIGNAL_EVAL_KEY` is set and Forge reports the development environment (an unknown environment is refused too). It needs the key in the `x-caresignal-eval-key` header, compared in constant time. It logs counts only, never ticket text.
 
 Run these from `app/`:
 
@@ -61,44 +65,43 @@ Run these from `app/`:
    forge variables set --environment development --encrypt CARESIGNAL_EVAL_KEY "$CARESIGNAL_EVAL_KEY"
    ```
 
-2. Add the web trigger to the manifest, check it, and deploy to development. The deploy asks you to approve a major version upgrade. Then upgrade the install on the dev site so the site admin approval goes through:
+2. Deploy the web trigger to development and get its URL. This one command adds the trigger to `manifest.yml`, runs `forge deploy -e development` (approve the major version upgrade when asked), upgrades the dev site install, runs `forge webtrigger create` (it needs the trigger in the local manifest), and then puts `manifest.yml` back. Copy the URL it prints:
 
    ```
-   node scripts/live-eval-manifest.mjs add
-   forge lint
-   forge deploy -e development
-   forge install --upgrade --site <your-site>.atlassian.net --product jira --environment development
+   node scripts/live-eval-manifest.mjs deploy --site <your-site>.atlassian.net
+   git status   # manifest.yml must show no change
    ```
 
-3. Get the web trigger URL. Pick the dev site install and the `caresignal-live-eval` trigger if asked:
+   You can check the "Runs on Atlassian" state with `forge eligibility -e development` before and after.
 
-   ```
-   forge webtrigger create -f caresignal-live-eval -e development -s <your-site>.atlassian.net -p jira
-   ```
-
-4. Send the tickets (batches of 10, with retries) and save the results. The key comes from the `CARESIGNAL_EVAL_KEY` shell variable set in step 1. Only `id` and `text` are sent:
+3. Send the tickets and save the results. The key comes from the `CARESIGNAL_EVAL_KEY` shell variable set in step 1. Only `id` and `text` are sent:
 
    ```
    node scripts/run-live-eval.mjs <tickets.json> '<web trigger url>' --out live-results.json
    ```
 
-5. Score rules only against rules + LLM, with the LLM failure count and p50/p95 latency:
+   Tickets are checked first: duplicate ids (compared as strings), text over 20,000 characters, and body size. Tickets that fail are not sent and are listed by id only; the rest still run. Results are saved after every batch and on Ctrl-C. If the run stops (for example because of a wrong key), fix the problem and run the same command with `--resume`. Tickets that already ran are not sent again.
+
+4. Score rules only against rules + LLM, with the LLM failure count and p50/p95 latency:
 
    ```
    node scripts/eval.mjs --results live-results.json --heldout <tickets.json>
+   node scripts/eval.mjs --results live-results.json --heldout <tickets.json> --ran-only
    ```
 
-6. Turn it off: remove the trigger, unset the key, and deploy development again. Check that `git status` shows `manifest.yml` unchanged:
+   The "Rules + LLM" heading says how many tickets had an LLM answer. Tickets with no live result are scored with the rules only (the production fallback), and a warning says how many there are. `--ran-only` scores both detectors on only the tickets that really ran in Forge, to show what the LLM adds.
+
+5. Turn it off: unset the key and deploy development again with the normal manifest (which has no trigger), so the trigger is taken off the dev site:
 
    ```
-   node scripts/live-eval-manifest.mjs remove
    forge variables unset --environment development CARESIGNAL_EVAL_KEY
    forge deploy -e development
    ```
 
 Notes:
 
-- `live-results.json` holds evidence quotes from the tickets. It is in `.gitignore`; don't commit it.
-- Each call runs at most 10 tickets, 3 at a time, and stops starting new ones after about 11 s, so a call ends within about 20 s. Tickets it had no time for come back as `skipped`, and the script sends them again.
-- A ticket with no usable result is scored with the rules only (the production fallback) and counted in the LLM failures.
+- `live-results*.json` holds evidence quotes from the tickets. `.gitignore` covers it, and the runner refuses an `--out` file with any other name. Don't commit it.
+- Each call runs at most 10 tickets, 3 at a time, and stops starting new ones after about 11 s, so a call ends within about 20 s. Forge allows a web trigger 55 s, so this leaves plenty of room. Tickets it had no time for come back as `skipped`, and the script sends them again.
+- Retries: network errors, timeouts (65 s per request), 429 (it waits for `Retry-After`) and 5xx are retried with backoff. Each ticket is in at most 4 requests in total. Tickets where detection threw (`error`) are not resent, because they would most likely fail again. If the trigger refuses a batch (400 or 413), the batch is split up to find the ticket it refuses, and that ticket is marked `rejected`.
+- If you ever need to edit the manifest by hand, `node scripts/live-eval-manifest.mjs add`, `remove` and `status` still work. `remove` fails loudly if it can't take the trigger out cleanly.
 - Ticket files can be a bare array or `{ "tickets": [...] }`. A ticket with `crisis: true` and an empty `expect` counts as one that should escalate.
