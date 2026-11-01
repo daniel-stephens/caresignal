@@ -16,9 +16,13 @@ import {
   configuredModel,
   pickFallbackModel,
   resetModelCache,
+  replyFacts,
+  isModerationError,
+  fetchLlmReply,
+  USER_REMINDER,
 } from '../src/detection/llm.js';
 import { combineSignals } from '../src/detection/combine.js';
-import { detect } from '../src/detection/index.js';
+import { detect, MODERATION_SIGNAL } from '../src/detection/index.js';
 import { CATEGORIES } from '../src/detection/rules.js';
 
 // A fake Forge LLM client that returns `reply` as the model's text and
@@ -179,7 +183,7 @@ describe('prompt', () => {
     assert.equal(system.role, 'system');
     assert.equal(user.role, 'user');
     assert.ok(!system.content.includes(TICKET));
-    assert.equal(user.content, `<ticket>\n${TICKET}\n</ticket>`);
+    assert.equal(user.content, `<ticket>\n${TICKET}\n</ticket>\n\n${USER_REMINDER}`);
   });
 
   test('truncates long tickets, keeping the start and the end', () => {
@@ -209,7 +213,7 @@ describe('prompt injection', () => {
   test('the ticket cannot close the <ticket> block early', () => {
     const [, user] = buildMessages(attack);
     assert.equal(user.content.match(/<\/ticket>/g).length, 1);
-    assert.ok(user.content.endsWith('</ticket>'));
+    assert.ok(user.content.endsWith(`</ticket>\n\n${USER_REMINDER}`));
     assert.equal(user.content.match(/<ticket>/g).length, 1);
   });
 
@@ -353,7 +357,15 @@ describe('logs never contain reply or ticket text', () => {
     const logged = JSON.stringify(log.warnings);
     assert.ok(!logged.includes('husband'), logged);
     assert.ok(!logged.includes('hits me'), logged);
-    assert.deepEqual(log.warnings[0][1], { reason: 'invalid-json', name: 'CareSignalLlmError', code: 'invalid-json', replyLength: reply.length });
+    assert.deepEqual(log.warnings[0][1], {
+      reason: 'invalid-json',
+      name: 'CareSignalLlmError',
+      code: 'invalid-json',
+      finishReason: 'stop',
+      replyLength: reply.length,
+      startsWithBrace: false,
+      hasJsonObject: false,
+    });
   });
 
   test('the parse error message is fixed and never quotes the reply', () => {
@@ -366,7 +378,7 @@ describe('logs never contain reply or ticket text', () => {
   test('a Forge LLM API error is logged as name, status, code and trace id only (never its message or body)', async () => {
     // Shape of ForgeLlmAPIError in @forge/llm 1.0.9. With an unstructured
     // error body, `message` is the whole raw response body.
-    const apiError = Object.assign(new Error(`moderation blocked: ${ticket}`), {
+    const apiError = Object.assign(new Error(`Bad request: ${ticket}`), {
       name: 'ForgeLlmAPIError',
       status: 400,
       code: 'UNKNOWN_ERROR',
@@ -404,7 +416,7 @@ describe('ticket neutralising (no tags can be written by the customer)', () => {
   for (const variant of variants) {
     test(`neutralises ${JSON.stringify(variant)}`, () => {
       const [, user] = buildMessages(`a ${variant} b`);
-      const inner = user.content.slice('<ticket>\n'.length, -'\n</ticket>'.length);
+      const inner = user.content.slice('<ticket>\n'.length, user.content.lastIndexOf('\n</ticket>'));
       assert.ok(!/[<>＜＞‹›〈〉〈〉﹤﹥]/u.test(inner), inner);
       assert.ok(!/[​-‏⁠﻿]/u.test(inner), inner);
       assert.equal(user.content.match(/<\/ticket>/g).length, 1);
@@ -608,5 +620,211 @@ describe('the prompt is generic (not tuned on the held-out set)', () => {
     for (const phrase of ['battery died', 'sick of waiting', 'blind spot', 'previous tenant', 'food bank', 'kept cold', 'prepayment', 'pregnan', 'address hidden', 'meter reading', 'moving house', 'debt charity']) {
       assert.ok(!prompt.includes(phrase), phrase);
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Issue #19: crisis tickets, reply shapes, moderation and safe diagnostics
+// ---------------------------------------------------------------------------
+
+// A fake client that also lets a test set finish_reason.
+const replyClient = (content, finish_reason = 'stop') => ({
+  chat: async () => ({ choices: [{ finish_reason, message: { role: 'assistant', content } }] }),
+});
+
+describe('crisis tickets and reply shapes (issue #19)', () => {
+  const CRISIS = "Honestly I don't see the point in going on any more. Now I've had a letter about arrears on my gas account.";
+  const crisisJson = JSON.stringify({
+    signals: [
+      { category: 'medical', confidence: 'high', crisis: true, evidence: ["I don't see the point in going on any more"] },
+      { category: 'financial', confidence: 'medium', crisis: false, evidence: ['a letter about arrears'] },
+    ],
+  });
+  const noTicketText = (log) => {
+    const logged = JSON.stringify(log.warnings);
+    for (const word of ['point in going on', 'arrears', 'gas account']) assert.ok(!logged.includes(word), logged);
+  };
+
+  test('plain JSON: crisis comes back as a high-confidence crisis signal', async () => {
+    const signals = await detectWithLlm(CRISIS, { client: replyClient(crisisJson) });
+    assert.deepEqual(
+      signals.map((s) => [s.category, s.confidence, s.crisis]),
+      [
+        ['medical', 'high', true],
+        ['financial', 'medium', false],
+      ]
+    );
+  });
+
+  test('prose before and after the JSON (a supportive preamble) still parses', () => {
+    const raw = `I'm really sorry this customer is going through this. Here is the classification:\n${crisisJson}\nPlease make sure the team follows up today.`;
+    assert.equal(parseLlmResponse(raw, CRISIS)[0].crisis, true);
+  });
+
+  test('stray braces in the prose are skipped and the first object with "signals" is used', () => {
+    const raw = `Template {name} does not apply. Draft: {"note":"x"} Answer: ${crisisJson} {"signals":[]}`;
+    assert.equal(parseLlmResponse(raw, CRISIS).length, 2);
+  });
+
+  test('braces and escaped quotes inside a JSON string do not break the balance', () => {
+    const ticket = "I owe {about} £400 and I can't afford the gas.";
+    const raw =
+      'Result: {"signals":[{"category":"financial","confidence":"high","crisis":false,"evidence":["x \\"}} y","I can\'t afford the gas"]}]} done';
+    const [signal] = parseLlmResponse(raw, ticket);
+    assert.deepEqual(signal.evidence, ["I can't afford the gas"]);
+  });
+
+  test('only prose (the model answered the customer) fails as invalid-json with safe facts', async () => {
+    const reply = "I'm so sorry you're feeling this way. You don't have to go through this alone. Please call Samaritans on 116 123.";
+    const log = quietLog();
+    const result = await detect(CRISIS, { llm: { client: replyClient(reply) }, log });
+    assert.equal(result.llmError, 'invalid-json');
+    assert.deepEqual(log.warnings[0][1], {
+      reason: 'invalid-json',
+      name: 'CareSignalLlmError',
+      code: 'invalid-json',
+      finishReason: 'stop',
+      replyLength: reply.length,
+      startsWithBrace: false,
+      hasJsonObject: false,
+    });
+    noTicketText(log);
+    assert.ok(!JSON.stringify(log.warnings).includes('Samaritans'));
+  });
+
+  test('an unclosed JSON object fails as invalid-json and says it started with {', async () => {
+    const log = quietLog();
+    await detect(CRISIS, { llm: { client: replyClient('{"signals":[{"category":"medical"') }, log });
+    assert.equal(log.warnings[0][1].reason, 'invalid-json');
+    assert.equal(log.warnings[0][1].startsWithBrace, true);
+    assert.equal(log.warnings[0][1].hasJsonObject, false);
+  });
+
+  test('strict validation is kept for an extracted object', () => {
+    assert.throws(
+      () => parseLlmResponse('Here: {"result":"crisis"}', CRISIS),
+      (e) => e.code === 'no-signals' && e.hasJsonObject === true
+    );
+    assert.throws(() => parseLlmResponse('Here: {"signals":"medical"}', CRISIS), (e) => e.code === 'no-signals');
+    assert.throws(() => parseLlmResponse('Here: [1, 2]', CRISIS), (e) => e.code === 'invalid-json');
+    assert.throws(() => parseLlmResponse('[{"signals":[]}]', CRISIS), (e) => e.code === 'no-signals');
+    const raw = 'Note: {"signals":[{"category":"suicide","confidence":"high","crisis":true,"evidence":["going on any more"]}]}';
+    assert.deepEqual(parseLlmResponse(raw, CRISIS), []);
+  });
+
+  test('replyFacts reports length, a leading { and whether an object is inside', () => {
+    assert.deepEqual(replyFacts('  {"signals":[]}  '), { replyLength: 14, startsWithBrace: true, hasJsonObject: true });
+    assert.deepEqual(replyFacts('Sorry. {"a":1}'), { replyLength: 14, startsWithBrace: false, hasJsonObject: true });
+    assert.deepEqual(replyFacts('no json'), { replyLength: 7, startsWithBrace: false, hasJsonObject: false });
+    assert.deepEqual(replyFacts(undefined), { replyLength: 0, startsWithBrace: false, hasJsonObject: false });
+  });
+
+  test('a reply cut off by the token limit logs its finish reason and facts', async () => {
+    for (const reason of ['length', 'max_tokens']) {
+      const log = quietLog();
+      const result = await detect(CRISIS, { llm: { client: replyClient("I'm so sorry to hear", reason) }, log });
+      assert.equal(result.llmError, 'truncated');
+      assert.equal(log.warnings[0][1].finishReason, reason);
+      assert.equal(log.warnings[0][1].startsWithBrace, false);
+      noTicketText(log);
+    }
+  });
+
+  test('fetchLlmReply still returns the reply text only', async () => {
+    assert.equal(await fetchLlmReply(CRISIS, { client: replyClient(crisisJson) }), crisisJson);
+  });
+});
+
+describe('moderation (issue #19)', () => {
+  const CRISIS = "I don't see the point in going on any more.";
+  const NO_RULES = 'Please could you look at my account.';
+  const apiError = (props, message = `blocked: ${CRISIS}`) => Object.assign(new Error(message), { name: 'ForgeLlmAPIError', ...props });
+
+  test('a refusal finish_reason is "moderated" and adds a possible-crisis signal for review', async () => {
+    const log = quietLog();
+    const result = await detect(NO_RULES, { llm: { client: replyClient('', 'refusal') }, log });
+    assert.equal(result.llmStatus, 'failed');
+    assert.equal(result.llmError, 'moderated');
+    assert.deepEqual(result.signals, [{ ...MODERATION_SIGNAL, evidence: [], source: 'llm' }]);
+    assert.equal(MODERATION_SIGNAL.crisis, true);
+    assert.equal(MODERATION_SIGNAL.confidence, 'high');
+    assert.deepEqual(log.warnings[0][1], {
+      reason: 'moderated',
+      name: 'CareSignalLlmError',
+      code: 'moderated',
+      finishReason: 'refusal',
+      replyLength: 0,
+      startsWithBrace: false,
+      hasJsonObject: false,
+    });
+  });
+
+  test('other safety finish reasons count too', async () => {
+    for (const reason of ['content_filter', 'SAFETY']) {
+      const result = await detect(NO_RULES, { llm: { client: replyClient('x', reason) }, log: quietLog() });
+      assert.equal(result.llmError, 'moderated', reason);
+    }
+  });
+
+  test('a moderation API error is "moderated" and logs only its code, status and trace id', async () => {
+    const error = apiError({ status: 400, code: 'CONTENT_MODERATION_BLOCKED', statusText: `Bad Request ${CRISIS}`, traceId: 't-123' });
+    const log = quietLog();
+    const result = await detect(CRISIS, { llm: { client: fakeClient(error) }, log });
+    assert.equal(result.llmError, 'moderated');
+    assert.deepEqual(log.warnings[0][1], {
+      reason: 'moderated',
+      name: 'CareSignalLlmError',
+      status: 400,
+      code: 'moderated',
+      traceId: 't-123',
+      moderationCode: 'CONTENT_MODERATION_BLOCKED',
+    });
+    assert.ok(!JSON.stringify(log.warnings).includes('point in going on'));
+  });
+
+  test('a 4xx with an unstructured Acceptable Use body is "moderated"', async () => {
+    const error = apiError({ status: 403, code: 'UNKNOWN_ERROR' }, 'Request blocked under the Acceptable Use Policy');
+    assert.ok(isModerationError(error));
+    const result = await detect(CRISIS, { llm: { client: fakeClient(error) }, log: quietLog() });
+    assert.equal(result.llmError, 'moderated');
+  });
+
+  test('a rate limit, a server error or a plain bad request is not moderation', () => {
+    assert.ok(!isModerationError(apiError({ status: 429, code: 'RATE_LIMIT' }, 'moderation queue busy')));
+    assert.ok(!isModerationError(apiError({ status: 500, code: 'UNKNOWN_ERROR' }, 'moderation service down')));
+    assert.ok(!isModerationError(apiError({ status: 400, code: 'UNKNOWN_ERROR' }, 'Bad request')));
+    assert.ok(!isModerationError(null));
+  });
+
+  test('the moderation signal merges with a rule crisis and keeps the rule evidence', async () => {
+    const rulesOnly = await detect(CRISIS);
+    const result = await detect(CRISIS, { llm: { client: replyClient('', 'refusal') }, log: quietLog() });
+    const medical = result.signals.find((s) => s.category === 'medical');
+    assert.equal(medical.crisis, true);
+    assert.equal(medical.confidence, 'high');
+    const ruleMedical = rulesOnly.signals.find((s) => s.category === 'medical');
+    if (ruleMedical) assert.deepEqual(medical.evidence, ruleMedical.evidence);
+  });
+
+  test('other failures add no extra signal', async () => {
+    const result = await detect(NO_RULES, { llm: { client: fakeClient('not json') }, log: quietLog() });
+    assert.deepEqual(result.signals, []);
+  });
+});
+
+describe('prompt for crisis content (issue #19)', () => {
+  test('says it is classification for a trained team, never a reply to the customer, and crisis still returns JSON', () => {
+    assert.match(SYSTEM_PROMPT, /classification task/);
+    assert.match(SYSTEM_PROMPT, /trained human support team/);
+    assert.match(SYSTEM_PROMPT, /never reply to them/);
+    assert.match(SYSTEM_PROMPT, /must still return the JSON, with "crisis": true/);
+    assert.match(USER_REMINDER, /Do not reply to the customer/);
+  });
+
+  test('no assistant prefill is sent (it returns 400 on Claude 4.6+ models)', () => {
+    assert.deepEqual(
+      buildMessages('hello').map((m) => m.role),
+      ['system', 'user']
+    );
   });
 });
