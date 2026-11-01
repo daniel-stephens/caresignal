@@ -2,13 +2,43 @@
 
 No customer in crisis gets a copy-paste reply.
 
-CareSignal is a Forge app for Jira Service Management that spots vulnerability signals in incoming tickets (bereavement, serious illness or medical dependency, financial hardship, disability, abuse, confusion or scams), flags them quietly for agents, and suggests a caring response. It records each ticket's signals, short quotes and the agent's decision on the ticket, and the compliance report turns them into figures you can give a regulator. Since #55 it also keeps an append-only audit log (detections, every Confirm and Dismiss, the actions it took, re-opens and settings changes, never customer text) and lets anyone who can open the report page save a report as a frozen, hashed snapshot. See "Audit log and saved reports" for what that does and does not prove.
+CareSignal is a Forge app for Jira Service Management that reads new tickets and later customer comments for signs that a customer may be vulnerable: bereavement, serious illness or medical dependency, financial hardship, disability, abuse, and confusion or scams. It works on one principle: **AI suggests, people decide**. CareSignal flags the ticket quietly for agents, shows the quotes behind each signal and suggests a caring reply, and a trained agent confirms or dismisses every signal. It never diagnoses, never decides for the customer and never registers anyone.
 
-Built for [Codegeist 2026](https://codegeist2026.devpost.com/), Specialized industries track.
+**Who it's for and why it matters.** UK regulated firms that support customers in Jira Service Management: energy, water, telecoms and financial services. They must show how they identify and support customers in vulnerable circumstances: under the FCA Consumer Duty (the consumer support outcome, PRIN 2A.6, and outcome monitoring, PRIN 2A.9) and FCA FG21/1; through the Priority Services Registers of Ofgem and Ofwat; and under Ofcom General Condition C5. CareSignal's figures are evidence to support a firm's own assessment; it never says a firm is "compliant".
 
-- `app/` — the Forge app
-- `CareSignal-Plan.md` — build plan
-- `CareSignal — App Description.pdf` — app description
+**What it does**
+
+- **Agent:** a CareSignal panel on each service ticket with the signals and their quotes; a status lozenge in the issue view (for example a red "Crisis"); a suggested reply; [Priority Services Register suggestions](#priority-services-register-suggestions); the customer's own support preferences and [earlier flagged tickets from the same reporter](#earlier-flagged-tickets-from-this-reporter).
+- **Team lead / compliance:** the [CareSignal overview](#caresignal-overview-dashboard-gadget) dashboard gadget; the [compliance evidence report](#compliance-evidence-report), exported as CSV and saved as sealed snapshots (SHA-256 on each file); the CareSignal Insights [Rovo agent](#ask-rovo) and [MCP tools](#mcp-tools) for the same figures.
+- **Admin:** [settings and industry presets](#settings-and-industry-presets) (energy, water, telecoms, financial services); [Get started](#getting-started), with the queue setup, health checks and **Check recent tickets** for the last 30 days; the [append-only audit log](#audit-log-and-saved-reports) and its retention period; [personal data reporting and erasure](#my-support-preferences-customer-portal) for closed accounts.
+- **Customer:** [My support preferences](#my-support-preferences-customer-portal) in the help centre, to say once how they want to be supported and change or remove it at any time.
+
+**How it works**
+
+```mermaid
+flowchart LR
+  J["Jira Service Management:<br/>ticket created,<br/>customer comment"] --> F["Forge triggers"]
+  F --> D["Detection:<br/>phrase rules + Forge LLM"]
+  D --> P["caresignal issue property<br/>+ internal note"]
+  D --> A["Audit log<br/>(KVS entities)"]
+  P --> U["Agent panel, gadget, report,<br/>Rovo agent, MCP tools"]
+  U -->|"Save this report"| S["Saved reports<br/>(KVS entities)"]
+```
+
+Everything runs on Atlassian: Forge functions, the Forge LLM (Atlassian-hosted Claude), Jira and the Forge Key-Value Store. The manifest has no `remote`, no external fetch and no web trigger, so there is no egress and the app stays eligible for Runs on Atlassian.
+
+**Trust.** CareSignal keeps categories, decisions and short quotes from the customer's text (at most 140 characters each), never the full ticket, and the gadget, report, Rovo agent and MCP tools give counts, durations and ticket keys only. A person reviews every signal. Detections, decisions, actions and settings changes go to an append-only audit log that holds no customer text and records staff by pseudonym. The accountIds CareSignal keeps are reported to Atlassian every 7 days, and a closed account's data is deleted or made anonymous. See [Data flow and storage](#data-flow-and-storage) for what is read, sent and kept.
+
+<!-- TODO: screenshots. Add these files to docs/screenshots/ and move the image lines out of this comment:
+![The CareSignal agent panel on a flagged ticket](docs/screenshots/agent-panel.png)
+![The compliance evidence report](docs/screenshots/compliance-report.png)
+![A CareSignal Insights answer in Rovo chat](docs/screenshots/rovo-answer.png)
+![Get started on the CareSignal settings page](docs/screenshots/get-started.png)
+-->
+
+**Getting started.** After installing, a Jira admin opens **Jira settings > Apps > CareSignal settings** and follows **Get started**; see [Getting started](#getting-started) below.
+
+Built for [Codegeist 2026](https://codegeist2026.devpost.com/), Specialized industries track. The Forge app is in `app/`; `CareSignal-Plan.md` is the build plan and `CareSignal — App Description.pdf` the app description.
 
 ## Getting started
 
