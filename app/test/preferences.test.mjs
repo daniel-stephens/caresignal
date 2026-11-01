@@ -104,7 +104,8 @@ describe('preferencesKey', () => {
   });
 
   test('no key for anonymous, missing or unusual accountIds', () => {
-    for (const bad of [undefined, null, '', 'unidentified', 'a b', 'a"b', 'a/b', 'a'.repeat(129), 42, {}]) {
+    // "unknown": the Forge user privacy guidelines say not to store it (#44).
+    for (const bad of [undefined, null, '', 'unidentified', 'unknown', 'a b', 'a"b', 'a/b', 'a'.repeat(129), 42, {}]) {
       assert.equal(preferencesKey(bad), null, String(bad));
     }
   });
