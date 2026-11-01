@@ -83,7 +83,7 @@ Other useful searches:
 | JQL | Shows |
 |---|---|
 | `caresignalCrisis = "true"` | tickets with possible risk to life. Handle these first. |
-| `caresignalOutcome = "support"` | support needs: recorded, with a note, but not escalated (see below). Use it for an optional **Support needs** queue. |
+| `caresignalOutcome = "support"` | tickets an agent marked as a support need: not escalated (see below). Use it for an optional **Support needs** queue. |
 | `caresignalFlagged = "true" AND caresignalStatus = "pending"` | every flagged ticket not yet reviewed |
 | `caresignalCategory = "medical"` | tickets in one category (`medical`, `bereavement`, `financial`, `disability`, `abuse`, `scams`) |
 
@@ -91,22 +91,26 @@ Tickets created before the app was installed have no property. Use **Check recen
 
 Verified on caresignal-dev on 2026-11-01. Test ticket ES-1 (bereavement, medical and financial) was flagged and its priority raised to High. It got an internal note (`jsdPublic: false`, no public comments) and appeared in the Priority Care queue.
 
-## Three outcomes: Crisis, Priority, Support needs
+## Outcomes: Crisis, Priority, and Support needs (marked by an agent)
 
-Every checked ticket gets one `outcome` in the `caresignal` property (JQL alias `caresignalOutcome`):
+**CareSignal never lowers urgency automatically. Only a person can.** Every checked ticket gets one `outcome` in the `caresignal` property (JQL alias `caresignalOutcome`):
 
-| Outcome | When | What CareSignal does |
+| Outcome | Set by | What happens |
 |---|---|---|
-| `crisis` | any signal suggests a possible risk to life | exactly as before: always raises the priority (at least High) and adds the note, whatever the settings say |
-| `priority` | a medium or high signal that suggests harm or serious detriment now (supply at risk with a medical need, money trouble, distress or not coping, abuse, an active scam, a recent loss with distress, a communication barrier that is already causing harm) | exactly as before: raises the priority, adds the internal note, and the ticket is in the Priority Care queue |
-| `support` | medium or high signals that are all current needs calling for an adjustment, a record or a register offer, with no urgent action | adds the internal note with a **Support needs** heading (if *Add an internal note* is on) and stores the property, but **never raises the priority** and is **not** escalated |
-| `none` | no signal, or low signals only | stores the property; low signals are shown in the panel |
+| `crisis` | CareSignal: any signal suggests a possible risk to life | always raises the priority (at least High) and adds the note, whatever the settings say |
+| `priority` | CareSignal: any medium or high signal | raises the priority, adds the internal note, and the ticket is in the Priority Care queue |
+| `support` | **an agent**, with **Mark as support need** in the panel | the ticket leaves the Priority Care queue (`escalated` becomes `"false"`) and counts as a support need. The priority is **not** changed; the agent can lower it themselves |
+| `none` | CareSignal: no signal, or low signals only | stores the property; low signals are shown in the panel |
 
-`escalated` still means "priority or crisis", so the Priority Care queue JQL above is unchanged. The panel shows a calm blue "Support needs" message and the status lozenge reads "Support needs · Pending review".
+Escalation and the priority are exactly what they were before this change, for every ticket and every comment, whatever the LLM says.
 
-How the urgency is decided: the LLM gives `"urgency": "priority" | "support"` for each signal, defined in general terms in the prompt, and defaults to priority when unsure. A reply without the field (for example one saved before this change) is priority. The phrase rules never decide support on their own: with the AI check off, or when the LLM fails or times out, every ticket is handled exactly as before this change (priority). A signal is a support need only when the LLM ran and said support for that category, nothing anywhere in the ticket points to harm now or pleads for help (a broad harm check that acts as a veto), and the rules make no priority claim for the category (they keep a narrow hint: a disability, or a long-term condition or equipment at home, in a ticket that asks for an accessible format, a contact preference or the Priority Services Register). Crisis and abuse are never support. A later customer comment can raise a support ticket to priority (the priority is then raised and a comment note added), including a comment with no signal of its own that points to harm or pleads for help, and a comment can never lower a priority ticket. Tickets checked before this change have no `outcome` until they are checked again; their `escalated` flag is unchanged.
+**The suggestion.** When the LLM says a disability need (or a medical need with a Priority Services Register question) only calls for an adjustment, and every sentence of the ticket is a plain adjustment request, a disclosure or a pleasantry (a strict allowlist, with a harm check and an injection guard), the panel shows a calm message: "This looks like a request for an adjustment, not an emergency." It is only a suggestion: the ticket is still escalated until a person decides.
 
-The dashboard gadget shows a **Support needs** tile, and the Rovo `get-overview` action returns a `supportNeeds` count.
+**Mark as support need.** The agent confirms inline (the confirm says it removes the ticket from Priority Care). It is recorded like Confirm and Dismiss: who and when, the earlier decision in the history, and an audit event. It works without a suggestion too, for any Priority Care ticket that is not a crisis and has no abuse signal; crisis and abuse tickets never show the suggestion or the button. **Move back to Priority Care** undoes it. The status lozenge then reads "Support needs · Confirmed".
+
+**New information re-opens it.** A later customer comment on a marked ticket puts it back in Priority Care (pending review, escalated, the priority raised again per the settings, and a note that says why) when the comment is not a plain adjustment request or pleasantry, has harm language, adds a new medium or high signal, or is a crisis. After such a comment the suggestion never comes back, even if the ticket is checked again.
+
+The dashboard gadget shows a **Support needs** tile, and the Rovo `get-overview` action returns a `supportNeeds` count. Both count only tickets an agent marked.
 
 ## Priority Services Register suggestions
 
@@ -140,7 +144,7 @@ So a customer does not have to explain their situation again ("tell us once"), t
 
 Team leads and vulnerability champions can add a **CareSignal overview** gadget to a Jira dashboard. It shows, for one period and optionally one project:
 
-- tickets **flagged**, **escalated** (outcome priority or crisis), **support needs** (recorded but not escalated) and **crisis** (possible risk to life; red when above 0);
+- tickets **flagged**, **escalated** (outcome priority or crisis), **support needs** (marked by an agent, not escalated) and **crisis** (possible risk to life; red when above 0);
 - **waiting for review**: escalated tickets still pending, with the key of the oldest one (a link) and how long ago it was created ("created 12 days ago"; CareSignal has no reliable "escalated at" time, because a later comment can escalate a ticket). These two figures cover **all pending tickets created in the last 12 months**, whatever the period, so an old backlog never drops out of a short view;
 - **review status**: pending, confirmed and dismissed counts, and the **dismiss rate** (dismissed ÷ decided), a quality signal for the detector;
 - the **median time to decision (decided tickets only)**, from ticket created to the agent's Confirm or Dismiss, from the latest 200 decided tickets at most. Tickets still pending are not in it, so slow reviews do not show here: read it next to the waiting figures. It loads just after the other figures;

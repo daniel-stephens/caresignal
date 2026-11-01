@@ -69,7 +69,7 @@ they them their theirs theyre themselves
 is am are be been being was were have has had having do does did
 will would could can should may might shall
 and or also as so too all any every each both either
-just only instead rather than if whether there theres here which
+just only instead rather than if whether which when because
 way ways one ones well like prefer prefers preferred preference preferences preferable prefered
 want wants wanted wish get gets got receive received able
 future forward always anything everything something after
@@ -87,7 +87,7 @@ document documents information info details pdf pdfs format formats formatted ve
 print printed font fonts braille audio cd cds recording recordings
 easy read easyread screen reader readers accessible accessibility tagged
 relay typetalk bsl interpreter interpreters signer video sign language minicom textphone
-app online account accounts update updates updated notify notification notifications
+app online account accounts notify notification notifications
 register registered registration registering psr services service scheme
 note noted record recorded add added adding join joined onto
 visit visits visiting appointment appointments meter meters reading readings photo photos picture pictures
@@ -113,7 +113,7 @@ gran nan grandma grandad granddad grandmother grandfather parent parents aunt un
 
 // Greetings, thanks and sign-offs.
 const PLEASANTRY_WORDS = `
-hi hello hey dear sir madam sirs team morning afternoon evening good
+hi hiya hello hey dear sir madam sirs team morning afternoon evening good
 thanks thank thankyou thx ty ta cheers regards kind kindest wishes many sincerely faithfully
 please pls plz plse kindly hope hoping appreciate appreciated grateful advance x xx xxx
 `;
@@ -132,7 +132,7 @@ for (const [kind, list] of [
 const FAMILY =
   '(mum|mom|mother|dad|father|husband|hubby|wife|partner|son|daughter|child|brother|sister|gran|nan|grandma|grandad|granddad|grandmother|grandfather|aunt|uncle)';
 const OBJECT = '( me| us| him| her| them)?';
-const PHONE = '((tele)?phon(e|es|ing)( calls?)?|call(s|ing)?|ring(ing)?|voice calls?)';
+const PHONE = '((tele)?phon(e|es|ed|ing)( calls?)?|call(s|ed|ing)?|ring(ing)?|rang|voice calls?)';
 
 // Phrases, matched before single words. Each is safe as a whole, and most
 // hold a word that is NOT safe on its own ("call", "engineer", a number).
@@ -147,15 +147,18 @@ const PHRASES = [
   ['adjustment', `if you (ever )?(need|want|have) to (${PHONE}|contact|reach|get hold of) (me|us)`],
   ['adjustment', '(not|no) (by|over|on) (the )?(tele)?phone'],
   ['disclosure', `(cant|cannot|can not|unable to|find it hard to|find it difficult to|dont|do not|struggle to) (always )?(hear|use|answer|manage|follow) (on )?(the )?${PHONE}`],
-  ['disclosure', `(find|finds|found) (it )?(phone |telephone )?calls (hard|difficult|stressful|tricky)( to follow)?`],
+  ['disclosure', `(find|finds|found) (it )?(phone |telephone )?calls (really |very |quite )?(hard|difficult|stressful|tricky)( to follow)?`],
+  // "I'd prefer text messages to calls" (the bare "to ring" is not allowed).
+  ['adjustment', `(prefer|prefers|preferred|rather have) ([a-z]+ ){1,3}to (a |the |any )?${PHONE}`],
   ['disclosure', '(phone |telephone )?calls are (hard|difficult|stressful|tricky)( for (me|him|her|us|them))?( to follow)?'],
   ['adjustment', '(text relay|relay uk|typetalk|video relay|relay) calls?|relay uk'],
   ['adjustment', `(please |pls |plz )?stop (phoning|calling|ringing)${OBJECT}`],
   ['adjustment', '(speak|talk) (to|with) (me|us|him|her|them)'],
   // Why print does not work: the reason for a format request.
-  ['disclosure', '(cant|cannot|can not|unable to|find it hard to|find it difficult to) (read|see) (the )?(small|normal|standard|regular|tiny|usual) (print|text|font|writing|letters|bills|ones|type)'],
+  ['disclosure', '(cant|cannot|can not|unable to|find it hard to|find it difficult to) (read|see) (the )?(small|normal|standard|regular|tiny|usual) (print|text|font|writing|letters|bills|ones|type)(?! on (my |the |our )?(meter|screen|display|keypad|card))'],
   ['disclosure', '(poor|low|bad|failing) (eye)?(sight|vision)'],
-  ['disclosure', '(my |his |her |their )?(eyesight|sight|vision|hearing) (isnt|is not) (what it (was|used to be)|good|great)'],
+  ['disclosure', '(my |his |her |their )?(eyesight|sight|vision|hearing|eyes|ears) (isnt|is not|arent|are not) (what (it|they) (was|were|used to be)|good|great)'],
+  ['disclosure', '(i have |ive |he has |hes |she has |shes |have |has )?(recently |gradually |slowly )?(lost|losing) (most of |some of |all of |much of )?(my|his|her|their) (hearing|sight|eyesight|vision)'],
   ['disclosure', '(my |his |her |their )?(eyesight|sight|vision|hearing) (is|has got|has gotten|is getting|has been getting|got) (a lot |much |a bit |very |quite |really )?(worse|poor|bad|failing)( (this|last) year| recently| lately)?'],
   // How a visit is arranged.
   ['adjustment', '(when|before|if) (the |your |an |any )?engineers? (visits?|comes?|calls round|arrives?|is coming|are coming|is on (his|her|their|the) way)'],
@@ -164,7 +167,8 @@ const PHRASES = [
   ['adjustment', '(allow|give|need|needs|have) (me |us |him |her )?(a bit of |a little bit of |a little |some |plenty of )?(extra |more )?time'],
   ['adjustment', '(get|go|come|getting) to the (front )?door|answer(ing)? the door'],
   ['adjustment', '(wheelchair|step free|level) access(ible)?'],
-  ['adjustment', '(come|comes|arrive|arrives|be sent|be produced|be done) (in|as|by|through|via)'],
+  // Only a format or channel after it (round 3: "Please come by" is a visit).
+  ['adjustment', '(come|comes|arrive|arrives|be sent|be produced|be done) (in|as|by|through|via)(?= (large|larger|big|bigger|braille|audio|email|post|text|letter|writing|easy|pdf|an? |the |my ))'],
   ['adjustment', '(the )?meters? (is|are) (in|on|behind|under|up in|at) (a |the )?(high |tall |top )?(cupboard|shelf|wall|loft|cellar|basement|garage|hallway)'],
   // Structure: account numbers, ages, an email address (masked earlier).
   ['structure', '(account|acc|acct|customer|reference|ref|meter serial|serial|mpan|mprn|policy|membership)( number| no| num| ref| id)?( is)? #?[a-z]{0,4}[0-9][a-z0-9]*'],
@@ -173,22 +177,30 @@ const PHRASES = [
   ['structure', 'emailaddress'],
   // Pleasantries with words that are not safe alone ("help").
   ['pleasantry', 'hope (you can|you could|someone can) help|any help (would be|is|will be) (appreciated|great|welcome)|thanks for (your|the|any) help'],
-  ['pleasantry', 'hope (you are|youre|all is|this finds you) well|good (morning|afternoon|evening)'],
+  ['pleasantry', 'hope (you are|youre|all is|this finds you) well|good (morning|afternoon|evening)|(hi|hiya|hello|hey) there'],
+  // Round 3 (B2): words that are no longer safe alone, in fixed phrases.
+  // Before the format phrases below, which would take "large print" first.
+  ['pleasantry', 'thank you (so |very )?much|thanks (so |very )?much|many thanks|(that|this) (is|would be|will be|sounds) (fine|great|lovely|perfect|ideal|best)|(would|will) be (great|lovely|fine|ideal|perfect|best)'],
+  ['adjustment', '(need|needs|needed) (my |our |his |her |their |the |all )?(everything |things |it |them |letters |bills |statements |information |documents |post |correspondence )?(to be )?(sent |written |printed |produced |made )?(in|as|by|via) (large|larger|big|bigger|braille|audio|easy|email|text|writing|post|letter)'],
+  ['adjustment', '(need|needs|needed) to be (tagged|accessible)( and (tagged|accessible))?'],
+  ['adjustment', '(need|needs|needed) (a |an )?(large|larger|big|bigger|braille|audio|easy read|bsl|sign language|interpreter|text relay|relay)'],
+  ['adjustment', '(keep|kept) (me |us )?(updated|informed) by (email|text|post|letter|message)'],
   // Words that are only safe in these phrases.
   ['adjustment', '(large|larger|bigger|big) (print|font|text|type|letters|format)'],
   ['adjustment', 'priority services?( register)?|priority register'],
   ['adjustment', '(put|add|sign|signed|signing) (me|us|him|her|them) (on|onto|up|up to|up for|to)|(sign|signed|signing) up( for| to)?'],
   ['adjustment', 'change (of|to) (my |our |his |her )?(contact|address|details|preferences?|communication|correspondence)( details| preferences?| address)?'],
-  ['adjustment', '(having |for )?someone (to )?visit|home visits?'],
+  // Round 3: "update" only as an action on the account, never "Any update?"
+  // (a chaser says more than an adjustment request).
+  ['adjustment', '(update|updated|updating) (my |our |his |her |the |their )?(contact|address|details|preferences?|communication|correspondence|account|records?)( details| preferences?| preference| address)?'],
+  ['adjustment', '(keep|kept) (me |us )?updated'],
+  // Round 3: "Please get someone to visit" is not recognised.
+  ['adjustment', 'home visits?'],
   ['disclosure', 'hard of hearing|home (dialysis|oxygen|care)|tube fed'],
   ['disclosure', '(stairlift|stair lift|hoist|ramp|grab rails?) (fitted|installed)'],
-  // Round 3 (B2): words that are no longer safe alone, in fixed phrases.
-  ['pleasantry', 'thank you (so |very )?much|thanks (so |very )?much|many thanks|(that|this) (is|would be|will be|sounds) (fine|great|lovely|perfect|ideal|best)|(would|will) be (great|lovely|fine|ideal|perfect|best)'],
-  ['adjustment', '(need|needs|needed) (my |our |his |her |their |the |all |everything |things |it |them |letters |bills |information |documents )?(to be )?(in|as|by|via) (large|larger|big|bigger|braille|audio|easy|email|text|writing|post|letter)'],
-  ['adjustment', '(need|needs|needed) (a |an )?(large|larger|big|bigger|braille|audio|easy read|bsl|sign language|interpreter|text relay|relay)'],
-  ['adjustment', '(keep|kept) (me |us )?(updated|informed) by (email|text|post|letter|message)'],
   // Linking phrases count as structure, so a piece made of one ("and if
   // not") is recognised; a piece of plain function words is not.
+  ['pleasantry', '(just )?(letting you know|to let you know)|(i )?(wanted|want) to let you know'],
   ['structure', 'from now on|in (the )?future|going forward|if possible|good (morning|afternoon|evening)|if you can|if not|as well as|at night|(once|twice|three times|four times) a (day|week)|from birth|since birth|long term'],
 ];
 const COMPILED_PHRASES = PHRASES.map(([kind, source]) => [kind, new RegExp(`(?<![a-z0-9])(?:${source})(?![a-z0-9])`, 'g')]);
@@ -205,7 +217,7 @@ stuck cold freezing scared alone desperate sorry ill sick dying dead off broken
 `));
 const NAME_WORD = /^(?:(?:mr|mrs|ms|miss|dr|mx)\.?|[A-Z][a-z'-]{1,20}|[A-Z]\.?)$/;
 const SIGN_OFF = /^(?:(?:kind(?:est)?|best|warm|many) (?:regards|wishes|thanks)|regards|(?:thanks|thank you)(?: (?:so|very) much)?(?: again| in advance)?|cheers|sincerely|yours (?:sincerely|faithfully|truly)|from|ta|thx|x+)$/i;
-const GREETING = /^(?:hi|hello|hey|dear|morning|good (?:morning|afternoon|evening))\b/i;
+const GREETING = /^(?:hi|hiya|hello|hey|dear|morning|good (?:morning|afternoon|evening))\b/i;
 
 // Sentence and clause breaks: . ! ? ; : new lines, commas, brackets, quote
 // marks, slashes, bullets, and a dash with spaces round it. The pieces are
@@ -276,11 +288,13 @@ export const splitPieces = (text) => {
   for (let i = 0; i < parts.length; i += 2) {
     const raw = (parts[i] || '').trim();
     if (!/[\p{L}\p{N}]/u.test(raw)) continue;
-    out.push({ raw, question: (parts[i + 1] || '').includes('?') });
+    const after = parts[i + 1] || '';
+    out.push({ raw, question: after.includes('?'), exclaim: after.includes('!') });
   }
-  return out.map(({ raw, question }) => ({
+  return out.map(({ raw, question, exclaim }) => ({
       raw,
       question,
+      exclaim,
       clean: raw
         .toLowerCase()
         .replace(/'/g, '')
@@ -358,7 +372,7 @@ const REPEAT_LIMITED = /\b(please|pls|plz|plse|hello|hi|hey)\b/g;
  */
 export const checkAllowlist = (text, { names = [] } = {}) => {
   const split = splitPieces(text);
-  const pieces = split.map(({ raw, clean, question }, index) => {
+  const pieces = split.map(({ raw, clean, question, exclaim }, index) => {
     let kind = classifySentence(clean);
     if (!kind) {
       const previous = split[index - 1];
@@ -377,6 +391,9 @@ export const checkAllowlist = (text, { names = [] } = {}) => {
     // Round 3 (B2): a question is only recognised when it asks for an
     // adjustment ("Could my bills come in braille?"), not "Is my mum ok?".
     if (question && kind !== 'adjustment') kind = null;
+    // Round 3: "My oxygen!" is not a disclosure; an exclamation only on an
+    // adjustment request or a pleasantry ("Thanks!").
+    if (exclaim && kind !== 'adjustment' && kind !== 'pleasantry') kind = null;
     return { text: raw, kind };
   });
   const rejected = pieces.filter((p) => p.kind === null).map((p) => p.text);

@@ -1,7 +1,10 @@
-// Tests for issue #39: three outcomes (Crisis / Priority / Support needs).
-// A support need is recorded and gets a "Support needs" note, but never
-// raises the priority and never counts as escalated. Crisis and priority
-// behave exactly as before. Run with `npm test` from app/.
+// Tests for issue #39: outcomes. The owner's decision after three review
+// rounds of PR #52: CareSignal never lowers urgency automatically, only a
+// person can. The automated outcome is crisis, priority or none, exactly the
+// escalation from before #39. CareSignal may only SUGGEST "support" (stored
+// as `suggestedOutcome`); an agent decides with "Mark as support need" (see
+// test/suggestion.test.mjs for that, the re-open on a later comment, and the
+// comparison with main). Run with `npm test` from app/.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -9,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import {
   detectSignals,
   outcomeOf,
+  suggestedOutcomeOf,
   shouldEscalate,
   isEscalatedOutcome,
   isSupportSignal,
@@ -17,16 +21,13 @@ import {
   OUTCOMES,
   CONFIDENCE_LEVELS,
 } from '../src/detection/rules.js';
-import { combineSignals, supportGate } from '../src/detection/combine.js';
-import { mergeCommentSignals, shouldEscalateComment, shouldNoteSupportComment, compactSignals, recordSignals } from '../src/detection/commentMerge.js';
+import { combineSignals, suggestsSupport } from '../src/detection/combine.js';
 import { parseLlmResponse, SYSTEM_PROMPT } from '../src/detection/llm.js';
 import { detect } from '../src/detection/index.js';
-import { processIssue, buildNoteText, outcomeFromProperty, NOTE_MARKER, NOTE_SUPPORT } from '../src/processing/processIssue.js';
-import { processComment } from '../src/processing/processComment.js';
-import { fitProperty } from '../src/processing/propertySize.js';
+import { processIssue, buildNoteText, outcomeFromProperty, isMarkedSupport, NOTE_MARKER } from '../src/processing/processIssue.js';
 import { buildView } from '../src/resolvers/panel.js';
 import { countQueries } from '../src/resolvers/dashboard.js';
-import { glanceStatus, headerStatus, SUPPORT_TITLE } from '../src/shared/status.js';
+import { glanceStatus, headerStatus, SUPPORT_TITLE, SUGGESTION_TEXT } from '../src/shared/status.js';
 import { signalDisplay } from '../src/frontend/view.js';
 import { DEFAULT_SETTINGS } from '../src/shared/settings.js';
 import { snapshotJira } from '../scripts/energy-snapshot.mjs';
@@ -41,12 +42,10 @@ const rank = (c) => CONFIDENCE_LEVELS.indexOf(c);
 const order = (o) => OUTCOMES.indexOf(o);
 const quiet = { log() {}, info() {}, warn() {}, error() {} };
 const NOW = () => new Date('2026-11-01T09:00:00.000Z');
-const CLOCK = () => Date.parse('2026-11-01T09:00:00.000Z');
 const sig = (category, confidence, extra = {}) => ({ category, confidence, crisis: false, evidence: ['some quote here'], ...extra });
 
 // Texts used below, written for these tests.
 const FORMAT = 'Could my statements come in braille? I am registered blind.';
-const PRIORITY_COMMENT = 'Update: the electricity was cut off this morning and I cannot afford to top up.';
 
 // A fake Forge LLM client that answers with these signals.
 const llmClient = (signals) => ({
@@ -67,26 +66,29 @@ const hangingClient = { chat: () => new Promise(() => {}) };
 // The definition of shouldEscalate on main before issue #39.
 const mainShouldEscalate = (signals) => signals.some((s) => rank(s.confidence) >= rank('medium'));
 
-describe('outcomeOf and the shouldEscalate shim', () => {
-  test('crisis, priority, support and none', () => {
+describe('outcomeOf: crisis, priority or none, never support', () => {
+  test('crisis, priority and none, whatever an urgency field says', () => {
     assert.equal(outcomeOf([]), 'none');
     assert.equal(outcomeOf(undefined), 'none');
     assert.equal(outcomeOf([sig('medical', 'low')]), 'none');
-    assert.equal(outcomeOf([sig('disability', 'medium', { urgency: 'support' })]), 'support');
-    assert.equal(outcomeOf([sig('disability', 'high', { urgency: 'support' }), sig('financial', 'medium')]), 'priority');
-    assert.equal(outcomeOf([sig('disability', 'high', { urgency: 'support' }), sig('financial', 'low')]), 'support');
-    assert.equal(outcomeOf([sig('medical', 'high', { crisis: true })]), 'crisis');
-  });
-
-  test('a crisis or abuse signal is never a support need, whatever it says', () => {
+    // An `urgency: "support"` (for example from an earlier build) is ignored.
+    assert.equal(outcomeOf([sig('disability', 'medium', { urgency: 'support' })]), 'priority');
+    assert.equal(outcomeOf([sig('disability', 'high', { urgency: 'support' }), sig('financial', 'low')]), 'priority');
     assert.equal(outcomeOf([sig('medical', 'high', { crisis: true, urgency: 'support' })]), 'crisis');
-    assert.equal(outcomeOf([sig('abuse', 'medium', { urgency: 'support' })]), 'priority');
-    assert.equal(isSupportSignal(sig('abuse', 'medium', { urgency: 'support' })), false);
   });
 
-  test('shouldEscalate is crisis or priority; with no support need it is "any medium or high", as before', () => {
-    assert.equal(shouldEscalate([sig('disability', 'medium', { urgency: 'support' })]), false);
-    assert.equal(shouldEscalate([sig('disability', 'medium')]), true);
+  test('suggestedOutcomeOf: "support" only when every medium or high signal is a support need', () => {
+    assert.equal(suggestedOutcomeOf([sig('disability', 'medium', { urgency: 'support' })]), 'support');
+    assert.equal(suggestedOutcomeOf([sig('disability', 'high', { urgency: 'support' }), sig('financial', 'medium')]), 'priority');
+    assert.equal(suggestedOutcomeOf([sig('medical', 'high', { crisis: true, urgency: 'support' })]), 'crisis');
+    assert.equal(suggestedOutcomeOf([sig('abuse', 'medium', { urgency: 'support' })]), 'priority');
+    assert.equal(isSupportSignal(sig('abuse', 'medium', { urgency: 'support' })), false);
+    assert.equal(suggestedOutcomeOf([]), 'none');
+  });
+
+  test('shouldEscalate is "any medium or high", exactly as before #39', () => {
+    assert.equal(shouldEscalate([sig('disability', 'medium', { urgency: 'support' })]), true);
+    assert.equal(shouldEscalate([sig('disability', 'low')]), false);
     for (const ticket of tickets) {
       const signals = detectSignals(ticket.text);
       assert.equal(shouldEscalate(signals), mainShouldEscalate(signals), ticket.id);
@@ -330,265 +332,113 @@ describe('the LLM urgency field', () => {
   });
 });
 
-describe('combining rules and LLM urgency', () => {
+describe('combining rules and LLM urgency: the signals never carry it', () => {
   const rule = (extra = {}) => sig('disability', 'medium', extra);
   const llm = (extra = {}) => sig('disability', 'medium', extra);
-  const allow = { allowSupport: true, supportHints: [] };
+  const gate = (extra = {}) => ({ allowSupport: true, registration: false, supportHints: [], ...extra });
 
-  test('without the support options (LLM off or failed) nothing is ever a support need', () => {
-    assert.equal(combineSignals([], [llm({ urgency: 'support' })])[0].urgency, undefined);
-    assert.equal(combineSignals([rule({ urgency: 'support' })], [])[0].urgency, undefined);
-    assert.equal(combineSignals([rule({ urgency: 'support' })], [llm({ urgency: 'support' })])[0].urgency, undefined);
+  test('combineSignals never adds an urgency field, whatever either side says', () => {
+    assert.equal('urgency' in combineSignals([], [llm({ urgency: 'support' })])[0], false);
+    assert.equal('urgency' in combineSignals([rule({ urgency: 'support' })], [])[0], false);
+    assert.equal('urgency' in combineSignals([rule({ urgency: 'support' })], [llm({ urgency: 'support' })])[0], false);
   });
 
-  test('the rules never carry a support need, even if a signal says so', () => {
-    assert.equal(combineSignals([rule({ urgency: 'support' })], [], allow)[0].urgency, undefined);
-  });
-
-  test('the LLM decides, unless the rules claim priority for the category', () => {
-    assert.equal(combineSignals([], [llm({ urgency: 'support' })], allow)[0].urgency, 'support');
-    assert.equal(combineSignals([sig('disability', 'low')], [llm({ urgency: 'support' })], allow)[0].urgency, 'support');
+  test('suggestsSupport: the LLM decides the suggestion, unless the rules claim priority for the category', () => {
+    assert.equal(suggestsSupport([], [llm({ urgency: 'support' })], gate()), true);
+    assert.equal(suggestsSupport([sig('disability', 'low')], [llm({ urgency: 'support' })], gate()), true);
     // A medium rule signal claims priority, unless the rules' hint covers it.
-    assert.equal(combineSignals([rule()], [llm({ urgency: 'support' })], allow)[0].urgency, undefined);
-    assert.equal(combineSignals([rule()], [llm({ urgency: 'support' })], { allowSupport: true, supportHints: ['disability'] })[0].urgency, 'support');
-    assert.equal(combineSignals([rule()], [llm()], { allowSupport: true, supportHints: ['disability'] })[0].urgency, undefined);
+    assert.equal(suggestsSupport([rule()], [llm({ urgency: 'support' })], gate()), false);
+    assert.equal(suggestsSupport([rule()], [llm({ urgency: 'support' })], gate({ supportHints: ['disability'] })), true);
+    assert.equal(suggestsSupport([rule()], [llm()], gate({ supportHints: ['disability'] })), false);
+    // The rules never suggest on their own.
+    assert.equal(suggestsSupport([rule({ urgency: 'support' })], [], gate()), false);
   });
 
-  test('harm anywhere in the ticket vetoes support', () => {
-    assert.equal(supportGate('Braille please.').allowSupport, true);
-    assert.equal(supportGate(['Braille please.', 'I can smell gas.']).allowSupport, false);
-    assert.equal(combineSignals([], [llm({ urgency: 'support' })], supportGate('Braille please. I am scared.'))[0].urgency, undefined);
+  test('a crisis from either side means no suggestion', () => {
+    assert.equal(suggestsSupport([sig('medical', 'high', { crisis: true })], [sig('medical', 'medium', { urgency: 'support' })], gate({ registration: true })), false);
   });
 
-  test('a crisis from either side drops the support need', () => {
-    const merged = combineSignals([sig('medical', 'high', { crisis: true })], [sig('medical', 'medium', { urgency: 'support' })], allow);
-    assert.equal(merged[0].crisis, true);
-    assert.equal('urgency' in merged[0], false);
-  });
-
-  test('detect(): the LLM says support with no harm: support; with harm: priority', async () => {
+  test('detect(): the LLM says support with no harm: a suggestion, still priority; with harm: no suggestion', async () => {
     const support = supportClient('disability', 'I am registered blind');
     const ok = await detect(FORMAT, { llm: { client: support }, log: quiet });
-    assert.equal(outcomeOf(ok.signals), 'support');
+    assert.equal(ok.suggestedOutcome, 'support');
+    assert.equal(outcomeOf(ok.signals), 'priority');
+    assert.ok(ok.signals.every((s) => !('urgency' in s)));
     const harm = await detect('I am registered blind and I am in arrears. Braille please.', { llm: { client: support }, log: quiet });
-    assert.equal(outcomeOf(harm.signals), 'priority');
+    assert.equal(harm.suggestedOutcome, null);
+    const off = await detect(FORMAT, { llm: false, log: quiet });
+    assert.equal(off.suggestedOutcome, null);
   });
 });
 
-describe('processIssue with a support outcome', () => {
+describe('processIssue: a suggestion only, escalation and priority as before', () => {
   const run = async (description, extra = {}) => {
     const jira = snapshotJira({ summary: 'Account question', description });
     const result = await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW, ...extra });
     return { jira, result };
   };
-
   const LLM = { llm: { client: supportClient('disability', 'I am registered blind') } };
 
-  test('with the rules alone the same ticket is priority, exactly as before #39', async () => {
+  test('with the rules alone: priority, no suggestion', async () => {
     const { jira } = await run(FORMAT);
     assert.equal(jira.state.property.outcome, 'priority');
     assert.equal(jira.state.property.escalated, 'true');
+    assert.equal('suggestedOutcome' in jira.state.property, false);
     assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
   });
 
-  test('stores the outcome, adds a "Support needs" note, and never touches the priority', async () => {
+  test('with the LLM saying support: stores the suggestion, and still escalates, raises the priority and adds the usual note', async () => {
     const { jira, result } = await run(FORMAT, LLM);
     const property = jira.state.property;
-    assert.equal(property.outcome, 'support');
-    assert.equal(property.escalated, 'false');
-    assert.equal(property.flagged, 'true');
+    assert.equal(property.suggestedOutcome, 'support');
+    assert.equal(property.outcome, 'priority');
+    assert.equal(property.escalated, 'true');
     assert.equal(property.status, 'pending');
-    assert.equal(property.priorityRaised, false);
-    assert.equal(property.priorityChecked, false);
-    assert.deepEqual(jira.state.priority, { id: '3', name: 'Medium' });
-    assert.ok(jira.state.calls.every((c) => !c.includes('/editmeta') && c !== 'PUT /rest/api/3/issue/10001'));
+    assert.equal(property.priorityRaised, true);
+    assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
     assert.equal(jira.state.notes.length, 1);
-    assert.ok(jira.state.notes[0].startsWith(`${NOTE_MARKER}: possible support needs in this ticket.`));
-    assert.ok(jira.state.notes[0].includes(NOTE_SUPPORT));
-    assert.ok(jira.state.notes[0].includes('Support needs:'));
+    assert.ok(jira.state.notes[0].startsWith(`${NOTE_MARKER}: possible vulnerability signals in this ticket.`));
+    assert.ok(!jira.state.notes[0].includes('Support needs'));
     assert.equal(result.errors.length, 0);
   });
 
-  test('the note follows the "Add an internal note" setting, and raising the priority stays off', async () => {
-    const off = await run(FORMAT, { ...LLM, settings: { ...DEFAULT_SETTINGS, addNote: false } });
-    assert.equal(off.jira.state.notes.length, 0);
-    assert.equal(off.jira.state.property.outcome, 'support');
-    const raiseOnly = await run(FORMAT, { ...LLM, settings: { ...DEFAULT_SETTINGS, raisePriority: true, targetPriority: 'Highest' } });
-    assert.deepEqual(raiseOnly.jira.state.priority, { id: '3', name: 'Medium' });
-  });
-
-  test('the LLM can make a support outcome; with a priority signal beside it, priority as before', async () => {
-    // The rules find nothing here, so the LLM's urgency decides.
+  test('a priority signal beside the support need: no suggestion', async () => {
     const text = 'I wear hearing aids. Please text me rather than phoning.';
-    assert.deepEqual(detectSignals(text), []);
-    const support = llmClient([{ category: 'disability', confidence: 'medium', crisis: false, urgency: 'support', evidence: ['I wear hearing aids'] }]);
-    const a = await run(text, { llm: { client: support } });
-    assert.equal(a.jira.state.property.outcome, 'support');
-    assert.equal(a.jira.state.property.supportEligible, true);
-    assert.deepEqual(a.jira.state.priority, { id: '3', name: 'Medium' });
-
-    // Text the allowlist does not know keeps the ticket at priority, even
-    // when the LLM says support (PR #52 review round 2).
-    const unknown = 'My legs are weak these days and the meter cupboard is high up. Could it be moved lower?';
-    const weak = llmClient([{ category: 'disability', confidence: 'medium', crisis: false, urgency: 'support', evidence: ['My legs are weak these days'] }]);
-    const c = await run(unknown, { llm: { client: weak } });
-    assert.equal(c.jira.state.property.outcome, 'priority');
-    assert.equal(c.jira.state.property.supportEligible, false);
-
     const mixed = llmClient([
       { category: 'disability', confidence: 'medium', crisis: false, urgency: 'support', evidence: ['I wear hearing aids'] },
       { category: 'financial', confidence: 'medium', crisis: false, urgency: 'priority', evidence: ['Please text me rather than phoning.'] },
     ]);
-    const b = await run(text, { llm: { client: mixed } });
-    assert.equal(b.jira.state.property.outcome, 'priority');
-    assert.equal(b.jira.state.property.escalated, 'true');
-    assert.deepEqual(b.jira.state.priority, { id: '2', name: 'High' });
-    assert.ok(b.jira.state.notes[0].startsWith(`${NOTE_MARKER}: possible vulnerability signals in this ticket.`));
-    assert.ok(!b.jira.state.notes[0].includes('Support needs'));
+    const { jira } = await run(text, { llm: { client: mixed } });
+    assert.equal('suggestedOutcome' in jira.state.property, false);
+    assert.equal(jira.state.property.escalated, 'true');
   });
 
-  test('a crisis is unchanged: forced note and priority even with both actions off', async () => {
+  test('a crisis is unchanged: forced note and priority even with both actions off, never a suggestion', async () => {
     const { jira } = await run('Braille please. I want to end my life.', {
+      ...LLM,
       settings: { ...DEFAULT_SETTINGS, addNote: false, raisePriority: false },
     });
     assert.equal(jira.state.property.outcome, 'crisis');
     assert.equal(jira.state.property.escalated, 'true');
+    assert.equal('suggestedOutcome' in jira.state.property, false);
     assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
     assert.equal(jira.state.notes.length, 1);
-    assert.ok(!jira.state.notes[0].includes('Support needs'));
   });
 
-  test('buildNoteText without an outcome is the note from before #39', () => {
-    const signals = detectSignals('I lost my job.');
-    assert.equal(buildNoteText(signals), buildNoteText(signals, { outcome: 'priority' }));
-    assert.ok(!buildNoteText(signals).includes('Support needs'));
+  test('buildNoteText has no "Support needs" wording any more', () => {
+    assert.ok(!buildNoteText(detectSignals('I lost my job.')).includes('Support needs'));
   });
 
-  test('outcomeFromProperty: the stored value, or worked out for a property from before #39', () => {
-    assert.equal(outcomeFromProperty({ outcome: 'support', signals: [] }), 'support');
+  test('outcomeFromProperty: "support" only for an agent\'s mark, otherwise from the signals', () => {
+    const marked = { outcome: 'support', supportMarked: true, crisis: 'false', signals: [sig('disability', 'medium')] };
+    assert.equal(isMarkedSupport(marked), true);
+    assert.equal(outcomeFromProperty(marked), 'support');
+    // A "support" written by an earlier build (no supportMarked) does not count.
+    assert.equal(outcomeFromProperty({ outcome: 'support', signals: [sig('disability', 'medium', { urgency: 'support' })] }), 'priority');
+    assert.equal(outcomeFromProperty({ ...marked, crisis: 'true' }), 'priority');
     assert.equal(outcomeFromProperty({ signals: [sig('disability', 'medium')] }), 'priority');
     assert.equal(outcomeFromProperty({ outcome: 'bogus', signals: [] }), 'none');
     assert.equal(outcomeFromProperty(null), 'none');
-  });
-});
-
-describe('customer comments and the outcome', () => {
-  const runBoth = async (description, comment, extra = {}) => {
-    const jira = snapshotJira({ summary: 'Account question', description, comment });
-    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW, ...extra });
-    const notesBefore = jira.state.notes.length;
-    const result = await processComment('10001', '30001', {
-      requestJira: jira.requestJira,
-      logger: quiet,
-      now: NOW,
-      clock: CLOCK,
-      sleep: async () => {},
-      token: 't1',
-      ...extra,
-    });
-    return { jira, result, newNotes: jira.state.notes.slice(notesBefore) };
-  };
-
-  const LLM = { llm: { client: supportClient('disability', 'I am registered blind') } };
-
-  test('a comment can raise a support ticket to priority: the priority is raised and a note added', async () => {
-    const { jira, result, newNotes } = await runBoth(FORMAT, PRIORITY_COMMENT, LLM);
-    assert.equal(result.escalated, true);
-    assert.equal(jira.state.property.outcome, 'priority');
-    assert.equal(jira.state.property.escalated, 'true');
-    assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
-    assert.equal(newNotes.length, 1);
-    assert.ok(newNotes[0].includes('possible vulnerability signals in a later comment'));
-  });
-
-  test('a support comment on a clean ticket gets a "Support needs" note and no priority change', async () => {
-    const { jira, result, newNotes } = await runBoth('Hello, a question about my account please.', FORMAT, LLM);
-    assert.equal(result.escalated, false);
-    assert.equal(result.record.support, true);
-    assert.equal(jira.state.property.outcome, 'support');
-    assert.equal(jira.state.property.escalated, 'false');
-    assert.deepEqual(jira.state.priority, { id: '3', name: 'Medium' });
-    assert.equal(newNotes.length, 1);
-    assert.ok(newNotes[0].includes('possible support needs in a later comment'));
-    assert.ok(newNotes[0].includes(NOTE_SUPPORT));
-    assert.equal(result.record.claim, undefined);
-  });
-
-  test('a support comment on a priority ticket does not lower it', async () => {
-    const { jira } = await runBoth('I lost my job and cannot pay.', 'Also, I am registered blind. Braille letters please.', LLM);
-    assert.equal(jira.state.property.outcome, 'priority');
-  });
-
-  for (const comment of ["Still no heating and it's freezing, please hurry, it's been 4 days.", "Your engineer still hasn't come and we have no power."]) {
-    test(`a comment with harm but no signal raises a support ticket to priority (PR #52 review, S2): ${comment}`, async () => {
-      assert.deepEqual(detectSignals(comment), []);
-      const { jira, result, newNotes } = await runBoth(FORMAT, comment, LLM);
-      assert.equal(result.outcome, 'stored');
-      assert.equal(result.escalated, true);
-      assert.equal(result.record.harm, true);
-      assert.deepEqual(result.changes.map((c) => c.kind), ['urgent']);
-      assert.equal(jira.state.property.outcome, 'priority');
-      assert.equal(jira.state.property.escalated, 'true');
-      assert.ok(jira.state.property.signals.every((s) => !('urgency' in s)));
-      assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
-      assert.equal(newNotes.length, 1);
-      assert.ok(newNotes[0].includes('may point to harm or urgency now'));
-    });
-  }
-
-  test('a harm-only comment on a ticket with no support need stays quiet', async () => {
-    const { jira, result, newNotes } = await runBoth('Please check my bill.', 'We have no power.', LLM);
-    assert.equal(result.record, null);
-    assert.equal(newNotes.length, 0);
-    assert.deepEqual(jira.state.priority, { id: '3', name: 'Medium' });
-  });
-
-  test('a stored harm record is applied again by the merge', () => {
-    const stored = [{ ...sig('disability', 'medium', { urgency: 'support' }), label: 'Disability', source: 'llm' }];
-    const merged = mergeCommentSignals(stored, { id: '9', signals: [], harm: true });
-    assert.equal(merged.signals[0].urgency, undefined);
-    assert.equal(merged.signals[0].raisedByComment, true);
-    assert.deepEqual(merged.changes.map((c) => c.kind), ['urgent']);
-    assert.equal(shouldEscalateComment(stored, merged.signals, merged.changes), true);
-  });
-
-  test('the merge: a priority comment on a stored support signal is an "urgent" change', () => {
-    const stored = [{ ...sig('disability', 'medium', { urgency: 'support' }), label: 'Disability', source: 'rules' }];
-    const merged = mergeCommentSignals(stored, { id: '1', signals: [sig('disability', 'medium')] });
-    assert.equal(merged.signals[0].urgency, undefined);
-    assert.equal(merged.changes[0].kind, 'urgent');
-    assert.equal(merged.signals[0].raisedByComment, true);
-    assert.equal(shouldEscalateComment(stored, merged.signals, merged.changes), true);
-    // The other way round changes nothing.
-    const priority = [{ ...sig('disability', 'medium'), label: 'Disability', source: 'rules' }];
-    const again = mergeCommentSignals(priority, { id: '2', signals: [sig('disability', 'medium', { urgency: 'support' })] });
-    assert.equal(again.changes.length, 0);
-    assert.equal(again.signals[0].urgency, undefined);
-  });
-
-  test('shouldNoteSupportComment: from none, or a new category, while the outcome stays support', () => {
-    const support = sig('disability', 'medium', { urgency: 'support' });
-    assert.equal(shouldNoteSupportComment([], [support], [{ kind: 'new' }]), true);
-    assert.equal(shouldNoteSupportComment([support], [support], []), false);
-    assert.equal(shouldNoteSupportComment([support], [support, sig('medical', 'medium', { urgency: 'support' })], [{ kind: 'new' }]), true);
-    assert.equal(shouldNoteSupportComment([], [sig('financial', 'medium')], [{ kind: 'new' }]), false);
-  });
-
-  test('comment records keep the urgency, and a busy support record is never trimmed', () => {
-    const compact = compactSignals([sig('disability', 'medium', { urgency: 'support' }), sig('financial', 'high')]);
-    assert.equal(compact[0].urgency, 'support');
-    assert.equal('urgency' in compact[1], false);
-    assert.equal(recordSignals(compact)[0].urgency, 'support');
-    const big = 'x'.repeat(2000);
-    const property = {
-      signals: [],
-      comments: [
-        { id: '1', support: true, noteCommentId: null, signals: [], pad: big },
-        ...Array.from({ length: 15 }, (_, i) => ({ id: String(i + 2), signals: [], pad: big })),
-      ],
-    };
-    const fitted = fitProperty(property);
-    assert.ok(fitted.comments.some((c) => c.id === '1'));
   });
 });
 
@@ -596,59 +446,73 @@ describe('panel, status lozenge and dashboard', () => {
   const property = (extra = {}) => ({
     version: 3,
     flagged: 'true',
-    escalated: 'false',
+    escalated: 'true',
     crisis: 'false',
-    signals: [{ category: 'disability', label: 'Disability', confidence: 'medium', crisis: false, evidence: ['Braille please.'], urgency: 'support' }],
+    signals: [{ category: 'disability', label: 'Disability', confidence: 'medium', crisis: false, evidence: ['Braille please.'] }],
     status: 'pending',
     detectedAt: '2026-11-01T09:00:00.000Z',
-    outcome: 'support',
+    outcome: 'priority',
     ...extra,
   });
+  const marked = (extra = {}) =>
+    property({ outcome: 'support', supportMarked: true, escalated: 'false', status: 'confirmed', decidedBy: 'agent-1', decidedAt: '2026-11-01T10:00:00.000Z', ...extra });
 
-  test('the view says "Support needs" calmly', () => {
-    const view = buildView(property());
-    assert.equal(view.outcome, 'support');
-    assert.equal(view.supportNote.title, SUPPORT_TITLE);
-    assert.equal(view.crisis, false);
-    assert.equal(view.signals[0].urgency, 'support');
-    const shown = signalDisplay(view.signals[0]);
-    assert.equal(shown.support, true);
+  test('a Priority Care ticket can be marked; the suggestion shows when CareSignal has one', () => {
+    const plain = buildView(property());
+    assert.equal(plain.canMarkSupport, true);
+    assert.equal('suggestion' in plain, false);
+    assert.match(plain.markSupportConfirm, /removes the ticket from Priority Care/);
+    assert.match(plain.lowerPriorityHint, /lower it yourself/);
+    const suggested = buildView(property({ suggestedOutcome: 'support' }));
+    assert.equal(suggested.suggestion.text, SUGGESTION_TEXT);
+    assert.equal(SUGGESTION_TEXT, 'This looks like a request for an adjustment, not an emergency.');
+    // Blocked by a comment, or dismissed: no suggestion.
+    assert.equal('suggestion' in buildView(property({ suggestedOutcome: 'support', supportBlockedByComment: true })), false);
+    assert.equal('canMarkSupport' in buildView(property({ suggestedOutcome: 'support', status: 'dismissed' })), false);
   });
 
-  test('a priority or older property has no outcome in the view', () => {
-    const old = property({ outcome: undefined, escalated: 'true', signals: [{ category: 'disability', label: 'Disability', confidence: 'medium', crisis: false, evidence: ['x quote here'] }] });
-    const view = buildView(old);
-    assert.equal('outcome' in view, false);
-    assert.equal('supportNote' in view, false);
+  test('crisis and abuse tickets never show the suggestion or the button', () => {
+    for (const view of [
+      buildView(property({ suggestedOutcome: 'support', crisis: 'true', outcome: 'crisis' })),
+      buildView(property({ suggestedOutcome: 'support', signals: [sig('medical', 'high', { crisis: true, label: 'Medical' })] })),
+      buildView(property({ suggestedOutcome: 'support', signals: [sig('abuse', 'medium', { label: 'Abuse' }), sig('disability', 'medium', { label: 'Disability' })] })),
+    ]) {
+      assert.equal('suggestion' in view, false);
+      assert.equal('canMarkSupport' in view, false);
+    }
+  });
+
+  test('a marked ticket says "Support needs" calmly, with the priority hint and the undo', () => {
+    const view = buildView(marked());
+    assert.equal(view.outcome, 'support');
+    assert.equal(view.supportNote.title, SUPPORT_TITLE);
+    assert.match(view.supportNote.hint, /lower it yourself/);
+    assert.equal(view.canUndoSupport, true);
+    assert.equal('canMarkSupport' in view, false);
+    assert.equal(view.crisis, false);
     assert.equal('support' in signalDisplay(view.signals[0]), false);
   });
 
-  test('an escalated ticket is never shown as support, whatever `outcome` says (PR #52 review, S5)', () => {
-    const view = buildView(property({ escalated: 'true' }));
-    assert.equal('outcome' in view, false);
-    assert.equal('supportNote' in view, false);
-    assert.notEqual(glanceStatus(view).support, true);
+  test('an older automated "support" (no supportMarked), or an escalated one, is not shown as support', () => {
+    const old = buildView(property({ outcome: 'support', escalated: 'false', signals: [sig('disability', 'medium', { urgency: 'support', label: 'Disability' })] }));
+    assert.equal('outcome' in old, false);
+    assert.equal('supportNote' in old, false);
+    const escalated = buildView(marked({ escalated: 'true' }));
+    assert.equal('outcome' in escalated, false);
+    assert.notEqual(glanceStatus(escalated).support, true);
   });
 
-  test('a crisis view never shows a support need', () => {
-    const view = buildView(property({ crisis: 'true', outcome: 'crisis' }));
-    assert.equal('outcome' in view, false);
-    assert.ok(view.signals.every((s) => !('urgency' in s)));
-  });
-
-  test('the status lozenge: "Support needs · Pending review", blue, never red', () => {
-    const status = glanceStatus(buildView(property()));
-    assert.equal(status.label, 'Support needs · Pending review');
-    assert.equal(status.appearance, 'inprogress');
+  test('the status lozenge: "Support needs · Confirmed", blue, never red', () => {
+    const status = glanceStatus(buildView(marked()));
+    assert.equal(status.label, 'Support needs · Confirmed');
     assert.equal(status.crisis, false);
     assert.equal(status.support, true);
-    assert.deepEqual(headerStatus(buildView(property())), { status: { type: 'lozenge', value: { label: 'Support needs · Pending review', type: 'inprogress' } } });
-    assert.equal(glanceStatus(buildView(property({ status: 'confirmed' }))).label, 'Support needs · Confirmed');
-    // A dismissed ticket shows the count, as before.
-    assert.equal(glanceStatus(buildView(property({ status: 'dismissed' }))).label, '1 signal · Dismissed');
+    assert.deepEqual(headerStatus(buildView(marked())), { status: { type: 'lozenge', value: { label: 'Support needs · Confirmed', type: status.appearance } } });
+    // An unmarked ticket shows the count, as before.
+    assert.equal(glanceStatus(buildView(property())).label, '1 signal · Pending review');
   });
 
-  test('the dashboard counts support needs with the caresignalOutcome alias', () => {
+  test('the dashboard counts support needs with the caresignalOutcome alias (only agents write "support")', () => {
     const q = countQueries({ projectKey: '', days: 30 });
     assert.equal(q.support, 'created >= -30d AND caresignalFlagged = "true" AND caresignalOutcome = "support"');
     assert.equal(q.escalated, 'created >= -30d AND caresignalEscalated = "true"');

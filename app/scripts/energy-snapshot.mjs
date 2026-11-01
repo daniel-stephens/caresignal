@@ -205,28 +205,34 @@ export const SAMPLE_IDS = [
   'demo-false-phone-died',
 ];
 
-// Issue #39 (three outcomes) added two fields to every stored property:
-// `outcome` ("crisis", "priority", "support" or "none"), indexed for JQL as
-// caresignalOutcome, and `supportEligible` (whether the ticket text is on the
-// support allowlist, PR #52 review round 2), plus `supportBlockedByComment`
-// on some. They are new data that no reader before #39 knows, so the
-// comparison leaves them out (see withoutOutcomeField), and
+// Issue #39 added fields that no reader before #39 knows:
+//   - on every stored property: `outcome` ("crisis", "priority" or "none"
+//     from CareSignal; "support" only from an agent), indexed for JQL as
+//     caresignalOutcome, and `supportEligible` (whether the ticket text is
+//     on the support allowlist); on some, `supportBlockedByComment` and
+//     `suggestedOutcome` (the panel's calm suggestion);
+//   - on the panel view of a Priority Care ticket: `canMarkSupport` with the
+//     text of its confirm (`markSupportConfirm`, `lowerPriorityHint`), and
+//     `suggestion` when there is one; on a marked ticket `outcome`,
+//     `supportNote` and `canUndoSupport`.
+// The comparison leaves them out (see withoutOutcomeField), and
 // test/settings.test.mjs checks the outcome on its own. Everything else in
-// every record is still compared byte for byte, and no hash changed: the
-// snapshot runs the rules alone, and the rules never make a support need on
-// their own (PR #52 review, item B1), so with the LLM off every ticket is
-// handled exactly as before #39.
-/** A copy of the snapshot without the issue #39 fields of the stored properties. */
+// every record is still compared byte for byte, and no hash changed:
+// CareSignal never lowers urgency automatically, so every ticket is
+// escalated, noted and prioritised exactly as before #39.
+const PROPERTY_FIELDS_39 = ['outcome', 'supportEligible', 'supportBlockedByComment', 'suggestedOutcome'];
+const VIEW_FIELDS_39 = ['canMarkSupport', 'markSupportConfirm', 'lowerPriorityHint', 'suggestion', 'outcome', 'supportNote', 'canUndoSupport'];
+const drop = (object, fields) => {
+  if (object && typeof object === 'object') for (const field of fields) delete object[field];
+};
+/** A copy of the snapshot without the issue #39 fields (see above). */
 export const withoutOutcomeField = (snapshot) =>
   snapshot.map((entry) => {
     const copy = structuredClone(entry);
-    for (const property of [copy.issue.property, copy.comment.property]) {
-      if (property && typeof property === 'object') {
-        delete property.outcome;
-        delete property.supportEligible;
-        delete property.supportBlockedByComment;
-      }
-    }
+    drop(copy.issue.property, PROPERTY_FIELDS_39);
+    drop(copy.comment.property, PROPERTY_FIELDS_39);
+    drop(copy.view, VIEW_FIELDS_39);
+    drop(copy.comment.view, VIEW_FIELDS_39);
     return copy;
   });
 

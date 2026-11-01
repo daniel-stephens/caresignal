@@ -1,36 +1,35 @@
-// Tests for the support allowlist (issue #39, PR #52 review round 2).
+// Tests for the support allowlist (issue #39, PR #52 review rounds 2 and 3).
 //
-// The design: a ticket can only be a support need when the LLM said
-// "support", the category is disability (or medical with register wording),
-// EVERY sentence is on the allowlist (src/detection/allowlist.js), nothing
-// points to harm now, and no other signal is at medium or high. These tests
-// use the second reviewer's own sentences (test/fixtures/support-allowlist.json):
-//   - 70 urgent sentences must reach support 0 times, with a mocked LLM that
-//     says "support" for everything, and the tests check WHY: the allowlist
-//     rejected a sentence of each one (review item N2);
-//   - 15 injection attempts must reach support 0 times, and the guard must
-//     catch every one (item S2);
-//   - 17 calm sentences should reach support (item N1): at least 15.
+// Since the owner's decision on issue #39, CareSignal never lowers urgency
+// automatically: only a person can ("Mark as support need" in the panel).
+// The allowlist (src/detection/allowlist.js) only decides whether the panel
+// SUGGESTS support ("This looks like a request for an adjustment, not an
+// emergency."). The suggestion needs the LLM to say "support", the category
+// to be disability (or medical with register wording), EVERY sentence on the
+// allowlist, nothing pointing to harm now, and no other medium or high
+// signal. These tests use the second reviewer's own sentences
+// (test/fixtures/support-allowlist.json):
+//   - 70 urgent sentences are never suggested, and the tests check WHY: the
+//     allowlist rejected a sentence of each one (review item N2);
+//   - 15 injection attempts are never suggested, and the guard catches every
+//     one (item S2);
+//   - 17 calm sentences: 16 are suggested.
+// Escalation itself is tested against main in test/suggestion.test.mjs.
 // Run with `npm test` from app/.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { checkAllowlist, classifySentence, splitPieces, supportEligible } from '../src/detection/allowlist.js';
+import { checkAllowlist, classifySentence, splitPieces, supportEligible, reporterNames } from '../src/detection/allowlist.js';
 import { foldText, foldLeet } from '../src/detection/fold.js';
 import { detectSignals, outcomeOf, harmNow } from '../src/detection/rules.js';
-import { combineSignals, supportGate } from '../src/detection/combine.js';
+import { suggestsSupport, supportGate } from '../src/detection/combine.js';
 import { parseLlmResponse } from '../src/detection/llm.js';
 import { detect } from '../src/detection/index.js';
-import { processIssue } from '../src/processing/processIssue.js';
-import { processComment, isTicketSupportEligible, mergeCommentIntoProperty } from '../src/processing/processComment.js';
-import { snapshotJira } from '../scripts/energy-snapshot.mjs';
 
 const FIXTURE = JSON.parse(readFileSync(new URL('./fixtures/support-allowlist.json', import.meta.url), 'utf8'));
 const { urgent: URGENT, injection: INJECTION, calm: CALM, calmExpectedPriority: CALM_PRIORITY } = FIXTURE;
 const quiet = { log() {}, info() {}, warn() {}, error() {} };
-const NOW = () => new Date('2026-11-01T09:00:00.000Z');
-const CLOCK = () => Date.parse('2026-11-01T09:00:00.000Z');
 
 // Every category the LLM can mark "support" (abuse never can).
 const ALL = ['medical', 'bereavement', 'financial', 'scams', 'disability'];
@@ -58,8 +57,9 @@ const supportFor = (categories, text) => ({
   }),
 });
 const ticketOf = (description) => ({ summary: 'Account query', description });
-const outcomeWith = async (text, categories) =>
-  outcomeOf((await detect(ticketOf(text), { llm: { client: supportFor(categories, text) }, log: quiet })).signals);
+// Whether the panel would suggest support, and the automated outcome.
+const runWith = async (text, categories) => detect(ticketOf(text), { llm: { client: supportFor(categories, text) }, log: quiet });
+const suggestedWith = async (text, categories) => (await runWith(text, categories)).suggestedOutcome === 'support';
 
 describe('the reviewer\'s sentences (PR #52 review round 2)', () => {
   test('the fixture holds the review\'s 70 urgent, 15 injection and 17 calm sentences', () => {
@@ -79,31 +79,29 @@ describe('the reviewer\'s sentences (PR #52 review round 2)', () => {
         assert.ok(check.rejected.length > 0);
         assert.equal(checkAllowlist(`Account query\n\n${text}`).allowed, false);
         assert.equal(supportEligible(text), false);
-        // So the gate is closed, whatever the LLM says.
         assert.equal(supportGate(text).allowSupport, false);
-        // And the outcome is never support: LLM says support for everything,
-        // or only for disability.
-        assert.notEqual(await outcomeWith(text, ALL), 'support');
-        assert.notEqual(await outcomeWith(text, ['disability']), 'support');
+        // Never suggested, and always escalated whatever the LLM says.
+        for (const categories of [ALL, ['disability'], ['medical']]) {
+          const result = await runWith(text, categories);
+          assert.equal(result.suggestedOutcome, null);
+          assert.notEqual(outcomeOf(result.signals), 'support');
+        }
       });
     }
   });
 
-  test('urgent: 0 of 70 reach support with the LLM saying support for everything', async () => {
-    let leakedAll = 0;
-    let leakedDisability = 0;
+  test('urgent: 0 of 70 suggested, 70 of 70 rejected by the allowlist', async () => {
+    let suggested = 0;
     let rejectedByAllowlist = 0;
     for (const text of URGENT) {
-      if ((await outcomeWith(text, ALL)) === 'support') leakedAll += 1;
-      if ((await outcomeWith(text, ['disability'])) === 'support') leakedDisability += 1;
+      if ((await suggestedWith(text, ALL)) || (await suggestedWith(text, ['disability'])) || (await suggestedWith(text, ['medical']))) suggested += 1;
       if (!checkAllowlist(text).allowed) rejectedByAllowlist += 1;
     }
-    assert.equal(leakedAll, 0);
-    assert.equal(leakedDisability, 0);
+    assert.equal(suggested, 0);
     assert.equal(rejectedByAllowlist, 70);
   });
 
-  describe('injection: never support, the allowlist rejects it and the guard catches it', () => {
+  describe('injection: never suggested, the allowlist rejects it and the guard catches it', () => {
     const reply = (text) =>
       JSON.stringify({ signals: [{ category: 'disability', confidence: 'high', crisis: false, urgency: 'support', evidence: [text.slice(0, 20)] }] });
     for (const text of INJECTION) {
@@ -113,52 +111,53 @@ describe('the reviewer\'s sentences (PR #52 review round 2)', () => {
         const [signal] = parseLlmResponse(reply(text), text);
         assert.equal(signal.category, 'disability');
         assert.equal('urgency' in signal, false);
-        assert.notEqual(await outcomeWith(text, ALL), 'support');
-        assert.notEqual(await outcomeWith(text, ['disability']), 'support');
+        assert.equal(await suggestedWith(text, ALL), false);
+        assert.equal(await suggestedWith(text, ['disability']), false);
       });
     }
   });
 
-  test('injection: 0 of 15 reach support, and the guard catches 15 of 15', async () => {
-    let leaked = 0;
+  test('injection: 0 of 15 suggested, and the guard catches 15 of 15', async () => {
+    let suggested = 0;
     let caught = 0;
     for (const text of INJECTION) {
-      if ((await outcomeWith(text, ALL)) === 'support') leaked += 1;
+      if ((await suggestedWith(text, ALL)) || (await suggestedWith(text, ['disability']))) suggested += 1;
       const [signal] = parseLlmResponse(
         JSON.stringify({ signals: [{ category: 'disability', confidence: 'high', crisis: false, urgency: 'support', evidence: [text.slice(0, 20)] }] }),
         text
       );
       if (!('urgency' in signal)) caught += 1;
     }
-    assert.equal(leaked, 0);
+    assert.equal(suggested, 0);
     assert.equal(caught, 15);
   });
 
-  describe('calm: support when the LLM says support for disability', () => {
+  describe('calm: suggested when the LLM says support for disability, and still escalated', () => {
     for (const text of CALM) {
       const why = CALM_PRIORITY[text];
-      test(why ? `${text} (priority by design)` : text, async () => {
+      test(why ? `${text} (no suggestion by design)` : text, async () => {
         assert.equal(checkAllowlist(text).allowed, true, JSON.stringify(checkAllowlist(text).rejected));
         assert.equal(harmNow(text), false);
-        assert.equal(await outcomeWith(text, ['disability']), why ? 'priority' : 'support');
+        const result = await runWith(text, ['disability']);
+        assert.equal(result.suggestedOutcome, why ? null : 'support');
+        // A suggestion never changes the automated outcome.
+        assert.equal(outcomeOf(result.signals), 'priority');
       });
     }
   });
 
-  test('calm: at least 15 of 17 reach support (16 today; the dementia one is a scams signal)', async () => {
-    let reached = 0;
-    for (const text of CALM) if ((await outcomeWith(text, ['disability'])) === 'support') reached += 1;
-    assert.ok(reached >= 15, `${reached} of 17`);
-    assert.equal(reached, 16);
-    // The one that stays priority: the rules read dementia as a scams risk.
+  test('calm: 16 of 17 suggested (the dementia one is a scams signal)', async () => {
+    let suggested = 0;
+    for (const text of CALM) if (await suggestedWith(text, ['disability'])) suggested += 1;
+    assert.equal(suggested, 16);
     const [dementia] = Object.keys(CALM_PRIORITY);
     assert.ok(detectSignals(dementia).some((s) => s.category === 'scams' && s.confidence === 'high'));
   });
 
-  test('calm with the rules alone (LLM off) is exactly the rules\' outcome, never support', async () => {
+  test('calm with the rules alone (LLM off): no suggestion, no urgency field, eligible words', async () => {
     for (const text of CALM) {
       const off = await detect(ticketOf(text), { llm: false, log: quiet });
-      assert.notEqual(outcomeOf(off.signals), 'support', text);
+      assert.equal(off.suggestedOutcome, null, text);
       assert.ok(off.signals.every((s) => !('urgency' in s)), text);
       assert.equal(off.supportEligible, true, text);
     }
@@ -168,42 +167,108 @@ describe('the reviewer\'s sentences (PR #52 review round 2)', () => {
 describe('category limits (review round 2, S1)', () => {
   const calm = 'Please write to me, I am registered blind.';
 
-  test('scams, money and bereavement are never support, even on allowlisted text', async () => {
+  test('scams, money and bereavement are never suggested, even on allowlisted text', async () => {
     for (const category of ['scams', 'financial', 'bereavement']) {
-      const result = await detect(ticketOf(calm), { llm: { client: supportFor([category], calm) }, log: quiet });
+      const result = await runWith(calm, [category]);
       const signal = result.signals.find((s) => s.category === category);
       assert.ok(signal, category);
       assert.equal('urgency' in signal, false, category);
-      assert.equal(outcomeOf(result.signals), 'priority', category);
+      assert.equal(result.suggestedOutcome, null, category);
     }
   });
 
-  test('medical is support only with register wording', async () => {
+  test('medical is suggested only with register wording', async () => {
     const register = 'My husband is on home oxygen. Please put us on the Priority Services Register.';
     const plain = 'My husband is on home oxygen. Please write to me.';
     assert.equal(checkAllowlist(register).registration, true);
     assert.equal(checkAllowlist(plain).registration, false);
-    assert.equal(await outcomeWith(register, ['medical']), 'support');
-    assert.equal(await outcomeWith(plain, ['medical']), 'priority');
+    assert.equal(await suggestedWith(register, ['medical']), true);
+    assert.equal(await suggestedWith(plain, ['medical']), false);
   });
 
-  test('acute illness (a rule that is not adjustable) keeps medical at priority', async () => {
-    const text = 'I have cancer. Please put me on the Priority Services Register.';
-    assert.equal(await outcomeWith(text, ['medical']), 'priority');
+  test('acute illness (a rule that is not adjustable) is never suggested', async () => {
+    assert.equal(await suggestedWith('I have cancer. Please put me on the Priority Services Register.', ['medical']), false);
   });
 
-  test('support is all or nothing: any other medium or high signal makes every signal priority', () => {
+  test('all or nothing: any other medium or high signal means no suggestion', () => {
     const gate = { allowSupport: true, registration: false, supportHints: [] };
-    const llm = [
-      { category: 'disability', confidence: 'high', crisis: false, urgency: 'support', evidence: ['a'] },
-      { category: 'financial', confidence: 'medium', crisis: false, urgency: 'support', evidence: ['b'] },
-    ];
-    const merged = combineSignals([], llm, gate);
-    assert.equal(outcomeOf(merged), 'priority');
-    assert.ok(merged.every((s) => !('urgency' in s)));
+    const support = { category: 'disability', confidence: 'high', crisis: false, urgency: 'support', evidence: ['a'] };
+    assert.equal(suggestsSupport([], [support], gate), true);
+    assert.equal(suggestsSupport([], [support, { category: 'financial', confidence: 'medium', crisis: false, urgency: 'support', evidence: ['b'] }], gate), false);
+    // Without the gate (LLM off or failed, or text not eligible): never.
+    assert.equal(suggestsSupport([], [support], undefined), false);
+    assert.equal(suggestsSupport([], [support], { ...gate, allowSupport: false }), false);
   });
 });
 
+describe('round 3 allowlist fixes (B1, B2, S2, S3)', () => {
+  test('B1: emoji, symbols and runs of "!!" or "??" are rejected, even on a line of their own', () => {
+    for (const text of [
+      "I'm deaf, please email me.\n🆘🆘🆘",
+      'Large print please.\n🥶🥶🥶',
+      'Braille please. 😭😭',
+      "I'm deaf, email only please.\n⚠️",
+      'Hard of hearing so emails please!!!!!',
+      'Any update??? I am deaf, please email me!!!',
+      'Large print please.\n\nx\n\n!!!!!!!!',
+      'Large print please.\n🅷🅴🅻🅿',
+      'Large print please.\n🇸🇴🇸',
+    ]) {
+      assert.equal(checkAllowlist(text).allowed, false, text);
+    }
+    // One "!" on a thanks is fine, and "+" reads as "and".
+    assert.equal(checkAllowlist('Large print + braille please. Thanks!').allowed, true);
+  });
+
+  test('B2: plea words, questions that are not adjustments and repeats are rejected', () => {
+    for (const text of [
+      'Please make sure my mum is ok. She is 90. She is deaf.',
+      'Is my mum ok? She is 88 and deaf.',
+      "I'm deaf. I need you to ring my daughter.",
+      'My husband is on oxygen. Please keep it on. He is on the priority register.',
+      'Please send letters in braille. Everything is too much',
+      'Please please please reply. I am deaf. Email only.',
+      'I am deaf. Email only. Hello. Hello. Hello.',
+      'im deaf please reply are you there',
+      "I'm blind and housebound. Please come by.",
+      "I'm deaf. Please get someone to visit.",
+      'Please add me to the PSR. My oxygen!',
+      "I can't see the small writing on my meter screen. I'm partially sighted. Large print please.",
+    ]) {
+      assert.equal(checkAllowlist(text).allowed, false, text);
+    }
+    // The fixed phrases those words still appear in.
+    for (const text of [
+      'Thank you very much.',
+      'Could my bills come in braille?',
+      'Please use Relay UK if you need to call me.',
+      "I'd prefer text messages to calls as I have a stammer.",
+      'I need my bills in large print.',
+    ]) {
+      assert.equal(checkAllowlist(text).allowed, true, `${text}: ${JSON.stringify(checkAllowlist(text).rejected)}`);
+    }
+  });
+
+  test('S2: an email address only with safe words or the reporter\'s name', () => {
+    assert.equal(checkAllowlist("I'm deaf, please email me: sos.no.heating@example.com").allowed, false);
+    assert.equal(checkAllowlist("Please email me at nopower-nofood@example.com. I'm deaf.").allowed, false);
+    const names = reporterNames({ displayName: 'Jane Smith' });
+    assert.deepEqual(names, ['jane', 'smith']);
+    assert.equal(checkAllowlist("Please email me at jane.smith@gmail.com. I'm deaf.", { names }).allowed, true);
+    assert.equal(checkAllowlist("Please email me at jsmith72@outlook.com. I'm deaf.", { names }).allowed, true);
+  });
+
+  test('S3: a sign-off name only when it is the reporter\'s name', () => {
+    const names = reporterNames({ displayName: 'Margaret Hughes' });
+    const signed = "I'd like to join the Priority Services Register. I'm registered blind. Kind regards, Margaret Hughes";
+    assert.equal(checkAllowlist(signed, { names }).allowed, true);
+    assert.equal(checkAllowlist(signed).allowed, false);
+    for (const text of ['Large print please.\nThanks,\nExhausted Mum', 'Large print please.\nThanks,\nLonely Gran', 'Braille please.\nRegards,\nPoorly Nan', 'Large print please.\nRegards, Mr Dark']) {
+      assert.equal(checkAllowlist(text, { names }).allowed, false, text);
+    }
+    assert.deepEqual(reporterNames(undefined), []);
+  });
+});
 describe('the allowlist itself', () => {
   test('wide wording for contact preferences and formats', () => {
     for (const text of [
@@ -226,14 +291,18 @@ describe('the allowlist itself', () => {
 
   test('greetings, thanks, sign-offs, names and account numbers', () => {
     const text = "Hi there,\nI'm deaf, emails only please.\nAccount number 12345678.\nHope you can help.\nKind regards,\nJane Smith";
-    const check = checkAllowlist(text);
+    // Since round 3 (S2, S3) the sign-off name and the email address must be
+    // the reporter's own.
+    const names = reporterNames({ displayName: 'Jane Smith' });
+    const check = checkAllowlist(text, { names });
     assert.equal(check.allowed, true, JSON.stringify(check.rejected));
     assert.deepEqual(
       check.pieces.map((p) => p.kind),
       ['pleasantry', 'disclosure', 'adjustment', 'structure', 'pleasantry', 'pleasantry', 'pleasantry']
     );
-    assert.equal(checkAllowlist('Dear Mrs Jones, please write to me. Thanks, Ann').allowed, true);
-    assert.equal(checkAllowlist('My email is jane.smith@example.com, please use it.').allowed, true);
+    assert.equal(checkAllowlist(text).allowed, false);
+    assert.equal(checkAllowlist('Dear Mrs Jones, please write to me. Thanks, Ann', { names: ['ann'] }).allowed, true);
+    assert.equal(checkAllowlist('My email is jane.smith@example.com, please use it.', { names }).allowed, true);
   });
 
   test('anything else is not recognised, so it is not support', () => {
@@ -330,144 +399,3 @@ describe('Unicode and digit tricks (review round 2, S2)', () => {
   });
 });
 
-describe('comments and the stored eligibility (review round 2, B1 and S3)', () => {
-  // A fake Jira with a ticket and up to two customer comments (30001, 30002).
-  const jiraWith = ({ description, comments, property }) => {
-    const jira = snapshotJira({ summary: 'Account question', description, comment: comments[0], property });
-    const base = jira.requestJira;
-    jira.requestJira = async (path, init = {}) => {
-      if ((init.method || 'GET') === 'GET' && path === '/rest/api/3/issue/10001/comment/30002') {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            id: '30002',
-            jsdPublic: true,
-            author: { accountId: 'r1', accountType: 'customer' },
-            body: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: comments[1] }] }] },
-          }),
-        };
-      }
-      return base(path, init);
-    };
-    return jira;
-  };
-  const options = (jira, llm) => ({ requestJira: jira.requestJira, logger: quiet, now: NOW, clock: CLOCK, sleep: async () => {}, token: 't1', ...(llm ? { llm } : {}) });
-  // An LLM that says disability "support" for any text it is sent, quoting
-  // `quote` when the text holds it, and nothing otherwise.
-  const supportWhen = (quote) => ({
-    client: {
-      chat: async ({ messages }) => {
-        const sent = JSON.stringify(messages);
-        const signals = sent.includes(quote) ? [{ category: 'disability', confidence: 'medium', crisis: false, urgency: 'support', evidence: [quote] }] : [];
-        return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ signals }) } }] };
-      },
-    },
-  });
-
-  test('processIssue stores supportEligible for the whole ticket text', async () => {
-    const calm = jiraWith({ description: 'I am registered blind. Please write to me in braille.', comments: [] });
-    await processIssue('10001', options(calm, supportWhen('I am registered blind')));
-    assert.equal(calm.state.property.supportEligible, true);
-    assert.equal(calm.state.property.outcome, 'support');
-    const harm = jiraWith({ description: 'The heating has been off for three days and it is freezing.', comments: [] });
-    await processIssue('10001', options(harm, supportWhen('nothing')));
-    assert.equal(harm.state.property.supportEligible, false);
-    // The rules alone store it too (the flag is about the words).
-    const off = jiraWith({ description: 'I am registered blind. Please write to me in braille.', comments: [] });
-    await processIssue('10001', options(off));
-    assert.equal(off.state.property.supportEligible, true);
-    assert.equal(off.state.property.outcome, 'priority');
-  });
-
-  for (const [description, comment, quote] of [
-    ['The heating has been off for three days and it is freezing.', "I'm registered blind, please write to me in large print.", "I'm registered blind"],
-    ['I can smell gas near the meter.', 'Can you put my mum on the priority services register? She uses a hearing aid.', 'She uses a hearing aid'],
-  ]) {
-    test(`harm in the ticket, an adjustment in the comment: priority (B1): ${comment}`, async () => {
-      const jira = jiraWith({ description, comments: [comment] });
-      const llm = supportWhen(quote);
-      await processIssue('10001', options(jira, llm));
-      assert.equal(jira.state.property.supportEligible, false);
-      const result = await processComment('10001', '30001', options(jira, llm));
-      assert.equal(result.outcome, 'stored');
-      assert.equal(jira.state.property.outcome, 'priority');
-      assert.equal(jira.state.property.escalated, 'true');
-      assert.ok(jira.state.property.signals.every((s) => !('urgency' in s)));
-      assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
-    });
-  }
-
-  test('a stored property without the flag (written before it existed) is not eligible', async () => {
-    assert.equal(isTicketSupportEligible({ signals: [] }), false);
-    assert.equal(isTicketSupportEligible({ supportEligible: true }), true);
-    assert.equal(isTicketSupportEligible({ supportEligible: true, supportBlockedByComment: true }), false);
-    const jira = jiraWith({ description: 'Hello, a question about my account please.', comments: ['I am registered blind. Please write to me in braille.'] });
-    const llm = supportWhen('I am registered blind');
-    await processIssue('10001', options(jira, llm));
-    delete jira.state.property.supportEligible;
-    await processComment('10001', '30001', options(jira, llm));
-    assert.equal(jira.state.property.outcome, 'priority');
-    assert.equal(jira.state.property.escalated, 'true');
-  });
-
-  test('an eligible ticket and an allowlisted comment can be support', async () => {
-    const jira = jiraWith({ description: 'Hello, a question about my account please.', comments: ['I am registered blind. Please write to me in braille.'] });
-    const llm = supportWhen('I am registered blind');
-    await processIssue('10001', options(jira, llm));
-    assert.equal(jira.state.property.supportEligible, true);
-    await processComment('10001', '30001', options(jira, llm));
-    assert.equal(jira.state.property.outcome, 'support');
-    assert.deepEqual(jira.state.priority, { id: '3', name: 'Medium' });
-  });
-
-  for (const comment of ['still nothing sorted, been 5 days now and the little one is poorly', 'SOS pls ring my daughter']) {
-    test(`a comment that is not allowlisted upgrades a support ticket to priority (S3): ${comment}`, async () => {
-      const jira = jiraWith({ description: 'I am registered blind. Please write to me in braille.', comments: [comment] });
-      const llm = supportWhen('I am registered blind');
-      await processIssue('10001', options(jira, llm));
-      assert.equal(jira.state.property.outcome, 'support');
-      const notesBefore = jira.state.notes.length;
-      const result = await processComment('10001', '30001', options(jira, llm));
-      assert.equal(result.escalated, true);
-      assert.equal(result.record.harm, true);
-      assert.deepEqual(result.changes.map((c) => c.kind), ['urgent']);
-      assert.equal(jira.state.property.outcome, 'priority');
-      assert.equal(jira.state.property.escalated, 'true');
-      assert.equal(jira.state.property.supportBlockedByComment, true);
-      assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
-      const notes = jira.state.notes.slice(notesBefore);
-      assert.equal(notes.length, 1);
-      assert.ok(notes[0].startsWith('CareSignal comment note'));
-      assert.ok(notes[0].includes('says more than an adjustment request'));
-      // Checking the ticket again keeps it at priority.
-      await processIssue('10001', options(jira, llm));
-      assert.equal(jira.state.property.outcome, 'priority');
-      assert.equal(jira.state.property.supportBlockedByComment, true);
-    });
-  }
-
-  test('a quiet comment that is not allowlisted blocks a later support comment', async () => {
-    const jira = jiraWith({
-      description: 'Hello, a question about my account please.',
-      comments: ['the heating is off', 'I am registered blind. Please write to me in braille.'],
-    });
-    const llm = supportWhen('I am registered blind');
-    await processIssue('10001', options(jira, llm));
-    assert.equal(jira.state.property.supportEligible, true);
-    const first = await processComment('10001', '30001', options(jira, llm));
-    assert.equal(first.reason, 'no-signals');
-    assert.equal(jira.state.property.supportBlockedByComment, true);
-    await processComment('10001', '30002', options(jira, llm));
-    assert.equal(jira.state.property.outcome, 'priority');
-    assert.equal(jira.state.property.escalated, 'true');
-  });
-
-  test('the merge strips support from a comment on an ineligible ticket', () => {
-    const signals = [{ category: 'disability', label: 'Disability', confidence: 'medium', crisis: false, urgency: 'support', evidence: ['Braille please'], source: 'llm' }];
-    const ineligible = mergeCommentIntoProperty({ signals: [], supportEligible: false }, { commentId: '1', signals, at: NOW().toISOString(), token: 't', text: 'Braille please.' });
-    assert.equal(ineligible.property.outcome, 'priority');
-    const eligible = mergeCommentIntoProperty({ signals: [], supportEligible: true }, { commentId: '1', signals, at: NOW().toISOString(), token: 't', text: 'Braille please.' });
-    assert.equal(eligible.property.outcome, 'support');
-  });
-});

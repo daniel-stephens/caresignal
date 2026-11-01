@@ -14,6 +14,7 @@ import {
   commentEvents,
   actionEvents,
   decisionEvent,
+  supportEvent,
   settingsEvent,
 } from '../src/audit/events.js';
 import { createAuditWriter, purgeExpired, runPurgeStep, retentionCutoff, AUDIT_ENTITY, SNAPSHOT_ENTITY, MAX_PURGE_HOPS } from '../src/audit/log.js';
@@ -585,6 +586,104 @@ describe('decision events from the panel', () => {
     const result = await panel.decide(req('confirm', revisionOf(jira.state.property)));
     assert.equal(result.ok, true);
     assert.equal(jira.state.property.status, 'confirmed');
+  });
+});
+
+// Issue #39: "Mark as support need" and "Move back to Priority Care" are
+// decisions a person makes, so each one is logged like Confirm and Dismiss.
+describe('support events from the panel (issue #39)', () => {
+  const property = {
+    version: 3,
+    flagged: 'true',
+    escalated: 'true',
+    crisis: 'false',
+    categories: ['disability'],
+    signals: [{ category: 'disability', label: 'Disability', confidence: 'high', crisis: false, evidence: [SECRET_TEXT], source: 'rules' }],
+    status: 'pending',
+    detectedAt: '2026-11-01T08:00:00.000Z',
+    outcome: 'priority',
+    suggestedOutcome: 'support',
+  };
+  const panelJira = (start = property) => {
+    const state = { property: structuredClone(start) };
+    const requestJira = async (path, init = {}) => {
+      if (path.endsWith(`/properties/${PROPERTY_KEY}`)) {
+        if ((init.method || 'GET') === 'GET') return response(200, { value: structuredClone(state.property) });
+        state.property = JSON.parse(init.body);
+        return response(200, {});
+      }
+      return response(404, null);
+    };
+    return { state, requestJira };
+  };
+  const req = (payload, accountId = 'agent-1') => ({ payload, context: { accountId, extension: { issue: { id: '10001' } } } });
+
+  test('mark and undo are each logged once, with the status before and after, and no customer text', async () => {
+    const kvs = fakeKvs();
+    const jira = panelJira();
+    let tick = 0;
+    const panel = createPanelResolvers({
+      requestJira: jira.requestJira,
+      appRequestJira: jira.requestJira,
+      logger: quiet(),
+      now: () => new Date(Date.UTC(2026, 10, 1, 10, 0, tick++)),
+      audit: createAuditWriter({ kvs, logger: quiet() }),
+    });
+    assert.equal((await panel.markSupport(req({ revision: revisionOf(jira.state.property) }))).ok, true);
+    assert.equal((await panel.markSupport(req({ undo: true, revision: revisionOf(jira.state.property) }, 'agent-2'))).ok, true);
+    // A stale revision writes nothing and logs nothing.
+    await panel.markSupport(req({ revision: 'stale' }));
+    // Loading the panel afterwards does not log anything more.
+    await panel.getPanel(req({}));
+    const events = storedEvents(kvs).sort((a, b) => (a.at < b.at ? -1 : 1));
+    assert.deepEqual(
+      events.map((e) => [e.type, e.decision, e.previous, e.status, e.by]),
+      [
+        ['support', 'support-marked', 'pending', 'support', 'agent-1'],
+        ['support', 'support-undone', 'support', 'pending', 'agent-2'],
+      ]
+    );
+    assertNoSecrets(events);
+  });
+
+  test('the id comes from fixed fields, so a retry writes the same event once', async () => {
+    const at = '2026-11-01T10:00:00.000Z';
+    const a = supportEvent({ issueId: '10001', previous: 'pending', status: 'support', by: 'agent-1', at });
+    assert.equal(supportEvent({ issueId: '10001', previous: 'unknown', status: 'support', by: 'agent-1', at }).id, a.id);
+    assert.notEqual(supportEvent({ issueId: '10001', undo: true, previous: 'support', status: 'pending', by: 'agent-1', at }).id, a.id);
+    assert.notEqual(decisionEvent({ issueId: '10001', decision: 'confirmed', previous: 'pending', by: 'agent-1', at }).id, a.id);
+    const kvs = fakeKvs();
+    const audit = createAuditWriter({ kvs, logger: quiet() });
+    await audit(a);
+    await audit(a);
+    assert.equal(storedEvents(kvs).length, 1);
+    assert.equal(storedEvents(kvs)[0].type, 'support');
+  });
+
+  test('a mark whose event was lost is repaired when the panel loads, once, never as a Confirm', async () => {
+    const kvs = fakeKvs();
+    const jira = panelJira();
+    const panel = createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW });
+    await panel.markSupport(req({ revision: revisionOf(jira.state.property) }));
+    assert.equal(jira.state.property.status, 'confirmed');
+    const logged = createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
+    await logged.getPanel(req({}));
+    await logged.getPanel(req({}));
+    assert.deepEqual(storedEvents(kvs).map((e) => [e.type, e.decision, e.previous]), [['support', 'support-marked', 'unknown']]);
+  });
+
+  test('a failed audit write does not fail the mark', async () => {
+    const jira = panelJira();
+    const panel = createPanelResolvers({
+      requestJira: jira.requestJira,
+      appRequestJira: jira.requestJira,
+      logger: quiet(),
+      now: NOW,
+      audit: createAuditWriter({ kvs: fakeKvs({ failSet: new Error('down') }), logger: quiet() }),
+    });
+    const result = await panel.markSupport(req({ revision: revisionOf(jira.state.property) }));
+    assert.equal(result.ok, true);
+    assert.equal(jira.state.property.outcome, 'support');
   });
 });
 

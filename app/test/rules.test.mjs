@@ -629,9 +629,14 @@ describe('robustness', () => {
   test('1 MB of ticket-like text finishes quickly', () => {
     const chunk = 'My son passed his test and the agent was helpful but I cannot pay by card on the website. ';
     const text = chunk.repeat(Math.ceil(1e6 / chunk.length));
-    const started = Date.now();
+    const started = performance.now();
     detectSignals(text);
-    assert.ok(Date.now() - started < 2000, 'took too long');
+    const ms = performance.now() - started;
+    // Guards against catastrophic (quadratic or exponential) regex
+    // backtracking, which takes minutes on this input, not small timing
+    // noise: 2 s failed now and then when other test files shared the CPU
+    // (the same fix as the brace-scan test in llm.test.mjs, #53).
+    assert.ok(ms < 10000, `took ${ms.toFixed(0)} ms`);
   });
 });
 
