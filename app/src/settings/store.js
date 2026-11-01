@@ -32,6 +32,7 @@
 // turned those off for data protection (PR #43 review, item 4).
 
 import { kvs as forgeKvs } from '@forge/kvs';
+import { isStorableAccountId } from '../shared/accountId.js';
 import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, SETTINGS_VERSION, normaliseSettings, validateSettings, auditEntry, appendAudit, cleanAudit, changedFields } from '../shared/settings.js';
 
 export const SETTINGS_KEY = 'caresignal-settings';
@@ -166,7 +167,7 @@ export const saveSettings = async ({ kvs = forgeKvs, logger = console, input, re
   }
 
   const at = now().toISOString();
-  const next = { ...valid.settings, revision: current.revision + 1, updatedAt: at, updatedBy: accountId || null };
+  const next = { ...valid.settings, revision: current.revision + 1, updatedAt: at, updatedBy: isStorableAccountId(accountId) ? accountId : null };
   const log = appendAudit(await readAuditStrict({ kvs, logger }), auditEntry({ before: current.settings, after: valid.settings, accountId, at }));
   await kvs.transact().set(SETTINGS_KEY, next).set(AUDIT_KEY, log).execute();
   return { ok: true, settings: valid.settings, revision: next.revision, updatedAt: at, updatedBy: next.updatedBy, audit: log };

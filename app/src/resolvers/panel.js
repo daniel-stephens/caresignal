@@ -49,6 +49,7 @@ import {
   outcomeFromProperty,
 } from '../processing/processIssue.js';
 import { fitProperty } from '../processing/propertySize.js';
+import { checkUncheckedTicket, ALREADY_CHECKED } from '../processing/checkTicket.js';
 
 // The panel states the frontend knows how to show.
 export const STATE = {
@@ -543,12 +544,12 @@ export const createPanelResolvers = ({
 
       if (!(await canEditIssue(requestJira, issueId))) throw panelError(ERROR.NO_PERMISSION);
 
-      const latest = await read(appRequestJira, issueId);
-      if (latest) return { ok: true, view: buildView(latest, { settings }) };
-
-      // The same settings as this call's view (issue #37), so the run and
-      // what the panel shows agree.
-      const result = await processIssue(issueId, { requestJira: appRequestJira, logger, settings });
+      // Steps 4 and 5 live in ../processing/checkTicket.js, shared with
+      // "Check recent tickets" on the admin page (issue #56), so both check
+      // a ticket the same way. The same settings as this call's view (issue
+      // #37), so the run and what the panel shows agree.
+      const result = await checkUncheckedTicket(issueId, { requestJira: appRequestJira, processIssue, logger, settings });
+      if (result.outcome === ALREADY_CHECKED) return { ok: true, view: buildView(result.property, { settings }) };
       if (result.outcome === 'skipped' && result.reason === 'not-service-desk') {
         return { ok: true, view: buildView(null, { state: STATE.NOT_SERVICE_DESK }) };
       }
