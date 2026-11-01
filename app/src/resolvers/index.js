@@ -1,15 +1,19 @@
-// Forge resolver for the CareSignal agent panel (see manifest.yml).
+// Forge resolver for the CareSignal agent panel and the dashboard gadget
+// (see manifest.yml).
 //
-// getPanel, decide and getHistory run every Jira call as the signed-in agent
-// (`asUser()`), so Jira's own permission checks apply. check proves the agent
-// may edit the ticket (as the user) and then runs processIssue as the app,
-// like the issue-created trigger. The logic lives in ./panel.js.
+// getPanel, decide, getHistory, getDashboard and getDashboardMedian run every
+// Jira call as the signed-in user (`asUser()`), so Jira's own permission
+// checks apply. check
+// proves the agent may edit the ticket (as the user) and then runs
+// processIssue as the app, like the issue-created trigger. The logic lives in
+// ./panel.js, ./history.js and ./dashboard.js.
 
 import ResolverModule from '@forge/resolver';
 import api, { assumeTrustedRoute } from '@forge/api';
 import { createPanelResolvers } from './panel.js';
 import { createStatusHandler } from './status.js';
 import { createHistoryResolver } from './history.js';
+import { createDashboardResolver, createDashboardMedianResolver } from './dashboard.js';
 
 // @forge/resolver is CommonJS. The Forge bundler gives us the class as the
 // default import; plain Node (unit tests) gives the module object instead.
@@ -58,6 +62,19 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   resolver.define(
     'getHistory',
     createHistoryResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console })
+  );
+  // The team-lead dashboard gadget (issue #33): aggregate counts only, as
+  // the signed-in user; see ./dashboard.js.
+  resolver.define(
+    'getDashboard',
+    createDashboardResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console })
+  );
+  // The gadget's median time to decision, asked for after the counts have
+  // rendered, so its slower paged search never holds them up (PR #34 review,
+  // item 4). Also as the signed-in user.
+  resolver.define(
+    'getDashboardMedian',
+    createDashboardMedianResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console })
   );
   return resolver;
 };
