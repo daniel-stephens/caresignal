@@ -7,6 +7,50 @@ modules:
       render: native
       title: caresignal
       icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  # Runs detection on every newly created issue. The handler itself skips
+  # anything that is not a Jira Service Management (service_desk) project.
+  #
+  # No trigger `filter` on purpose. Forge supports a filter `expression`, but
+  # it can only read the event payload, and the Forge events reference does
+  # not document whether `event.issue.fields.project.projectTypeKey` is in
+  # it. If it were missing, a filter such as
+  #   event.issue.fields?.project?.projectTypeKey == 'service_desk'
+  # would quietly drop every ticket. The check in the handler costs one REST
+  # call per non-JSM issue, which is the safer choice until it is checked on
+  # a live site (for example in the Forge expressions playground).
+  trigger:
+    - key: caresignal-issue-created
+      function: issue-created
+      events:
+        - avi:jira:created:issue
+  # Indexes the `caresignal` issue property so JQL can search it, e.g.
+  #   caresignalEscalated = "true"
+  #   issue.property[caresignal].escalated = "true"
+  #   caresignalFlagged = "true" AND caresignalStatus = "pending"
+  #   caresignalCategory = "medical"
+  #   caresignalCrisis = "true"
+  # Booleans are stored as the strings "true"/"false" (the index has no
+  # boolean type), so always quote them in JQL.
+  jira:entityProperty:
+    - key: caresignal-issue-property
+      entityType: issue
+      propertyKey: caresignal
+      values:
+        - path: flagged
+          type: string
+          searchAlias: caresignalFlagged
+        - path: escalated
+          type: string
+          searchAlias: caresignalEscalated
+        - path: crisis
+          type: string
+          searchAlias: caresignalCrisis
+        - path: categories
+          type: string
+          searchAlias: caresignalCategory
+        - path: status
+          type: string
+          searchAlias: caresignalStatus
   # Forge LLMs: Atlassian-hosted Claude models, so ticket text stays inside
   # Atlassian. Adding this module is a major version upgrade, so site admins
   # must approve the update on existing installs.
@@ -17,9 +61,22 @@ modules:
   function:
     - key: resolver
       handler: index.handler
+    - key: issue-created
+      handler: index.issueCreatedHandler
 resources:
   - key: main
     path: src/frontend/index.jsx
+permissions:
+  scopes:
+    # Read issue fields, issue properties, edit metadata (the priorities this
+    # issue allows) and existing comments (duplicate-note check).
+    - read:jira-work
+    # Store the issue property, edit the priority, and delete our note if
+    # Jira ever creates it as a public comment.
+    - write:jira-work
+    # Add the internal note through the documented Jira Service Management
+    # endpoint POST /rest/servicedeskapi/request/{id}/comment (public: false).
+    - write:servicedesk-request
 app:
   runtime:
     name: nodejs24.x
