@@ -249,7 +249,7 @@ const SavedReports = ({ projectKey, version }) => {
             <Stack key={r.id} space="space.050">
               <Inline space="space.100" alignBlock="center" shouldWrap>
                 <Text>{savedReportText(r)}</Text>
-                {r.savedBy ? <User accountId={r.savedBy} /> : null}
+                {r.savedBy ? <User accountId={r.savedBy} /> : r.savedByFormer ? <Text>a former user</Text> : null}
               </Inline>
               {r.files.map((f) => (
                 <Stack key={f.kind} space="space.025">

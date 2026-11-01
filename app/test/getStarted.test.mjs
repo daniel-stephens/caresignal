@@ -716,6 +716,30 @@ describe('startBackfill, stopBackfill, resumeBackfill', () => {
     assert.equal(JSON.stringify(result).includes('run-new'), false);
   });
 
+  test('the run state holds no accountId (PR #65 review, round 2)', async () => {
+    const ctx = resolversWith();
+    await ctx.resolvers.startBackfill(req({ projectKey: 'sup' }));
+    const state = ctx.kvs.data[BACKFILL_KEY];
+    assert.equal('startedBy' in state, false);
+    assert.equal(JSON.stringify(state).includes('admin-1'), false);
+    assert.equal('startedBy' in newRunState({ runId: 'r', projectKey: 'SUP', accountId: 'admin-1', now: NOW() }), false);
+  });
+
+  test('a run saved by #56 with startedBy loses it at its next save', async () => {
+    const ctx = setup({ list: tickets(2) });
+    seed(ctx.kvs, { startedBy: 'admin-1' });
+    await drive(ctx);
+    const state = ctx.kvs.data[BACKFILL_KEY];
+    assert.equal(state.status, BACKFILL_STATUS.DONE);
+    assert.equal('startedBy' in state, false);
+    assert.equal(JSON.stringify(state).includes('admin-1'), false);
+  });
+
+  test('the README lists the run state among the KVS records', () => {
+    const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+    assert.match(readme, /`caresignal-backfill`\): the project key, the search and its cursor/);
+  });
+
   test('refuses a bad key, an unknown project and a project that is not a service project', async () => {
     let ctx = resolversWith();
     assert.equal((await ctx.resolvers.startBackfill(req({ projectKey: 'not a key!' }))).error.code, GET_STARTED_ERROR.BAD_PROJECT);

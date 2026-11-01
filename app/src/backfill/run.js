@@ -200,6 +200,8 @@ export const readTimeZone = async (requestJira, { rethrow = () => false } = {}) 
 };
 
 /** A new run's state. */
+// `accountId` is accepted for older callers and ignored: see storedRunState.
+// eslint-disable-next-line no-unused-vars
 export const newRunState = ({ runId, projectKey, accountId, now, estimate = null, timeZone = null }) => {
   const zone = validTimeZone(timeZone);
   const since = windowStart(now, zone);
@@ -229,11 +231,26 @@ export const newRunState = ({ runId, projectKey, accountId, now, estimate = null
     resolved: 0,
     failed: 0,
     actionErrors: 0,
+    // Who started the run is not stored (PR #65 review, round 2): nothing
+    // reads it, and an accountId here would be personal data to report and
+    // erase. See storedRunState below.
     startedAt: now.toISOString(),
-    startedBy: accountId || null,
     updatedAt: now.toISOString(),
     finishedAt: null,
   };
+};
+
+/**
+ * The run state as it is stored: without `startedBy`. Runs saved by the #56
+ * build held the accountId of the admin who started them there; every write
+ * goes through this, so the next save of such a run drops it. Nothing ever
+ * read it.
+ */
+export const storedRunState = (state) => {
+  if (!state || typeof state !== 'object') return state;
+  // eslint-disable-next-line no-unused-vars
+  const { startedBy, ...rest } = state;
+  return rest;
 };
 
 const count = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
@@ -364,11 +381,11 @@ export const createBackfillWorker = ({
       const ending = typeof changes.status === 'string' && changes.status !== BACKFILL_STATUS.RUNNING;
       const stopped = !ending && (await stopRequested());
       state = { ...latest, ...changes, ...(stopped ? STOPPED_FIELDS : {}), updatedAt: now().toISOString() };
-      await kvs.set(BACKFILL_KEY, state);
+      await kvs.set(BACKFILL_KEY, storedRunState(state));
       if (ending || stopped) return false;
       if (await stopRequested()) {
         state = { ...state, ...STOPPED_FIELDS, updatedAt: now().toISOString() };
-        await kvs.set(BACKFILL_KEY, state);
+        await kvs.set(BACKFILL_KEY, storedRunState(state));
         return false;
       }
       return true;
@@ -432,12 +449,15 @@ export const createBackfillWorker = ({
         logger.error(`CareSignal backfill: queueing the next step failed: ${errorSummary(error)}`);
         const latest = await kvs.get(BACKFILL_KEY);
         if (isCurrent(latest, runId, next)) {
-          await kvs.set(BACKFILL_KEY, {
-            ...latest,
-            status: BACKFILL_STATUS.FAILED,
-            reason: BACKFILL_REASON.QUEUE,
-            updatedAt: now().toISOString(),
-          });
+          await kvs.set(
+            BACKFILL_KEY,
+            storedRunState({
+              ...latest,
+              status: BACKFILL_STATUS.FAILED,
+              reason: BACKFILL_REASON.QUEUE,
+              updatedAt: now().toISOString(),
+            })
+          );
         }
       }
       return undefined;
