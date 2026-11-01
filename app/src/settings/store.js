@@ -33,7 +33,7 @@
 
 import { kvs as forgeKvs } from '@forge/kvs';
 import { isStorableAccountId } from '../shared/accountId.js';
-import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, SETTINGS_VERSION, normaliseSettings, validateSettings, auditEntry, appendAudit, cleanAudit, changedFields } from '../shared/settings.js';
+import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, SETTINGS_VERSION, normaliseSettings, isRetentionYears, validateSettings, auditEntry, appendAudit, cleanAudit, changedFields } from '../shared/settings.js';
 
 export const SETTINGS_KEY = 'caresignal-settings';
 export const AUDIT_KEY = 'caresignal-settings-audit';
@@ -77,6 +77,18 @@ export const readSettings = async ({ kvs = forgeKvs, logger = console } = {}) =>
     updatedBy: found && typeof stored.updatedBy === 'string' ? stored.updatedBy : null,
     source: !found ? 'default' : migratedFrom !== undefined ? 'migrated' : 'stored',
     newer: found && typeof stored.version === 'number' && stored.version > SETTINGS_VERSION,
+    // How the audit log retention (issue #55) was read: 'none' (nothing
+    // stored), 'absent' (stored before #55, so the default applies),
+    // 'valid', or 'invalid' (a value this version does not accept, which
+    // `settings` replaced with the default). The retention purge deletes
+    // only for 'none', 'absent' and 'valid'.
+    retention: !found
+      ? 'none'
+      : !Object.hasOwn(stored, 'auditRetentionYears')
+        ? 'absent'
+        : isRetentionYears(stored.auditRetentionYears)
+          ? 'valid'
+          : 'invalid',
   };
 };
 

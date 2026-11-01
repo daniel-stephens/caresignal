@@ -24,6 +24,7 @@ import { processComment } from '../src/processing/processComment.js';
 import { createPanelResolvers, revisionOf } from '../src/resolvers/panel.js';
 import { createSettingsResolvers } from '../src/resolvers/settings.js';
 import { createReportResolvers } from '../src/resolvers/report.js';
+import { readSettings as readStoredSettings, SETTINGS_KEY } from '../src/settings/store.js';
 import { createSnapshotStore, buildSnapshotFiles, sealCsv, verifyCsv, DRAFT_PREFIX } from '../src/report/snapshot.js';
 import { saveResultText, savedReportText, hashText, savedWhoText } from '../src/frontend/reportView.js';
 import { createHandler } from '../src/trigger.js';
@@ -543,6 +544,26 @@ describe('decision events from the panel', () => {
     assert.equal(kvs.calls.filter((c) => c[0] === 'entity.set').length, writes);
   });
 
+  test('a dismissal re-opened by a comment is rebuilt from history, with the id decide used (review 2, item 3)', async () => {
+    const kvs = fakeKvs();
+    const jira = panelJira();
+    jira.state.property = {
+      ...jira.state.property,
+      status: 'pending',
+      history: [
+        { status: 'dismissed', decidedBy: 'agent-1', decidedAt: '2026-11-01T09:00:00.000Z', reopenedAt: '2026-11-01T09:30:00.000Z', commentId: '501' },
+        { status: 'dismissed', decidedBy: null, decidedAt: null, reopenedAt: 'x', commentId: '502' },
+      ],
+    };
+    const panel = createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
+    await panel.getPanel(req());
+    const events = storedEvents(kvs);
+    assert.deepEqual(events.map((e) => [e.decision, e.previous, e.by, e.at]), [['dismissed', 'unknown', 'agent-1', '2026-11-01T09:00:00.000Z']]);
+    assert.equal(events[0].id, decisionEvent({ issueId: '10001', decision: 'dismissed', previous: 'pending', by: 'agent-1', at: '2026-11-01T09:00:00.000Z' }).id);
+    await panel.getPanel(req());
+    assert.equal(storedEvents(kvs).length, 1);
+  });
+
   test('a decision written normally is not logged a second time by the panel', async () => {
     const kvs = fakeKvs();
     const jira = panelJira();
@@ -685,6 +706,43 @@ describe('retention purge', () => {
     await runPurgeStep({ kvs, now, logger: quiet(), readSettings: stored(1), enqueue: async () => {} });
     assert.equal(kvs.table(AUDIT_ENTITY).size, 0);
     assert.equal(kvs.table(SNAPSHOT_ENTITY).size, 0);
+  });
+
+  test('the cutoff never rolls 29 February forward to 1 March (review 2, item 2)', () => {
+    const leapDay = new Date('2028-02-29T10:00:00.000Z');
+    assert.equal(retentionCutoff(leapDay, 1), '2027-02-28T10:00:00.000Z');
+    assert.equal(retentionCutoff(leapDay, 30), '1998-02-28T10:00:00.000Z');
+    assert.equal(retentionCutoff(leapDay, 4), '2024-02-29T10:00:00.000Z');
+    assert.equal(retentionCutoff(new Date('2028-03-01T00:00:00.000Z'), 1), '2027-03-01T00:00:00.000Z');
+    // An event written on 1 March 2027 is not a year old on 29 February 2028: kept.
+    assert.ok('2027-03-01T09:00:00.000Z' >= retentionCutoff(leapDay, 1));
+  });
+
+  test('purges only on a retention it really read: skips newer settings and invalid values (review 2, item 1)', async () => {
+    const now = () => new Date('2026-11-01T00:00:00.000Z');
+    const run = async (stored) => {
+      const kvs = fakeKvs();
+      if (stored !== undefined) await kvs.set(SETTINGS_KEY, stored);
+      kvs.table(AUDIT_ENTITY).set('eight-years', { at: '2018-11-01T00:00:00.000Z' });
+      const logger = quiet();
+      const result = await runPurgeStep({ kvs, now, logger, readSettings: () => readStoredSettings({ kvs, logger: quiet() }), enqueue: async () => {} });
+      return { result, left: kvs.table(AUDIT_ENTITY).size, lines: logger.lines };
+    };
+    // A newer CareSignal stored 40 years, then the app was rolled back.
+    const newer = await run({ version: 99, auditRetentionYears: 40 });
+    assert.deepEqual(newer.result, { skipped: true, reason: 'newer-settings' });
+    assert.equal(newer.left, 1);
+    assert.ok(newer.lines.includes('CareSignal audit: retention purge skipped=1 (newer-settings)'));
+    // A broken value (a string) is not read as 6 years.
+    const broken = await run({ version: DEFAULT_SETTINGS.version, auditRetentionYears: '10' });
+    assert.deepEqual(broken.result, { skipped: true, reason: 'invalid-retention' });
+    assert.equal(broken.left, 1);
+    assert.ok(broken.lines.includes('CareSignal audit: retention purge skipped=1 (invalid-retention)'));
+    // Nothing stored, stored before #55 (no field), or a valid value: purges.
+    assert.equal((await run(undefined)).left, 0);
+    assert.equal((await run({ version: DEFAULT_SETTINGS.version, preset: 'water' })).left, 0);
+    assert.equal((await run({ version: DEFAULT_SETTINGS.version, auditRetentionYears: 7 })).left, 0);
+    assert.equal((await run({ version: DEFAULT_SETTINGS.version, auditRetentionYears: 10 })).left, 1);
   });
 
   test('nothing is deleted when the settings cannot be read', async () => {

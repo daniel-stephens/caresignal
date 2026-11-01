@@ -115,7 +115,12 @@ export const createAuditWriter =
 /** The retention cutoff: `now` minus `years`, as an ISO time. */
 export const retentionCutoff = (now, years) => {
   const cutoff = new Date(now.getTime());
+  const month = cutoff.getUTCMonth();
   cutoff.setUTCFullYear(cutoff.getUTCFullYear() - years);
+  // 29 February in a year without one would roll forward to 1 March and
+  // delete entries up to a day younger than the retention. Clamp back to
+  // 28 February instead (setUTCDate(0) is the last day of the month before).
+  if (cutoff.getUTCMonth() !== month) cutoff.setUTCDate(0);
   return cutoff.toISOString();
 };
 
@@ -197,6 +202,17 @@ export const runPurgeStep = async ({ kvs = forgeKvs, logger = console, readSetti
   if (!current || current.source === 'fallback' || !current.settings) {
     logger.error('CareSignal audit: settings could not be read; retention purge skipped');
     return { skipped: true };
+  }
+  // Delete only on a retention we actually read: nothing stored (the
+  // default), stored before #55 (the default), or a valid stored value.
+  // Settings from a newer CareSignal (a rollback) or a value this version
+  // does not accept would otherwise be read as the default 6 years, which
+  // could be shorter than what the admin chose. Deleting is not undoable,
+  // so skip and log it as a count.
+  const reason = current.newer ? 'newer-settings' : current.retention === 'invalid' ? 'invalid-retention' : null;
+  if (reason) {
+    logger.warn(`CareSignal audit: retention purge skipped=1 (${reason})`);
+    return { skipped: true, reason };
   }
   const result = await purgeExpired({ kvs, logger, now, clock, budgetMs, years: current.settings.auditRetentionYears });
   // Done, or stuck on keys that cannot be deleted right now (a queue

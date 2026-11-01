@@ -417,10 +417,21 @@ export const createPanelResolvers = ({
   // does not include the status before the decision, so it can be rebuilt
   // from decidedBy/decidedAt (with previous "unknown"): when the original
   // is there, this is one read and nothing is written. Never throws.
+  // A dismissal that a customer comment later re-opened is no longer at the
+  // top level: processComment moved its decidedBy/decidedAt into `history`
+  // (status 'dismissed'). Those are rebuilt the same way, with the same ids
+  // `decide` used, so a lost event is still repaired after a re-open.
   const ensureDecisionEvent = async (issueId, property) => {
-    if (!property || !DECIDED_STATUSES.includes(property.status) || !property.decidedBy || !property.decidedAt) return;
+    if (!property) return;
+    const decided = (entry) =>
+      entry && DECIDED_STATUSES.includes(entry.status) && typeof entry.decidedBy === 'string' && entry.decidedBy && typeof entry.decidedAt === 'string' && entry.decidedAt;
+    const entries = [
+      ...(Array.isArray(property.history) ? property.history.filter((h) => decided(h) && h.status === 'dismissed') : []),
+      ...(decided(property) ? [property] : []),
+    ];
+    if (entries.length === 0) return;
     await audit(
-      decisionEvent({ issueId, decision: property.status, previous: 'unknown', by: property.decidedBy, at: property.decidedAt }),
+      entries.map((e) => decisionEvent({ issueId, decision: e.status, previous: 'unknown', by: e.decidedBy, at: e.decidedAt })),
       { checkFirst: true }
     );
   };
