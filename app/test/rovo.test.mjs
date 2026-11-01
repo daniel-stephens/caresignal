@@ -401,12 +401,37 @@ describe('refusals and failures', () => {
     }
   });
 
-  test('a 400 on the one count with a project set is unknown-project too', async () => {
+  test('when the project lookup fails, a 400 on the one count with a project set is unknown-project', async () => {
     const jira = fakeJira({ project: () => response(500, null), defaultCount: { fail: 400 } });
     const actions = actionsFor(jira);
     assert.equal((await actions.getCategoryStats({ category: 'medical', projectKey: 'ES' })).error, 'unknown-project');
     assert.equal((await actions.getReviewBacklog({ projectKey: 'ES' })).error, 'unknown-project');
     assert.equal((await actions.getOverview({ projectKey: 'ES' })).error, 'unknown-project');
+  });
+
+  test('when the project lookup finds the project, a 400 on the one count is a failed figure, not unknown-project', async () => {
+    const decidedAt = new Date(NOW - 2 * DAY).toISOString();
+    const jira = fakeJira({
+      counts: { [q['category:medical']]: { fail: 400 }, [q.waiting]: { fail: 400 } },
+      defaultCount: 3,
+      search: () =>
+        response(200, {
+          issues: [leakyIssue('ES-1', new Date(NOW - 3 * DAY).toISOString(), { status: 'confirmed', decidedAt })],
+          isLast: true,
+        }),
+    });
+    const actions = actionsFor(jira);
+
+    const stats = await actions.getCategoryStats({ category: 'medical', projectKey: 'ES' });
+    assert.equal(stats.ok, true);
+    assert.equal(stats.figures.flagged, UNAVAILABLE);
+    assert.notEqual(stats.figures.medianTimeToDecision, UNAVAILABLE);
+    assert.equal(stats.figures.decidedTicketsInMedian, 1);
+
+    const backlog = await actions.getReviewBacklog({ projectKey: 'ES' });
+    assert.equal(backlog.ok, true);
+    assert.equal(backlog.figures.waitingForReview, UNAVAILABLE);
+    assert.equal(backlog.figures.oldestWaiting.key, 'ES-1');
   });
 
   test('a failed query gives "couldn\'t get this figure", never a number; the rest still come back', async () => {

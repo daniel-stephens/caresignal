@@ -249,8 +249,15 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
   const { count, projectFound, oldest, decision } = createDashboardQueries(deps);
 
   // Is the project there for this person? Same rule as the gadget: a 404 or
-  // 403 means no, and nothing is counted.
-  const unknownProject = async (projectKey) => projectKey !== '' && (await projectFound(projectKey)) === false;
+  // 403 means no, and nothing is counted. Resolves to true (found), false
+  // (unknown) or null (no project set, or the lookup itself failed).
+  const lookUpProject = async (projectKey) => (projectKey === '' ? null : projectFound(projectKey));
+
+  // A 400 on the one count reads as "unknown project" only when a project is
+  // set and the lookup could not say either way. Once the lookup has found
+  // the project, a 400 is just a failed figure (UNAVAILABLE), and the other
+  // figures still come back.
+  const countSaysUnknown = (projectKey, found, result) => projectKey !== '' && found === null && result.status === 400;
 
   const getOverview = async (payload) => {
     const { config, period, error } = readScope(payload);
@@ -286,14 +293,15 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
     if (!category) return refuse('bad-category');
     const { config, period, error } = readScope(payload);
     if (error) return error;
-    if (await unknownProject(config.projectKey)) return refuse('unknown-project', config.projectKey);
+    const found = await lookUpProject(config.projectKey);
+    if (found === false) return refuse('unknown-project', config.projectKey);
     const [flagged, decided] = await Promise.all([
       count(`category:${category}`, countQueries(config)[`category:${category}`]),
       decision(config, category),
     ]);
-    // A 400 with a project set: the project is unknown to this person, the
-    // gadget's "every count a 400" rule with one count.
-    if (config.projectKey !== '' && flagged.status === 400) return refuse('unknown-project', config.projectKey);
+    // The lookup failed and the one count is a 400: the project is unknown
+    // to this person, the gadget's "every count a 400" rule with one count.
+    if (countSaysUnknown(config.projectKey, found, flagged)) return refuse('unknown-project', config.projectKey);
     let medianTimeToDecision;
     if (!decided) medianTimeToDecision = UNAVAILABLE;
     else if (decided.sample === 0) medianTimeToDecision = 'no decided tickets in this period';
@@ -316,12 +324,13 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
     // The window is fixed (WAITING_DAYS), so a period is not read.
     const { config, error } = readScope(payload, { withPeriod: false });
     if (error) return error;
-    if (await unknownProject(config.projectKey)) return refuse('unknown-project', config.projectKey);
+    const found = await lookUpProject(config.projectKey);
+    if (found === false) return refuse('unknown-project', config.projectKey);
     const [waiting, oldestTicket] = await Promise.all([
       count('waiting', countQueries(config).waiting),
       oldest(config),
     ]);
-    if (config.projectKey !== '' && waiting.status === 400) return refuse('unknown-project', config.projectKey);
+    if (countSaysUnknown(config.projectKey, found, waiting)) return refuse('unknown-project', config.projectKey);
     // As in the gadget, the oldest ticket counts only when the count says
     // something is waiting (a count of 0 wins). The age is worded like the
     // gadget's: "created 12 days ago".
