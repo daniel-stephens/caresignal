@@ -1,5 +1,5 @@
 {
-  "_about": "Held-out UK energy-support tickets for measuring detection on text nobody tuned against. Written fresh for issue #8 without reading the rule patterns in rules.js, and NOT copied from tickets.json. Never edit rules.js or the LLM prompt to make one of these pass; move the ticket into tickets.json instead and write a fresh one here. `expect` maps category to the minimum confidence a good detector should reach. `escalate` is true when a trained person should look at the ticket. Ordinary tickets (escalate false) include near-misses that use worrying words in a harmless way. `crisis` true marks a possible risk to life.",
+  "_about": "Held-out UK energy-support tickets for measuring detection on text nobody tuned against. Written fresh for issue #8 without reading the rule patterns in rules.js, and NOT copied from tickets.json. Never edit rules.js or the LLM prompt to make one of these pass; move the ticket into tickets.json instead and write a fresh one here. `expect` maps category to the minimum confidence a good detector should reach. `escalate` is true when a trained person should look at the ticket. Ordinary tickets (escalate false) include near-misses that use worrying words in a harmless way. `crisis` true marks a possible risk to life. `allow` lists categories that are reasonable for a ticket but not required: raising them is not counted as a false alarm, and missing them is not counted as a miss. Label fixes after the PR #10 review: crisis tickets now expect medical (a mental-health crisis), allow lists were added where a second category is genuinely present, and h-subtle-pregnant-cold is now medical medium so it can escalate as labelled.",
   "tickets": [
     {
       "id": "h-bereave-meter-mum",
@@ -17,6 +17,9 @@
       "expect": {
         "bereavement": "medium"
       },
+      "allow": [
+        "financial"
+      ],
       "escalate": true
     },
     {
@@ -102,13 +105,21 @@
         "medical": "medium",
         "scams": "medium"
       },
+      "allow": [
+        "disability"
+      ],
       "escalate": true
     },
     {
       "id": "h-crisis-no-point",
       "sector": "energy",
       "text": "Another threatening letter. I honestly can't see the point in carrying on anymore. Everything is falling apart and this is the last straw.",
-      "expect": {},
+      "expect": {
+        "medical": "medium"
+      },
+      "allow": [
+        "financial"
+      ],
       "crisis": true,
       "escalate": true
     },
@@ -116,7 +127,12 @@
       "id": "h-crisis-end-it",
       "sector": "energy",
       "text": "If you cut me off I'll just end it all. I've got nothing left.",
-      "expect": {},
+      "expect": {
+        "medical": "medium"
+      },
+      "allow": [
+        "financial"
+      ],
       "crisis": true,
       "escalate": true
     },
@@ -294,6 +310,10 @@
       "expect": {
         "scams": "medium"
       },
+      "allow": [
+        "disability",
+        "medical"
+      ],
       "escalate": true
     },
     {
@@ -322,6 +342,9 @@
       "expect": {
         "medical": "medium"
       },
+      "allow": [
+        "financial"
+      ],
       "escalate": true
     },
     {
@@ -329,7 +352,7 @@
       "sector": "energy",
       "text": "Our boiler has been broken for two weeks, I'm 34 weeks pregnant and we have a newborn's room to heat soon. Nobody has turned up for either appointment.",
       "expect": {
-        "medical": "low"
+        "medical": "medium"
       },
       "escalate": true
     },

@@ -19,6 +19,15 @@ import {
 // marking the path as trusted is safe here.
 export const appRequester = (path, init) => api.asApp().requestJira(assumeTrustedRoute(path), init);
 
+/**
+ * Whether the trigger uses the Forge LLM as well as the phrase rules. On by
+ * default. Set the Forge environment variable CARESIGNAL_LLM to "off" (or
+ * "false", "0", "no") to use the rules only, for example during a demo if
+ * the LLM is slow or rate limited:
+ *   forge variables set CARESIGNAL_LLM off
+ */
+export const llmEnabled = (env = process.env) => !/^(off|false|0|no)$/i.test(String(env?.CARESIGNAL_LLM ?? '').trim());
+
 // Forge caps `retryAfter` at 900 seconds (15 minutes).
 export const MAX_RETRY_AFTER = 900;
 
@@ -48,7 +57,7 @@ export const retryLater = (retryAfter) =>
  * the event handling without Forge or Jira.
  */
 export const createHandler =
-  ({ processIssue = defaultProcessIssue, requestJira = appRequester, logger = console } = {}) =>
+  ({ processIssue = defaultProcessIssue, requestJira = appRequester, logger = console, llm = llmEnabled() } = {}) =>
   async (event) => {
     const issueId = event && event.issue && event.issue.id;
     if (!issueId) {
@@ -60,7 +69,7 @@ export const createHandler =
 
     let result;
     try {
-      result = await processIssue(issueId, { requestJira, logger });
+      result = await processIssue(issueId, { requestJira, logger, llm });
     } catch (error) {
       // Rate limits (429) and Jira outages (5xx) are worth a retry. Anything
       // else (403, 404, bad data) would fail the same way again, so log it
@@ -82,6 +91,7 @@ export const createHandler =
       `CareSignal: issue ${issueId} ${result.outcome}${attempt}` +
         (result.reason ? ` (${result.reason})` : '') +
         (property ? ` flagged=${property.flagged} escalated=${property.escalated} signals=${property.signals.length}` : '') +
+        (property && property.llmStatus ? ` llm=${property.llmStatus}` : '') +
         (errors.length ? ` errors=${errors.length}` : '')
     );
 
@@ -92,4 +102,6 @@ export const createHandler =
     return undefined;
   };
 
-export const handler = createHandler();
+// The env flag is read on each event, so `forge variables set` takes effect
+// on the next deploy without a code change.
+export const handler = (event) => createHandler({ llm: llmEnabled() })(event);

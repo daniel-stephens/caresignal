@@ -3,6 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { detectSignals, shouldEscalate, hasCrisis } from '../src/detection/rules.js';
+import { combineSignals } from '../src/detection/combine.js';
 import {
   processIssue,
   priorityIndex,
@@ -15,7 +16,9 @@ import {
   NOTE_MARKER,
   COMMENT_NOT_INTERNAL,
   PROPERTY_KEY,
+  llmTimeBudget,
 } from '../src/processing/processIssue.js';
+import { DEFAULT_TIMEOUT_MS } from '../src/detection/llm.js';
 
 // --- Fake Jira --------------------------------------------------------------
 
@@ -219,7 +222,7 @@ describe('processIssue', () => {
     assert.deepEqual(result.errors, []);
 
     const prop = jira.state.property;
-    assert.equal(prop.version, 2);
+    assert.equal(prop.version, 3);
     assert.equal(prop.flagged, 'true');
     assert.equal(prop.escalated, 'true');
     assert.equal(prop.crisis, 'false');
@@ -231,9 +234,12 @@ describe('processIssue', () => {
     assert.equal(prop.noteCommentId, '20000');
     assert.equal(prop.noteError, null);
 
-    // Signals are stored exactly as the detector returned them.
+    // Signals are stored exactly as the detector returned them, tagged with
+    // their source. The LLM is off unless the caller asks for it.
     const text = 'Help with my bill\nMy husband passed away last week and I cannot pay the bill.';
-    assert.deepEqual(prop.signals, detectSignals(text));
+    assert.deepEqual(prop.signals, combineSignals(detectSignals(text), []));
+    assert.equal(prop.llmStatus, 'off');
+    assert.equal(prop.llmError, null);
 
     // Priority comes from editmeta, then is raised to High.
     assert.equal(callsTo(jira, 'GET', /\/editmeta$/).length, 1);
@@ -410,7 +416,7 @@ describe('processIssue', () => {
     await run(jira);
     assert.equal(callsTo(jira, 'GET', /\/editmeta$/).length, 0);
     assert.equal(jira.state.property.priorityChecked, true);
-    assert.equal(jira.state.property.version, 2);
+    assert.equal(jira.state.property.version, 3);
   });
 
   test('a transient priority failure leaves priorityChecked false so a retry tries again', async () => {
@@ -571,5 +577,87 @@ describe('processIssue', () => {
     assert.equal(isTrue(true), true);
     assert.equal(isTrue('false'), false);
     assert.equal(isTrue(undefined), false);
+  });
+});
+
+// --- LLM wiring ---------------------------------------------------------------
+
+describe('processIssue with the Forge LLM', () => {
+  const llmClient = (signals, seen = []) => ({
+    chat: async (prompt) => {
+      seen.push(prompt);
+      return { choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ signals }) } }] };
+    },
+  });
+  const runWith = (jira, options) =>
+    processIssue('10001', { requestJira: jira.requestJira, logger: quietLogger(), now: NOW, ...options });
+
+  test('stores merged signals with their source and llmStatus "ok"', async () => {
+    const jira = fakeJira();
+    const client = llmClient([{ category: 'disability', confidence: 'medium', crisis: false, evidence: ['passed away last week'] }]);
+    const result = await runWith(jira, { llm: { client } });
+    const prop = jira.state.property;
+    assert.equal(result.outcome, 'stored');
+    assert.equal(prop.llmStatus, 'ok');
+    assert.equal(prop.llmError, null);
+    assert.ok(prop.signals.some((s) => s.category === 'disability' && s.source === 'llm'));
+    assert.ok(prop.signals.some((s) => s.category === 'bereavement' && s.source === 'rules'));
+    assert.ok(prop.categories.includes('disability'));
+  });
+
+  test('a failing LLM falls back to the rules and records why', async () => {
+    const jira = fakeJira();
+    const logger = quietLogger();
+    const client = {
+      chat: async () => {
+        throw Object.assign(new Error('raw body with ticket text'), { status: 429 });
+      },
+    };
+    await processIssue('10001', { requestJira: jira.requestJira, logger, now: NOW, llm: { client } });
+    const prop = jira.state.property;
+    assert.equal(prop.llmStatus, 'failed');
+    assert.equal(prop.llmError, 'rate-limited');
+    assert.ok(prop.signals.length > 0);
+    assert.ok(prop.signals.every((s) => s.source === 'rules'));
+    assert.ok(!JSON.stringify(logger.lines).includes('ticket text'));
+  });
+
+  test('the LLM only gets the time left in the budget', async () => {
+    let t = 1000000;
+    const client = { chat: () => new Promise(() => {}) };
+    const jira = fakeJira();
+    // Each Jira call "takes" 5 s on the injected clock.
+    const requestJira = async (path, init) => {
+      t += 5000;
+      return jira.requestJira(path, init);
+    };
+    const start = Date.now();
+    const result = await processIssue('10001', { requestJira, logger: quietLogger(), now: NOW, clock: () => t, llm: { client, timeoutMs: 8000 } });
+    // Two Jira calls (issue + property) used 10 s of the 20 s budget and 8 s
+    // are kept for the calls after detection, so the LLM got only 2 s.
+    const took = Date.now() - start;
+    assert.equal(result.property.llmStatus, 'failed');
+    assert.equal(result.property.llmError, 'timeout');
+    assert.ok(took < 4000, `took ${took} ms`);
+  });
+
+  test('with no time left the LLM is skipped and not called', async () => {
+    let t = 0;
+    const seen = [];
+    const jira = fakeJira();
+    const requestJira = async (path, init) => {
+      t += 7000;
+      return jira.requestJira(path, init);
+    };
+    await processIssue('10001', { requestJira, logger: quietLogger(), now: NOW, clock: () => t, llm: { client: llmClient([], seen) } });
+    assert.equal(seen.length, 0);
+    assert.equal(jira.state.property.llmStatus, 'skipped');
+    assert.ok(jira.state.property.signals.length > 0);
+  });
+
+  test('llmTimeBudget caps the LLM at the default timeout', () => {
+    assert.equal(llmTimeBudget(0, 0), DEFAULT_TIMEOUT_MS);
+    assert.equal(llmTimeBudget(0, 10500), 1500);
+    assert.equal(llmTimeBudget(0, 10501), 0);
   });
 });

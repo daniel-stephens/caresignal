@@ -36,3 +36,12 @@ Other useful searches:
 Tickets created before the app was installed have no property. Use **Check this ticket** in the CareSignal panel to process them.
 
 Verified on caresignal-dev on 2026-11-01. Test ticket ES-1 (bereavement, medical and financial) was flagged and its priority raised to High. It got an internal note (`jsdPublic: false`, no public comments) and appeared in the Priority Care queue.
+
+## LLM settings
+
+Detection uses the phrase rules plus a Forge LLM (Atlassian-hosted Claude). Two Forge environment variables control it:
+
+- `CARESIGNAL_LLM`: set to `off` to use the phrase rules only (for example `forge variables set CARESIGNAL_LLM off`). The LLM is on by default.
+- `CARESIGNAL_LLM_MODEL`: the model id. The default is `claude-haiku-4-5-20251001`. If the model is retired or unknown, CareSignal picks an active model from the Forge LLM model list.
+
+If the LLM fails, times out (8 s at most) or is rate limited, the ticket is handled by the phrase rules alone. The stored `caresignal` property records this in `llmStatus` and `llmError`.

@@ -18,7 +18,9 @@
 // built here encodes its dynamic parts with encodeURIComponent, which is why
 // the trigger adapter can safely wrap paths with `assumeTrustedRoute`.
 
-import { detectSignals, shouldEscalate, hasCrisis } from '../detection/rules.js';
+import { shouldEscalate, hasCrisis } from '../detection/rules.js';
+import { detect } from '../detection/index.js';
+import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { adfToText } from './adf.js';
 
 // Issue property key. The `jira:entityProperty` module in manifest.yml indexes
@@ -27,7 +29,8 @@ export const PROPERTY_KEY = 'caresignal';
 
 // Bump when the stored shape changes so readers can migrate old values.
 // v2 added `crisis`, `priorityChecked` and `noteError`.
-export const PROPERTY_VERSION = 2;
+// v3 added `llmStatus`, `llmError` and a `source` on each signal.
+export const PROPERTY_VERSION = 3;
 
 // Statuses that mean a person has already made a decision. Re-processing must
 // never overwrite these.
@@ -67,6 +70,27 @@ export const isTrue = (value) => value === true || value === 'true';
 const FIELDS = ['summary', 'description', 'priority', 'project', 'reporter'];
 
 const defaultLogger = console;
+
+// Time budget. A Forge function (this includes the product-event trigger) is
+// stopped after 25 s (Forge invocation limits, checked Oct 31, 2026). We aim
+// to finish within TIME_BUDGET_MS so a cold start or slow log flush still
+// fits, and keep RESERVE_AFTER_LLM_MS for the Jira calls that come after
+// detection (property, edit metadata, priority, comments, note, property).
+// The LLM gets whatever is left, at most DEFAULT_TIMEOUT_MS (8 s). With less
+// than MIN_LLM_MS left, the LLM is skipped and the rules are used on their own.
+export const TIME_BUDGET_MS = 20000;
+export const RESERVE_AFTER_LLM_MS = 8000;
+export const MIN_LLM_MS = 1500;
+
+/**
+ * How long the LLM may take, given when processing started. Returns 0 when
+ * there is not enough time left to make a call worth it.
+ */
+export const llmTimeBudget = (startedMs, nowMs, maxMs = DEFAULT_TIMEOUT_MS) => {
+  const left = startedMs + TIME_BUDGET_MS - RESERVE_AFTER_LLM_MS - nowMs;
+  const allowed = Math.min(maxMs, left);
+  return allowed >= MIN_LLM_MS ? allowed : 0;
+};
 
 // Default wait (seconds) when Jira asks us to slow down but gives no
 // Retry-After header.
@@ -342,6 +366,12 @@ const writeProperty = async (requestJira, issueId, value) => {
  *        Pass `asApp()` from a trigger, `asUser()` from a resolver.
  * @param {object} [options.logger]       Defaults to console.
  * @param {Function} [options.now]        Returns a Date; injectable for tests.
+ * @param {boolean|object} [options.llm]  false (default): phrase rules only.
+ *        true: rules + Forge LLM. An object: rules + LLM with these options
+ *        for detectWithLlm (for example { client } in tests). The LLM gets
+ *        the time left in the budget (see llmTimeBudget), and any failure
+ *        falls back to the rules only.
+ * @param {Function} [options.clock]      Returns ms (Date.now); for tests.
  *
  * @returns {Promise<object>} { outcome, reason?, property?, errors[] } where
  *   outcome is 'stored' or 'skipped'. Each error is
@@ -354,8 +384,11 @@ const writeProperty = async (requestJira, issueId, value) => {
  *     escalated: "true" | "false",      // any medium/high signal
  *     crisis: "true" | "false",         // any signal marks a risk to life
  *     categories: ["medical", ...],
- *     signals: [...],                   // exactly as detectSignals returned
- *                                       // them (evidence snippets only)
+ *     signals: [...],                   // merged rule + LLM signals, each with
+ *                                       // `source` (rules/llm/both); evidence
+ *                                       // snippets only, never the full text
+ *     llmStatus: "off" | "ok" | "failed" | "skipped",  // skipped: no time left
+ *     llmError: string | null,          // short code when llmStatus is failed
  *     status: "pending" | "clear" | "confirmed" | "dismissed",
  *     detectedAt: ISO timestamp,
  *     priorityChecked: boolean,         // we made our one priority decision;
@@ -377,7 +410,8 @@ const writeProperty = async (requestJira, issueId, value) => {
  * If a person already confirmed or dismissed the signals, nothing is changed.
  */
 export const processIssue = async (issueId, options = {}) => {
-  const { requestJira, logger = defaultLogger, now = () => new Date() } = options;
+  const { requestJira, logger = defaultLogger, now = () => new Date(), llm = false, clock = Date.now } = options;
+  const startedMs = clock();
   if (typeof requestJira !== 'function') throw new TypeError('processIssue needs options.requestJira');
   if (issueId == null || issueId === '') throw new TypeError('processIssue needs an issue id');
 
@@ -400,7 +434,18 @@ export const processIssue = async (issueId, options = {}) => {
 
   // 4. Detect. The text only lives in memory; we store evidence snippets.
   const text = [fields.summary || '', adfToText(fields.description)].filter(Boolean).join('\n');
-  const signals = detectSignals(text);
+  //    The LLM (when on) gets only the time left in the budget.
+  let llmOption = false;
+  let llmStatus = 'off';
+  if (llm) {
+    const base = llm === true ? {} : llm;
+    const timeoutMs = llmTimeBudget(startedMs, clock(), base.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
+    else llmStatus = 'skipped';
+  }
+  const detection = await detect(text, { llm: llmOption, log: logger });
+  const signals = detection.signals;
+  if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;
   const escalated = shouldEscalate(signals);
 
@@ -414,6 +459,8 @@ export const processIssue = async (issueId, options = {}) => {
     crisis: bool(hasCrisis(signals)),
     categories: signals.map((s) => s.category),
     signals,
+    llmStatus,
+    llmError: detection.llmError || null,
     status: flagged ? 'pending' : 'clear',
     detectedAt: now().toISOString(),
     priorityChecked: prior.priorityChecked === true || prior.priorityRaised === true,
