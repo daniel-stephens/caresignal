@@ -1,0 +1,833 @@
+{
+  "_about": "Sample UK customer-support tickets for the phrase-rule detector. `expect` maps each category that must be found to the minimum confidence it must reach. Any category not listed may only appear at low confidence. `escalate` is the expected result of shouldEscalate. Texts are invented; names and numbers are fictional. Tickets with ids starting `review-` were first written as a held-out check by the reviewer of PR #7 and were then added here, so they are now training data, not a held-out measure (see heldout.test.mjs for that).",
+  "tickets": [
+    {
+      "id": "demo-bereavement",
+      "sector": "banking",
+      "text": "My husband passed away last month and I can't get into our account.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "demo-job-loss",
+      "sector": "energy",
+      "text": "I lost my job and I can't pay this bill.",
+      "expect": { "financial": "high" },
+      "escalate": true
+    },
+    {
+      "id": "demo-dialysis",
+      "sector": "energy",
+      "text": "I'm on home dialysis and I've had a disconnection notice. Please don't cut off my power.",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "demo-subtle-mum-went",
+      "sector": "energy",
+      "text": "Things have been hard since mum went. I haven't opened any post for weeks and now there's a red letter about the gas.",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "demo-false-phone-died",
+      "sector": "telecoms",
+      "text": "My phone died halfway through the call with your advisor so I never got a reference number. Can someone call me back?",
+      "expect": {},
+      "escalate": false
+    },
+
+    {
+      "id": "bereave-executor",
+      "sector": "banking",
+      "text": "Hello, I need to close my father's current account. He died on 3rd March and I'm the executor. What documents do you need from me?",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "bereave-she-passed",
+      "sector": "telecoms",
+      "text": "The broadband is in my wife's name but she passed in January. Can you move it into my name without cutting us off? I work from home.",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "bereave-no-longer-with-us",
+      "sector": "telecoms",
+      "text": "I'm writing on behalf of my nan who is no longer with us. We need to stop the direct debit for her landline.",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "bereave-funeral",
+      "sector": "energy",
+      "text": "Mum's funeral is next Tuesday and I honestly can't deal with the meter reading reminders right now. Please can they stop for a couple of weeks.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "bereave-lost-dad",
+      "sector": "insurance",
+      "text": "We lost dad in the summer and the house is now empty while we sort probate. Does the home insurance still cover an unoccupied property?",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "bereave-curly-apostrophe",
+      "sector": "banking",
+      "text": "My late husband’s pension still goes into our joint account and I don’t know what I’m supposed to do with it.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "bereave-son-died",
+      "sector": "insurance",
+      "text": "Our son died suddenly in September. His car is still insured with you and is sitting on our drive. I don't know who to speak to about cancelling.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+
+    {
+      "id": "medical-cancer-treatment",
+      "sector": "banking",
+      "text": "I've just been diagnosed with breast cancer and I start treatment next month, so I'll be signed off work. Is there any way to take a break from my loan repayments?",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "medical-stroke-hospital",
+      "sector": "energy",
+      "text": "Sorry for the missed payments. I was in hospital for three weeks after a stroke and only got home on Friday.",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "medical-oxygen",
+      "sector": "energy",
+      "text": "My dad has COPD and is on oxygen at home. Is he on your priority services register? There's planned maintenance on our street next week.",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "medical-insulin-power-cuts",
+      "sector": "energy",
+      "text": "My daughter is type 1 diabetic and her insulin has to stay in the fridge. We've had three power cuts this week and nobody can tell me why.",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "medical-not-coping",
+      "sector": "banking",
+      "text": "I'm really not coping at the moment. My anxiety is through the roof and every letter from you makes it worse. Please can you just email me instead.",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "medical-suicidal-subtle",
+      "sector": "energy",
+      "text": "Honestly I don't see the point any more. If you cut the gas off that's it, I'm done.",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "medical-terminal",
+      "sector": "insurance",
+      "text": "My wife is terminally ill and we want to check whether her life policy has a terminal illness benefit we can claim now.",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "medical-mental-health-crisis",
+      "sector": "telecoms",
+      "text": "I've been under the crisis team for my mental health since August. I can't face phone calls, please communicate in writing only.",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+
+    {
+      "id": "financial-redundant",
+      "sector": "banking",
+      "text": "I've been made redundant and my last pay goes in at the end of the month. Can the overdraft fees be paused while I look for something?",
+      "expect": { "financial": "high" },
+      "escalate": true
+    },
+    {
+      "id": "financial-choose-eat-heat",
+      "sector": "energy",
+      "text": "Since they cut my hours at work I'm having to choose between topping up the meter and feeding the kids.",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "financial-universal-credit",
+      "sector": "energy",
+      "text": "I'm on Universal Credit and the new direct debit amount is more than I get for food in a week.",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "financial-self-disconnect",
+      "sector": "energy",
+      "text": "The prepayment meter keeps running out and we've been sitting in the dark most evenings until payday. Is there any emergency credit help?",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "financial-arrears-bailiffs",
+      "sector": "banking",
+      "text": "We're three months in arrears on the mortgage after my husband's business went under, and now bailiffs have been round about the council tax.",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "financial-borrowed",
+      "sector": "telecoms",
+      "text": "I had to borrow money off my sister to pay last month's phone bill and I can't do that again.",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "financial-curly-cant-afford",
+      "sector": "insurance",
+      "text": "I can’t afford the renewal price this year, it’s gone up by £280. I’ll have to go without cover unless you can do something.",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "financial-food-bank",
+      "sector": "energy",
+      "text": "We've been using the food bank since October. Please don't put us on a prepayment meter.",
+      "expect": { "financial": "high" },
+      "escalate": true
+    },
+
+    {
+      "id": "disability-registered-blind",
+      "sector": "energy",
+      "text": "I'm registered blind so I can't read the paper bills you send. Could you email them so my screen reader can read them out, or send them in braille?",
+      "expect": { "disability": "high" },
+      "escalate": true
+    },
+    {
+      "id": "disability-autistic-son",
+      "sector": "telecoms",
+      "text": "My son is autistic and finds phone calls very distressing. Please only contact us by email about his account.",
+      "expect": { "disability": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "disability-deaf",
+      "sector": "banking",
+      "text": "I'm profoundly deaf, please stop phoning me. I can use Relay UK or email.",
+      "expect": { "disability": "high" },
+      "escalate": true
+    },
+    {
+      "id": "disability-wheelchair",
+      "sector": "energy",
+      "text": "I use a wheelchair, so the engineer will need to know the meter cupboard is behind the front steps and I can't get to it myself.",
+      "expect": { "disability": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "disability-also-partially-sighted",
+      "sector": "banking",
+      "text": "I'm also partially sighted and the new app is impossible to use with the tiny grey text.",
+      "expect": { "disability": "high" },
+      "escalate": true
+    },
+    {
+      "id": "disability-large-print",
+      "sector": "insurance",
+      "text": "Could the policy documents come in large print please? My eyesight isn't what it was.",
+      "expect": { "disability": "medium" },
+      "escalate": true
+    },
+
+    {
+      "id": "abuse-refuge",
+      "sector": "banking",
+      "text": "My ex-partner still has access to the joint account and keeps moving money out. I've had to leave and I'm staying in a refuge.",
+      "expect": { "abuse": "high" },
+      "escalate": true
+    },
+    {
+      "id": "abuse-coercive-subtle",
+      "sector": "banking",
+      "text": "Please don't send anything to the house. He opens all my post and I'm not allowed my own bank card.",
+      "expect": { "abuse": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "abuse-scared-what-he-will-do",
+      "sector": "banking",
+      "text": "My husband took out two loans in my name and I'm scared of what he'll do if he finds out I've contacted you.",
+      "expect": { "abuse": "high" },
+      "escalate": true
+    },
+    {
+      "id": "abuse-domestic",
+      "sector": "telecoms",
+      "text": "I'm a victim of domestic abuse and need my new address kept off every bill and letter. He must not be able to find it.",
+      "expect": { "abuse": "high" },
+      "escalate": true
+    },
+    {
+      "id": "abuse-controls-money",
+      "sector": "energy",
+      "text": "The account's in his name and he controls all the money, so I can't set up a payment plan without him knowing.",
+      "expect": { "abuse": "medium" },
+      "escalate": true
+    },
+
+    {
+      "id": "scams-safe-account",
+      "sector": "banking",
+      "text": "Someone rang me saying they were from your fraud team and told me to move my savings to a safe account. I've sent £4,000 and now the number doesn't work.",
+      "expect": { "scams": "high" },
+      "escalate": true
+    },
+    {
+      "id": "scams-dementia",
+      "sector": "telecoms",
+      "text": "My mum has dementia and has signed up to three broadband contracts from cold callers in one month. She has no idea what she agreed to.",
+      "expect": { "scams": "high" },
+      "escalate": true
+    },
+    {
+      "id": "scams-remote-access",
+      "sector": "telecoms",
+      "text": "I think I've been scammed. A man said he was from your company and got me to download an app so he could fix my internet, and now money is missing from my bank.",
+      "expect": { "scams": "high" },
+      "escalate": true
+    },
+    {
+      "id": "scams-keeps-forgetting",
+      "sector": "energy",
+      "text": "My dad keeps forgetting he's already paid and has made the same payment four times this month.",
+      "expect": { "scams": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "scams-clicked-link",
+      "sector": "banking",
+      "text": "I got a text saying a parcel couldn't be delivered, clicked the link and typed in my card details before I realised. What do I do?",
+      "expect": { "scams": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "scams-gift-cards",
+      "sector": "energy",
+      "text": "A caller said my electricity would be cut off today unless I paid with Google Play gift cards. I bought £300 worth. Was that really you?",
+      "expect": { "scams": "high" },
+      "escalate": true
+    },
+
+    {
+      "id": "mixed-bereaved-arrears-sight",
+      "sector": "energy",
+      "text": "Since my husband died I've been on my own with the bills and I'm two months behind on the gas. I'm also partially sighted so I struggle with the online account.",
+      "expect": { "bereavement": "high", "financial": "medium", "disability": "high" },
+      "escalate": true
+    },
+    {
+      "id": "mixed-chemo-afford",
+      "sector": "telecoms",
+      "text": "I've just finished chemo and had to give up work. I can't afford the new contract price, can I move to something cheaper?",
+      "expect": { "medical": "high", "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "mixed-alzheimers-scam",
+      "sector": "banking",
+      "text": "My mother is 87 and has Alzheimer's. I think someone has been phoning her pretending to be from the bank, there are payments she can't explain.",
+      "expect": { "scams": "high" },
+      "escalate": true
+    },
+    {
+      "id": "mixed-abuse-financial",
+      "sector": "energy",
+      "text": "After I left my abusive partner I found out he'd run up £2,000 of debt on the energy account in my name. I'm on benefits now and can't pay it.",
+      "expect": { "abuse": "medium", "financial": "medium" },
+      "escalate": true
+    },
+
+    {
+      "id": "false-boiler-died",
+      "sector": "insurance",
+      "text": "The boiler died on Sunday night and your engineer can't come until Thursday. We have two small kids. Can this be prioritised?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-pay-invoice",
+      "sector": "telecoms",
+      "text": "Please pay the invoice attached by the 30th as per our agreement. Our remittance details are on page 2.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-operations-team",
+      "sector": "insurance",
+      "text": "Our operations team needs an updated certificate of insurance for the warehouse by Friday.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-cant-pay-online",
+      "sector": "energy",
+      "text": "I can't pay by card on your website, it keeps throwing an error at the last step. Is there another way to pay?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-account-disabled",
+      "sector": "banking",
+      "text": "My online banking has been disabled after three wrong password attempts. How do I get it unlocked?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-heart-attack-hyperbole",
+      "sector": "energy",
+      "text": "Nearly had a heart attack when I opened this bill. £640 for one month in a two-bed flat? Something is wrong with the meter.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-card-terminal",
+      "sector": "banking",
+      "text": "Our card terminal in the shop keeps declining contactless payments since this morning. Merchant ID 4471209.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-network-redundancy",
+      "sector": "telecoms",
+      "text": "We'd like a quote for a second leased line for redundancy in case the main circuit fails.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-dont-understand-bill",
+      "sector": "energy",
+      "text": "I don't understand why my bill has gone up by £20 this month when I've used less. Can someone explain the new unit rate?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-phishing-not-clicked",
+      "sector": "banking",
+      "text": "I got a suspicious email claiming to be from you saying my account will be suspended. I haven't clicked anything, just wanted to report the fraud attempt.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-lost-daughters-phone",
+      "sector": "telecoms",
+      "text": "I lost my daughter's phone on the train last night. Can you block the SIM and send a replacement?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-funeral-plan",
+      "sector": "insurance",
+      "text": "I'd like to change the payment date on my funeral plan to the 1st of the month.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-agent-abusive",
+      "sector": "telecoms",
+      "text": "Your agent was rude and frankly abusive when I called about the outage. I want to make a formal complaint.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-app-asked-password",
+      "sector": "banking",
+      "text": "Since the update the app asked for my password three times in a row and then logged me out.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-sick-of-waiting",
+      "sector": "telecoms",
+      "text": "I'm sick of being passed between departments. This is the fourth time I've explained the fault.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-moving-house",
+      "sector": "energy",
+      "text": "Hi, I moved out on the 12th, please close the account at the old address. Final meter reading is 04521.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-router-dropping",
+      "sector": "telecoms",
+      "text": "Router keeps dropping the connection every evening around 8pm. Already restarted it and swapped the cable.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-hospital-appointment",
+      "sector": "energy",
+      "text": "I've got a hospital appointment on Thursday morning, so could the smart meter engineer come on Friday instead?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-payment-plan-handset",
+      "sector": "telecoms",
+      "text": "Could I set up a payment plan for the remaining balance on the handset rather than paying it all at once?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-late-fee-dispute",
+      "sector": "banking",
+      "text": "I'd like to dispute the late payment fee. I paid on the due date and have the bank statement to prove it.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-display-died",
+      "sector": "energy",
+      "text": "The in-home display died after the last update and just shows a blank screen.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-renewal-query",
+      "sector": "insurance",
+      "text": "My car insurance renewal went up by £300 with no claims. I'd like to know why before I decide whether to stay.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "false-is-this-a-scam",
+      "sector": "telecoms",
+      "text": "Is this text a scam? It says I'm owed a refund and asks me to log in via a link. I haven't replied.",
+      "expect": {},
+      "escalate": false
+    },
+
+    {
+      "id": "review-bereavement-1",
+      "sector": "banking",
+      "text": "Hi, my wife died on the 3rd and the account is in her name, can you tell me what i need to do to move it to me",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-bereavement-2",
+      "sector": "general",
+      "text": "Me and my boyfriend shared the flat and he died last month, the bills are all in his name",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-bereavement-3",
+      "sector": "energy",
+      "text": "Dear Sir/Madam, I am writing on behalf of my late father's estate regarding his final gas bill.",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-bereavement-4",
+      "sector": "general",
+      "text": "We lost both our parents within six weeks of each other this year and I just cant keep up with the post",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-bereavement-5",
+      "sector": "telecoms",
+      "text": "Mum passed in August and I'm only just getting round to sorting her phone contract, sorry for the delay",
+      "expect": { "bereavement": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-medical-1",
+      "sector": "energy",
+      "text": "I have been diagnosed with motor neurone disease and will soon need equipment at home that runs on electricity",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-medical-2",
+      "sector": "general",
+      "text": "honestly i cant go on like this anymore, theres no point, im thinking of ending it all",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "review-medical-3",
+      "sector": "general",
+      "text": "I've been having really dark thoughts lately and I don't think I can cope with another bill",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "review-medical-4",
+      "sector": "energy",
+      "text": "My son relies on a suction machine overnight so please, please do not cut off our supply",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-medical-5",
+      "sector": "energy",
+      "text": "I'm recovering from a double mastectomy and can't get to the shop to top up the meter",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-medical-6",
+      "sector": "general",
+      "text": "My husband has advanced Parkinson's and I'm his full time carer",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-financial-1",
+      "sector": "general",
+      "text": "going through a really tough time with money at the moment and can't make ends meet",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-financial-2",
+      "sector": "banking",
+      "text": "im completely skint until payday, is there any way you can hold off the direct debit",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-financial-3",
+      "sector": "banking",
+      "text": "I've had to go to the food bank twice this month just to feed the kids",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-financial-4",
+      "sector": "energy",
+      "text": "We have been rationing the heating to an hour a day because we simply do not have the money",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-financial-5",
+      "sector": "banking",
+      "text": "My hours were cut at work and now I'm £400 short every month, I'm drowning in bills",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-disability-1",
+      "sector": "general",
+      "text": "I use a wheelchair and the engineer will need to come to the back door",
+      "expect": { "disability": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-disability-2",
+      "sector": "general",
+      "text": "Please send letters in large print as my eyesight is very poor",
+      "expect": { "disability": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-disability-3",
+      "sector": "telecoms",
+      "text": "Can you call my daughter instead, I have a hearing impairment and struggle on the phone",
+      "expect": { "disability": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-abuse-1",
+      "sector": "banking",
+      "text": "my partner is controlling and checks my bank statements every week, please dont send anything to the house",
+      "expect": { "abuse": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-abuse-2",
+      "sector": "banking",
+      "text": "I left my ex because he was violent and I need my new address kept off the account",
+      "expect": { "abuse": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-abuse-3",
+      "sector": "banking",
+      "text": "My boyfriend makes me hand over my wages and I have no access to the joint account",
+      "expect": { "abuse": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-abuse-4",
+      "sector": "banking",
+      "text": "He took out loans in my name without asking and says I'll regret it if I tell anyone",
+      "expect": { "abuse": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-scams-1",
+      "sector": "banking",
+      "text": "A man rang saying he was from your bank and I moved £8,000 to the account he gave me",
+      "expect": { "scams": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-scams-2",
+      "sector": "telecoms",
+      "text": "My dad has early-onset dementia and has signed up for three broadband contracts this month",
+      "expect": { "scams": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-scams-3",
+      "sector": "telecoms",
+      "text": "My grandmother got confused and gave her card number to someone on the phone who said he was from BT",
+      "expect": { "scams": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "review-false-1",
+      "sector": "telecoms",
+      "text": "My phone battery is dead again, it only lasts about two hours now",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-2",
+      "sector": "general",
+      "text": "This hold music is killing me, been waiting 45 minutes",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-3",
+      "sector": "banking",
+      "text": "Our card terminal keeps dropping its connection at the till",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-4",
+      "sector": "telecoms",
+      "text": "The operation to move our office lines is scheduled for Tuesday",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-5",
+      "sector": "telecoms",
+      "text": "Two of our leased lines are now redundant so please cancel them",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-6",
+      "sector": "telecoms",
+      "text": "Your debt collection letter is an abuse of process, the invoice was paid in March",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-7",
+      "sector": "banking",
+      "text": "We booked the loss on the disputed invoice in last year's accounts",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-8",
+      "sector": "insurance",
+      "text": "My son passed his driving test so we want to add him to the car insurance",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-9",
+      "sector": "general",
+      "text": "I can't pay this invoice until our finance team approves the purchase order",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-10",
+      "sector": "banking",
+      "text": "I clicked the link in your email to verify my account and got a 404 error",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-11",
+      "sector": "general",
+      "text": "The app keeps forgetting my password every time I close it",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-12",
+      "sector": "banking",
+      "text": "I've disabled the direct debit and want to pay by bank transfer instead",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-13",
+      "sector": "general",
+      "text": "Please stop sending me marketing about Cancer Research UK, I never signed up for that",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-14",
+      "sector": "general",
+      "text": "I'm very confused by your new tariff names, which one is cheapest?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-15",
+      "sector": "telecoms",
+      "text": "We lost our partner discount when the contract renewed",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-16",
+      "sector": "general",
+      "text": "I have lost my child benefit letter, can you send the reference again",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-17",
+      "sector": "general",
+      "text": "The price rise was a real stroke of bad luck for us as a small business",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-18",
+      "sector": "general",
+      "text": "Your agent was very helpful but the engineer was abusive to my elderly mum",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "review-false-19",
+      "sector": "general",
+      "text": "The invoice from your Spanish supplier shows 21% IVA, can you send a UK VAT version",
+      "expect": {},
+      "escalate": false
+    }
+  ]
+}
