@@ -50,3 +50,6 @@ Thumbs.db
 
 
 /.forge/
+
+# Live eval output (holds ticket evidence quotes)
+live-results*.json
