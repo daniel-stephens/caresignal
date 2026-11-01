@@ -1,5 +1,6 @@
 // CareSignal agent panel (jira:issuePanel, UI Kit). Uses only @forge/react
-// components. All data comes from the resolvers in ../resolvers/panel.js.
+// components. All data comes from the resolvers in ../resolvers/panel.js,
+// and the customer history from ../resolvers/history.js.
 
 import React, { useCallback, useEffect, useState } from 'react';
 import ForgeReconciler, {
@@ -12,6 +13,7 @@ import ForgeReconciler, {
   List,
   ListItem,
   LoadingButton,
+  Link,
   Lozenge,
   SectionMessage,
   Spinner,
@@ -45,6 +47,15 @@ import {
   psrDisplay,
   FROM_COMMENT_TEXT,
   RAISED_BY_COMMENT_TEXT,
+  HISTORY_TITLE,
+  HISTORY_INTRO_TEXT,
+  HISTORY_SEEN_BEFORE_TEXT,
+  HISTORY_SEEN_BEFORE_HELP,
+  HISTORY_MORE_TEXT,
+  HISTORY_CRISIS_TEXT,
+  HISTORY_SHARED_TEXT,
+  historyDisplay,
+  showsHistory,
 } from './view.js';
 
 // Links the "Suggested reply" heading to the text area, so a screen reader
@@ -61,6 +72,67 @@ const call = async (name, payload) => {
   } catch {
     return { ok: false, error: { code: 'unexpected' } };
   }
+};
+
+// Earlier flagged tickets from the same reporter (issue #31). Only for a
+// portal customer reporter; see ../resolvers/history.js. It calls its
+// own resolver (getHistory, ../resolvers/history.js) once, after the main
+// panel has loaded, so a slow or failed search never holds up the panel.
+// Shows nothing when there are no earlier tickets or the search failed.
+// Only labels and the status are shown, never text from the other tickets;
+// the key links to the ticket (a relative /browse/KEY link, so it stays on
+// this Jira site) for an agent who needs to read more. Links open in a new
+// tab, so the agent keeps their place (and any unsent reply) on this ticket.
+const HistorySection = () => {
+  const [history, setHistory] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const result = await call('getHistory');
+      if (active) setHistory(historyDisplay(result));
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (!history) return null;
+  return (
+    <Stack space="space.100">
+      <Inline space="space.100" alignBlock="center" shouldWrap>
+        <Heading size="small">{HISTORY_TITLE}</Heading>
+        {history.seenBefore ? <Lozenge appearance="new">{HISTORY_SEEN_BEFORE_TEXT}</Lozenge> : null}
+      </Inline>
+      <Text color="color.text.subtle">{HISTORY_INTRO_TEXT}</Text>
+      {history.seenBefore ? <Text>{HISTORY_SEEN_BEFORE_HELP}</Text> : null}
+      {history.shared ? <Text color="color.text.subtle">{HISTORY_SHARED_TEXT}</Text> : null}
+      {history.items.map((item) => (
+        <Stack key={item.key} space="space.050">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Text>
+              <Link href={item.href} openNewTab>
+                {item.key}
+              </Link>
+            </Text>
+            {item.date ? <Text color="color.text.subtle">{item.date}</Text> : null}
+            <Lozenge appearance={item.status.appearance}>{item.status.text}</Lozenge>
+            {item.crisis ? (
+              <Lozenge appearance="removed" isBold>
+                {HISTORY_CRISIS_TEXT}
+              </Lozenge>
+            ) : null}
+          </Inline>
+          {item.labels.length ? <Text>{item.labels.join(' · ')}</Text> : null}
+        </Stack>
+      ))}
+      {history.more ? (
+        <Text size="small" color="color.text.subtle">
+          {HISTORY_MORE_TEXT}
+        </Text>
+      ) : null}
+    </Stack>
+  );
 };
 
 const Footer = () => (
@@ -322,7 +394,8 @@ const App = () => {
   ) : null;
 
   let body;
-  switch (panelBody({ loading, loadError, view })) {
+  const shown = panelBody({ loading, loadError, view });
+  switch (shown) {
     case 'loading':
       // The spinner label is read aloud; no second "Loading" text.
       body = <Spinner size="medium" label="Loading CareSignal" />;
@@ -399,6 +472,7 @@ const App = () => {
   return (
     <Stack space="space.300">
       {body}
+      {showsHistory(shown) ? <HistorySection /> : null}
       <Footer />
     </Stack>
   );
