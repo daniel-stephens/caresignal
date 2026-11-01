@@ -4,7 +4,9 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { detectSignals } from '../src/detection/rules.js';
-import { buildGuidance, CRISIS_STEP } from '../src/detection/guidance.js';
+import { buildGuidance, CRISIS_STEP, MODERATED_STEP } from '../src/detection/guidance.js';
+import { detect } from '../src/detection/index.js';
+import { signalDisplay, crisisBanner } from '../src/frontend/view.js';
 import { PROPERTY_KEY } from '../src/processing/processIssue.js';
 import {
   createPanelResolvers,
@@ -242,6 +244,53 @@ describe('buildView', () => {
     // The same step is given to the crisis banner.
     assert.equal(view.crisisStep, CRISIS_STEP);
     assert.equal(buildView(storedProperty(MEDICAL)).crisisStep, null);
+  });
+
+  test('a blocked AI check keeps its reason and gets the read-the-ticket step, no crisis reply', async () => {
+    // The real path: a refusal from the LLM, through detect() and the stored property.
+    const result = await detect('Please update my direct debit date to the 5th.', {
+      llm: { client: { chat: async () => ({ choices: [{ finish_reason: 'refusal', message: { content: '' } }] }) } },
+      log: { warn: () => {} },
+    });
+    const property = { ...storedProperty(''), signals: result.signals, crisis: 'true', flagged: 'true', status: 'pending', llmError: result.llmError };
+    const view = buildView(property);
+    assert.equal(view.state, STATE.SIGNALS);
+    assert.equal(view.crisis, true);
+    assert.equal(view.crisisReason, 'moderated');
+    assert.equal(view.crisisStep, MODERATED_STEP);
+    assert.deepEqual(view.nextSteps, [MODERATED_STEP]);
+    assert.equal(view.reply, '');
+    assert.deepEqual(view.signals, [
+      { category: 'medical', label: 'Serious illness or medical dependency', confidence: 'high', crisis: true, evidence: [], reason: 'moderated' },
+    ]);
+    // What the panel shows for that signal: not a medical finding.
+    const shown = signalDisplay(view.signals[0]);
+    assert.equal(shown.title, 'AI check blocked');
+    assert.equal(shown.note, 'The AI check was blocked. Please read the ticket carefully.');
+    assert.equal(shown.confidence, null);
+    assert.equal(shown.crisis, false);
+    assert.equal(shown.emptyText, null);
+    assert.deepEqual(crisisBanner(view), {
+      title: 'AI check blocked',
+      text: 'The AI check was blocked. Please read the ticket carefully.',
+      moderated: true,
+    });
+  });
+
+  test('cleanSignals keeps only the "moderated" reason', () => {
+    const [kept, dropped] = cleanSignals([
+      { category: 'medical', label: 'M', confidence: 'high', crisis: true, evidence: [], reason: 'moderated' },
+      { category: 'medical', label: 'M', confidence: 'high', crisis: false, evidence: ['x'], reason: 'something else' },
+    ]);
+    assert.equal(kept.reason, 'moderated');
+    assert.ok(!Object.hasOwn(dropped, 'reason'));
+  });
+
+  test('a normal crisis view has no crisis reason and the usual banner', () => {
+    const view = buildView(storedProperty(CRISIS));
+    assert.equal(view.crisisReason, null);
+    assert.equal(crisisBanner(view).title, 'Possible risk to life');
+    assert.equal(signalDisplay(view.signals[0]).note, null);
   });
 
   test('the string "false" is not treated as a crisis', () => {

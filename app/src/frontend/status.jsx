@@ -14,7 +14,7 @@
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, { Inline, Lozenge, SectionMessage, Spinner, Stack, Strong, Text } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { glanceStatus, GLANCE_UNAVAILABLE, PANEL_TITLE, CRISIS_TITLE } from '../shared/status.js';
+import { glanceStatus, crisisBanner, GLANCE_UNAVAILABLE, PANEL_TITLE } from '../shared/status.js';
 
 // Tells the agent where the agent panel is: the "CareSignal" button under the
 // ticket summary.
@@ -24,6 +24,7 @@ const UNAVAILABLE_TEXT = 'Reload the page, or select CareSignal under the ticket
 const App = () => {
   const [status, setStatus] = useState(null);
   const [crisisStep, setCrisisStep] = useState(null);
+  const [banner, setBanner] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -38,6 +39,7 @@ const App = () => {
       if (result && result.ok) {
         setStatus(glanceStatus(result.view));
         setCrisisStep((result.view && result.view.crisisStep) || null);
+        setBanner(crisisBanner(result.view));
       } else {
         setStatus(GLANCE_UNAVAILABLE);
       }
@@ -50,12 +52,14 @@ const App = () => {
   if (!status) return <Spinner size="small" label="Loading CareSignal status" />;
 
   // A crisis gets a red banner, so it cannot be missed. The title uses the
-  // agent panel's wording ("Possible risk to life"); the header lozenge
-  // already says "Crisis", so no second lozenge here.
-  if (status.crisis) {
+  // agent panel's wording (crisisBanner: "Possible risk to life", or "AI
+  // check blocked" when the only crisis is a blocked AI check); the header
+  // lozenge already says the same, so no second lozenge here.
+  if (status.crisis && banner) {
     return (
-      <SectionMessage appearance="error" title={`${PANEL_TITLE}: ${CRISIS_TITLE}`}>
+      <SectionMessage appearance="error" title={`${PANEL_TITLE}: ${banner.title}`}>
         <Stack space="space.100">
+          {banner.moderated ? <Text>{banner.text}</Text> : null}
           {crisisStep ? <Text>{crisisStep}</Text> : null}
           <Text>{OPEN_PANEL_TEXT}</Text>
         </Stack>

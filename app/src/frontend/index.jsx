@@ -29,7 +29,8 @@ import {
   CHECKING_TEXT,
   DECISION_HELP,
   statusLozenge,
-  confidenceLozenge,
+  signalDisplay,
+  crisisBanner,
   formatDateTime,
   errorText,
   decisionText,
@@ -57,24 +58,24 @@ const Footer = () => (
   </Text>
 );
 
+// One signal. What to show comes from signalDisplay (./view.js), so a blocked
+// AI check is shown as "AI check blocked", never as a medical finding.
 const SignalItem = ({ signal }) => {
-  const confidence = confidenceLozenge(signal.confidence);
+  const shown = signalDisplay(signal);
   return (
     <Stack space="space.050">
       <Inline space="space.100" alignBlock="center" shouldWrap>
-        <Strong>{signal.label}</Strong>
-        <Lozenge appearance={confidence.appearance}>{confidence.text}</Lozenge>
-        {signal.crisis ? <Lozenge appearance="removed" isBold>Possible risk to life</Lozenge> : null}
+        <Strong>{shown.title}</Strong>
+        {shown.confidence ? <Lozenge appearance={shown.confidence.appearance}>{shown.confidence.text}</Lozenge> : null}
+        {shown.crisis ? <Lozenge appearance="removed" isBold>Possible risk to life</Lozenge> : null}
       </Inline>
-      {signal.evidence.length ? (
-        signal.evidence.map((quote, i) => (
-          <Text key={i}>
-            <Em>“{quote}”</Em>
-          </Text>
-        ))
-      ) : (
-        <Text color="color.text.subtle">No quoted text was stored for this signal.</Text>
-      )}
+      {shown.evidence.map((quote, i) => (
+        <Text key={i}>
+          <Em>“{quote}”</Em>
+        </Text>
+      ))}
+      {shown.note ? <Text>{shown.note}</Text> : null}
+      {shown.emptyText ? <Text color="color.text.subtle">{shown.emptyText}</Text> : null}
     </Stack>
   );
 };
@@ -88,16 +89,14 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
 
   const status = statusLozenge(view.status);
   const decidedLine = decisionText(view);
+  const banner = crisisBanner(view);
 
   return (
     <Stack space="space.200">
-      {view.crisis ? (
-        <SectionMessage appearance="error" title="Possible risk to life">
+      {banner ? (
+        <SectionMessage appearance="error" title={banner.title}>
           <Stack space="space.100">
-            <Text>
-              One or more signals suggest the customer may be at risk. Follow your crisis procedure first, before
-              anything else on this ticket.
-            </Text>
+            <Text>{banner.text}</Text>
             {view.crisisStep ? (
               <Text>
                 <Strong>First step: </Strong>

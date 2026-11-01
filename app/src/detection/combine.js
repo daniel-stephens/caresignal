@@ -5,14 +5,19 @@
 //   - evidence from both is combined (stronger side first, at most two quotes),
 //   - crisis is OR'd: if either side saw a possible risk to life, it stays on,
 //     and the crisis quote is kept first so it can never be crowded out,
-//   - `source` records who found it: 'rules', 'llm' or 'both'.
+//   - `source` records who found it: 'rules', 'llm' or 'both',
+//   - `reason: 'moderated'` (a blocked AI check) is kept while the crisis
+//     flag comes only from that block.
 
 import { CATEGORIES, CONFIDENCE_LEVELS } from './rules.js';
+import { MODERATED_REASON, isModerated } from '../shared/status.js';
 
 const MAX_SNIPPETS = 2;
 const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
 
-// Copy a signal and tag where it came from.
+// Copy a signal and tag where it came from. A `reason` of "moderated" (the
+// blocked-AI-check signal, see MODERATION_SIGNAL in ./index.js) is kept; any
+// other reason value is dropped.
 const tag = (signal, source) => ({
   category: signal.category,
   label: CATEGORIES[signal.category] || signal.label,
@@ -20,7 +25,18 @@ const tag = (signal, source) => ({
   crisis: signal.crisis === true,
   evidence: Array.isArray(signal.evidence) ? signal.evidence.slice(0, MAX_SNIPPETS) : [],
   source,
+  ...(isModerated(signal) ? { reason: MODERATED_REASON } : {}),
 });
+
+// The merged signal keeps `reason: "moderated"` only when its crisis flag
+// comes from the blocked AI check alone. If the other side found a crisis in
+// the ticket text itself, that real crisis wins and the reason is dropped.
+const mergedReason = (rule, llm) => {
+  const moderated = [rule, llm].find(isModerated);
+  if (!moderated) return {};
+  const other = moderated === rule ? llm : rule;
+  return other.crisis ? {} : { reason: MODERATED_REASON };
+};
 
 // Merge two signals for the same category.
 const mergePair = (rule, llm) => {
@@ -39,6 +55,7 @@ const mergePair = (rule, llm) => {
     crisis: rule.crisis || llm.crisis,
     evidence,
     source: 'both',
+    ...mergedReason(rule, llm),
   };
 };
 

@@ -15,6 +15,9 @@ import {
   CHECKING_TEXT,
   CONFLICT_TEXT,
   ACTION_ERRORS_TEXT,
+  signalDisplay,
+  NO_EVIDENCE_TEXT,
+  MODERATED_TEXT,
 } from '../src/frontend/view.js';
 import { ERROR, STATE } from '../src/resolvers/panel.js';
 
@@ -91,4 +94,36 @@ test('noticeFor gives the right notice after each action', () => {
 test('the not-checked wording is neutral', () => {
   assert.doesNotMatch(NOT_CHECKED_TEXT.description, /installed/);
   assert.match(CHECKING_TEXT.header, /still checking/);
+});
+
+test('signalDisplay shows a normal signal with its quotes, or the no-quote line', () => {
+  const normal = signalDisplay({ category: 'financial', label: 'Financial difficulty', confidence: 'medium', crisis: false, evidence: ['I cannot pay'] });
+  assert.equal(normal.title, 'Financial difficulty');
+  assert.deepEqual(normal.confidence, confidenceLozenge('medium'));
+  assert.deepEqual(normal.evidence, ['I cannot pay']);
+  assert.equal(normal.note, null);
+  assert.equal(normal.emptyText, null);
+  const empty = signalDisplay({ category: 'financial', label: 'Financial difficulty', confidence: 'low', crisis: false, evidence: [] });
+  assert.equal(empty.emptyText, NO_EVIDENCE_TEXT);
+});
+
+test('signalDisplay shows a blocked AI check as "AI check blocked", never as a medical finding', () => {
+  const shown = signalDisplay({ category: 'medical', label: 'Serious illness or medical dependency', confidence: 'high', crisis: true, evidence: [], reason: 'moderated' });
+  assert.deepEqual(shown, {
+    title: 'AI check blocked',
+    confidence: null,
+    crisis: false,
+    evidence: [],
+    note: 'The AI check was blocked. Please read the ticket carefully.',
+    emptyText: null,
+  });
+  assert.equal(MODERATED_TEXT, 'The AI check was blocked. Please read the ticket carefully.');
+});
+
+test('signalDisplay adds the blocked line under a rule signal that the block was merged into', () => {
+  const shown = signalDisplay({ category: 'medical', label: 'Medical', confidence: 'high', crisis: true, evidence: ['my inhaler ran out'], reason: 'moderated' });
+  assert.equal(shown.title, 'Medical');
+  assert.deepEqual(shown.evidence, ['my inhaler ran out']);
+  assert.equal(shown.note, MODERATED_TEXT);
+  assert.equal(shown.crisis, true);
 });

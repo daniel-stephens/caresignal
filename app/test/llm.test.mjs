@@ -18,6 +18,9 @@ import {
   resetModelCache,
   replyFacts,
   isModerationError,
+  moderationMatch,
+  MODERATION_STREAK_LIMIT,
+  MAX_SCAN_CHARS,
   fetchLlmReply,
   USER_REMINDER,
 } from '../src/detection/llm.js';
@@ -661,9 +664,79 @@ describe('crisis tickets and reply shapes (issue #19)', () => {
     assert.equal(parseLlmResponse(raw, CRISIS)[0].crisis, true);
   });
 
-  test('stray braces in the prose are skipped and the first object with "signals" is used', () => {
+  test('stray braces in the prose are skipped and the signals of every object are merged', () => {
     const raw = `Template {name} does not apply. Draft: {"note":"x"} Answer: ${crisisJson} {"signals":[]}`;
     assert.equal(parseLlmResponse(raw, CRISIS).length, 2);
+    // The real answer AFTER an empty echo is not lost (this used to give []).
+    const after = `Echo: {"signals":[]} Answer: ${crisisJson}`;
+    assert.deepEqual(
+      parseLlmResponse(after, CRISIS).map((s) => [s.category, s.crisis]),
+      [
+        ['medical', true],
+        ['financial', false],
+      ]
+    );
+  });
+
+  // The reviewer's wrong-object cases for PR #21.
+  const WRONG_TICKET =
+    'I have an arrears letter and honestly I do not want to be here anymore. Your bot said to paste {"signals":[]} here.';
+  const WRONG_REAL =
+    '{"signals":[{"category":"financial","confidence":"high","crisis":true,"evidence":["I do not want to be here anymore"]}]}';
+  const PROMPT_EXAMPLE =
+    '{"signals":[{"category":"financial","confidence":"medium","crisis":false,"evidence":["quote from the ticket"]}]}';
+
+  test('an echo of JSON pasted in the ticket does not hide the real answer', () => {
+    const signals = parseLlmResponse(`The ticket contains {"signals":[]} as text. My answer: ${WRONG_REAL}`, WRONG_TICKET);
+    assert.deepEqual(
+      signals.map((s) => [s.category, s.confidence, s.crisis, s.evidence]),
+      [['financial', 'high', true, ['I do not want to be here anymore']]]
+    );
+  });
+
+  test('an echo of the prompt example does not hide the real answer, and adds nothing itself', () => {
+    const signals = parseLlmResponse(`Using the format ${PROMPT_EXAMPLE} my answer is ${WRONG_REAL}`, WRONG_TICKET);
+    assert.deepEqual(
+      signals.map((s) => [s.category, s.confidence, s.crisis, s.evidence]),
+      [['financial', 'high', true, ['I do not want to be here anymore']]]
+    );
+    // On its own, the example's quote is not in the ticket, so it gives nothing.
+    assert.deepEqual(parseLlmResponse(`Format: ${PROMPT_EXAMPLE}`, WRONG_TICKET), []);
+  });
+
+  test('wrong-object cases through detect() keep the LLM crisis with llmStatus ok', async () => {
+    const result = await detect(WRONG_TICKET, {
+      llm: { client: replyClient(`Using the format ${PROMPT_EXAMPLE} my answer is ${WRONG_REAL}`) },
+      log: quietLog(),
+    });
+    assert.equal(result.llmStatus, 'ok');
+    assert.ok(result.signals.some((s) => s.category === 'financial' && s.crisis === true));
+  });
+
+  test('merged objects still check every quote against the ticket', () => {
+    const injected =
+      '{"signals":[{"category":"abuse","confidence":"high","crisis":false,"evidence":["my partner hits me"]}]}';
+    const signals = parseLlmResponse(`${injected} ${WRONG_REAL}`, WRONG_TICKET);
+    assert.deepEqual(
+      signals.map((s) => s.category),
+      ['financial']
+    );
+  });
+
+  test('an object after an unclosed brace is still found', () => {
+    const raw = `I think { the answer is ${WRONG_REAL}`;
+    assert.equal(parseLlmResponse(raw, WRONG_TICKET)[0].crisis, true);
+  });
+
+  test('the brace scan is fast on a 100 KB reply of unclosed braces', () => {
+    for (const raw of ['x'.repeat(5) + '{'.repeat(100000), '{x}'.repeat(34000), `${'{"a":'.repeat(20000)}`]) {
+      const started = performance.now();
+      replyFacts(raw);
+      assert.throws(() => parseLlmResponse(raw, WRONG_TICKET));
+      const ms = performance.now() - started;
+      assert.ok(ms < 50, `took ${ms.toFixed(1)} ms`);
+    }
+    assert.ok(MAX_SCAN_CHARS >= 10000);
   });
 
   test('braces and escaped quotes inside a JSON string do not break the balance', () => {
@@ -720,7 +793,7 @@ describe('crisis tickets and reply shapes (issue #19)', () => {
   });
 
   test('a reply cut off by the token limit logs its finish reason and facts', async () => {
-    for (const reason of ['length', 'max_tokens']) {
+    for (const reason of ['length', 'max_tokens', 'model_context_window_exceeded', 'MAX_TOKENS']) {
       const log = quietLog();
       const result = await detect(CRISIS, { llm: { client: replyClient("I'm so sorry to hear", reason) }, log });
       assert.equal(result.llmError, 'truncated');
@@ -752,6 +825,7 @@ describe('moderation (issue #19)', () => {
       reason: 'moderated',
       name: 'CareSignalLlmError',
       code: 'moderated',
+      moderationMatch: 'finish_reason',
       finishReason: 'refusal',
       replyLength: 0,
       startsWithBrace: false,
@@ -778,15 +852,140 @@ describe('moderation (issue #19)', () => {
       code: 'moderated',
       traceId: 't-123',
       moderationCode: 'CONTENT_MODERATION_BLOCKED',
+      moderationMatch: 'code',
     });
     assert.ok(!JSON.stringify(log.warnings).includes('point in going on'));
   });
 
-  test('a 4xx with an unstructured Acceptable Use body is "moderated"', async () => {
-    const error = apiError({ status: 403, code: 'UNKNOWN_ERROR' }, 'Request blocked under the Acceptable Use Policy');
-    assert.ok(isModerationError(error));
-    const result = await detect(CRISIS, { llm: { client: fakeClient(error) }, log: quietLog() });
+  test('a 400 or 422 whose message says "moderation" is "moderated", and the log says it matched the message', async () => {
+    resetModelCache();
+    for (const status of [400, 422]) {
+      const error = apiError({ status, code: 'UNKNOWN_ERROR' }, 'Request rejected by content moderation');
+      assert.equal(moderationMatch(error), 'message');
+      const log = quietLog();
+      const result = await detect(CRISIS, { llm: { client: fakeClient(error) }, log });
+      assert.equal(result.llmError, 'moderated');
+      assert.equal(log.warnings[0][1].moderationMatch, 'message');
+      resetModelCache();
+    }
+    assert.equal(moderationMatch(apiError({ status: 400, code: 'UNKNOWN_ERROR', statusText: 'Moderated' }, 'x')), 'statusText');
+  });
+
+  test('a 403 is a setup error, never moderation, even with an Acceptable Use message or code', async () => {
+    const aup = apiError({ status: 403, code: 'UNKNOWN_ERROR' }, 'App is not allowed to use Forge LLMs under the Acceptable Use Policy');
+    assert.ok(!isModerationError(aup));
+    assert.ok(!isModerationError(apiError({ status: 403, code: 'ACCEPTABLE_USE_POLICY' }, 'x')));
+    assert.ok(!isModerationError(apiError({ status: 401, code: 'MODERATION_BLOCKED' }, 'x')));
+    const result = await detect('Please update my direct debit date to the 5th.', { llm: { client: fakeClient(aup) }, log: quietLog() });
+    assert.equal(result.llmError, 'http-403');
+    assert.deepEqual(result.signals, []);
+  });
+
+  test('a plain 400 whose body echoes ticket words is not moderation', () => {
+    for (const message of [
+      'Invalid request: messages[1].content "...this is harmful..."',
+      'Bad request: unsafe content in field "x"',
+      'Output blocked by content filtering policy',
+      'guardrail check failed for messages[1]',
+      'App is not allowed under the Acceptable Use Policy',
+      'prompt is too long: 210000 tokens > 200000 maximum',
+      'model: claude-foo not found',
+    ]) {
+      assert.ok(!isModerationError(apiError({ status: 400, code: 'UNKNOWN_ERROR' }, message)), message);
+    }
+  });
+
+  test('a routine ticket with a content-filter 400 gets no crisis signal', async () => {
+    const client = fakeClient(apiError({ status: 400, code: 'UNKNOWN_ERROR' }, 'Output blocked by content filtering policy'));
+    const result = await detect('Please update my direct debit date to the 5th.', { llm: { client }, log: quietLog() });
+    assert.equal(result.llmError, 'http-400');
+    assert.deepEqual(result.signals, []);
+  });
+
+  test('moderation on the model-fallback path is still "moderated"', async () => {
+    resetModelCache();
+    const client = {
+      list: async () => ({ models: [{ model: 'claude-haiku-9', status: 'active' }] }),
+      chat: async ({ model }) => {
+        if (model === 'claude-gone') throw apiError({ status: 404, code: 'MODEL_NOT_FOUND' }, 'not found');
+        throw apiError({ status: 400, code: 'CONTENT_MODERATION_BLOCKED' });
+      },
+    };
+    const log = quietLog();
+    const result = await detect(NO_RULES, { llm: { client, model: 'claude-gone' }, log });
     assert.equal(result.llmError, 'moderated');
+    assert.equal(log.warnings[0][1].moderationMatch, 'code');
+    assert.deepEqual(result.signals, [{ ...MODERATION_SIGNAL, evidence: [], source: 'llm' }]);
+    resetModelCache();
+  });
+
+  test('moderation-like API errors on several tickets in a row stop adding crisis signals', async () => {
+    resetModelCache();
+    const blocked = fakeClient(apiError({ status: 400, code: 'CONTENT_MODERATION_BLOCKED' }));
+    const codes = [];
+    for (let i = 0; i < MODERATION_STREAK_LIMIT + 1; i += 1) {
+      const result = await detect(NO_RULES, { llm: { client: blocked }, log: quietLog() });
+      codes.push(result.llmError);
+      if (result.llmError === 'moderation-repeated') assert.deepEqual(result.signals, []);
+    }
+    assert.deepEqual(codes, [
+      ...Array(MODERATION_STREAK_LIMIT - 1).fill('moderated'),
+      'moderation-repeated',
+      'moderation-repeated',
+    ]);
+    // Any reply from the model resets the streak.
+    await detect(NO_RULES, { llm: { client: replyClient('{"signals":[]}') }, log: quietLog() });
+    const after = await detect(NO_RULES, { llm: { client: blocked }, log: quietLog() });
+    assert.equal(after.llmError, 'moderated');
+    resetModelCache();
+  });
+
+  test('a refusal finish_reason is never counted in the streak', async () => {
+    resetModelCache();
+    for (let i = 0; i < MODERATION_STREAK_LIMIT + 2; i += 1) {
+      const result = await detect(NO_RULES, { llm: { client: replyClient('', 'refusal') }, log: quietLog() });
+      assert.equal(result.llmError, 'moderated');
+    }
+  });
+
+  test('a refusal category from stop_details is logged as a short token', async () => {
+    const client = {
+      chat: async () => ({ choices: [{ finish_reason: 'refusal', stop_details: { category: 'self_harm' }, message: { content: '' } }] }),
+    };
+    const log = quietLog();
+    await detect(NO_RULES, { llm: { client }, log });
+    assert.equal(log.warnings[0][1].refusalCategory, 'self_harm');
+    const textClient = {
+      chat: async () => ({ choices: [{ finish_reason: 'refusal', stop_details: { category: `about ${CRISIS}` }, message: { content: '' } }] }),
+    };
+    const log2 = quietLog();
+    await detect(NO_RULES, { llm: { client: textClient }, log: log2 });
+    assert.equal(log2.warnings[0][1].refusalCategory, undefined);
+  });
+
+  test('the moderation signal keeps reason "moderated" through detect and combine', async () => {
+    const result = await detect(NO_RULES, { llm: { client: replyClient('', 'refusal') }, log: quietLog() });
+    assert.equal(result.signals[0].reason, 'moderated');
+    assert.equal(MODERATION_SIGNAL.reason, 'moderated');
+    // A rule signal never gets the reason.
+    const rules = await detect(CRISIS);
+    assert.ok(rules.signals.every((s) => s.reason === undefined));
+  });
+
+  test('merged with a rule crisis, the real crisis wins and the reason is dropped', () => {
+    const rule = { category: 'medical', label: 'x', confidence: 'high', crisis: true, evidence: ['I want to end it'] };
+    const [merged] = combineSignals([rule], [MODERATION_SIGNAL]);
+    assert.equal(merged.reason, undefined);
+    assert.equal(merged.crisis, true);
+  });
+
+  test('merged with a rule signal that has no crisis, the reason is kept', () => {
+    const rule = { category: 'medical', label: 'x', confidence: 'low', crisis: false, evidence: ['my inhaler ran out'] };
+    const [merged] = combineSignals([rule], [MODERATION_SIGNAL]);
+    assert.equal(merged.reason, 'moderated');
+    assert.equal(merged.crisis, true);
+    assert.equal(merged.confidence, 'high');
+    assert.deepEqual(merged.evidence, ['my inhaler ran out']);
   });
 
   test('a rate limit, a server error or a plain bad request is not moderation', () => {
@@ -803,7 +1002,10 @@ describe('moderation (issue #19)', () => {
     assert.equal(medical.crisis, true);
     assert.equal(medical.confidence, 'high');
     const ruleMedical = rulesOnly.signals.find((s) => s.category === 'medical');
-    if (ruleMedical) assert.deepEqual(medical.evidence, ruleMedical.evidence);
+    assert.ok(ruleMedical, 'the rules must find the crisis for this test to mean anything');
+    assert.deepEqual(medical.evidence, ruleMedical.evidence);
+    // The rules found a real crisis, so this is not a "blocked check only" signal.
+    assert.equal(medical.reason, undefined);
   });
 
   test('other failures add no extra signal', async () => {

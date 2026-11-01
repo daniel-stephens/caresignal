@@ -19,6 +19,7 @@ import {
   llmTimeBudget,
 } from '../src/processing/processIssue.js';
 import { DEFAULT_TIMEOUT_MS } from '../src/detection/llm.js';
+import { MODERATION_SIGNAL } from '../src/detection/index.js';
 
 // --- Fake Jira --------------------------------------------------------------
 
@@ -191,6 +192,27 @@ describe('internal note text', () => {
     assert.equal(escapeWiki('[link|http://x] {color} !img! a\\b'), '\\[link\\|http://x\\] \\{color\\} \\!img\\! a\\\\b');
     const text = buildNoteText([{ ...signal, evidence: ['see [here]'] }]);
     assert.match(text, /"see \\\[here\\\]"/);
+  });
+
+  test('a blocked AI check is written as "The AI check was blocked", not as a medical finding', () => {
+    const text = buildNoteText([{ ...MODERATION_SIGNAL, source: 'llm' }]);
+    assert.match(text, /\* The AI check was blocked\. Please read the ticket carefully\./);
+    assert.doesNotMatch(text, /Serious illness|medical|high confidence/i);
+    // The crisis line does not claim a risk was found.
+    assert.doesNotMatch(text, /signals suggest a possible risk to life/);
+    assert.match(text, /follow your crisis procedure if it is needed/);
+  });
+
+  test('a blocked AI check merged into a rule signal keeps the quotes and adds the blocked line', () => {
+    const merged = { category: 'medical', label: 'Medical', confidence: 'high', crisis: true, evidence: ['my inhaler ran out'], reason: 'moderated' };
+    const text = buildNoteText([merged]);
+    assert.match(text, /\* Medical \(high confidence\): "my inhaler ran out" The AI check was blocked\. Please read the ticket carefully\./);
+    assert.match(text, /follow your crisis procedure if it is needed/);
+  });
+
+  test('a real crisis next to a blocked AI check keeps the real crisis line', () => {
+    const text = buildNoteText([{ ...MODERATION_SIGNAL }, { ...signal, crisis: true }]);
+    assert.match(text, /signals suggest a possible risk to life/);
   });
 });
 
@@ -620,6 +642,19 @@ describe('processIssue with the Forge LLM', () => {
     assert.ok(prop.signals.length > 0);
     assert.ok(prop.signals.every((s) => s.source === 'rules'));
     assert.ok(!JSON.stringify(logger.lines).includes('ticket text'));
+  });
+
+  test('a blocked AI check is stored with reason "moderated" and the note says the check was blocked', async () => {
+    const jira = fakeJira({ summary: 'Direct debit', description: adf('Please update my direct debit date to the 5th.') });
+    const client = { chat: async () => ({ choices: [{ finish_reason: 'refusal', message: { content: '' } }] }) };
+    await runWith(jira, { llm: { client } });
+    const prop = jira.state.property;
+    assert.equal(prop.llmError, 'moderated');
+    assert.equal(prop.crisis, 'true');
+    assert.deepEqual(prop.signals.map((s) => [s.category, s.reason, s.evidence.length]), [['medical', 'moderated', 0]]);
+    const note = jira.state.comments[0].requested.body;
+    assert.match(note, /\* The AI check was blocked\. Please read the ticket carefully\./);
+    assert.doesNotMatch(note, /Serious illness/);
   });
 
   test('the LLM only gets the time left in the budget', async () => {

@@ -10,6 +10,7 @@ import {
   glanceStatus,
   headerStatus,
   dynamicStatus,
+  crisisBanner,
   GLANCE_UNAVAILABLE,
   GLANCE_OPEN_TO_CHECK,
 } from '../src/shared/status.js';
@@ -164,6 +165,27 @@ describe('glanceStatus', () => {
     assert.equal(viewModule.glanceStatus, glanceStatus);
     assert.equal(viewModule.headerStatus, headerStatus);
     assert.equal(viewModule.GLANCE_UNAVAILABLE, GLANCE_UNAVAILABLE);
+  });
+
+  test('a crisis from a blocked AI check only says "AI check blocked", still red', () => {
+    const moderated = { category: 'medical', label: 'Medical', confidence: 'high', crisis: true, evidence: [], reason: 'moderated' };
+    const view = buildView(property({ crisis: 'true', signals: [moderated] }));
+    assert.equal(view.crisisReason, 'moderated');
+    const status = glanceStatus(view);
+    assert.equal(status.label, 'AI check blocked');
+    assert.equal(status.appearance, 'removed');
+    assert.equal(status.crisis, true);
+    assert.equal(status.moderated, true);
+    assert.equal(glanceStatus(buildView(property({ crisis: 'true', status: 'confirmed', signals: [moderated] }))).label, 'AI check blocked · Confirmed');
+    assert.equal(headerStatus(view).status.value.label, 'AI check blocked');
+    const banner = crisisBanner(view);
+    assert.deepEqual(banner, { title: 'AI check blocked', text: 'The AI check was blocked. Please read the ticket carefully.', moderated: true });
+    // A real crisis next to it is still "Crisis".
+    const both = buildView(property({ crisis: 'true', signals: [moderated, signal('financial', { crisis: true })] }));
+    assert.equal(both.crisisReason, null);
+    assert.equal(glanceStatus(both).label, 'Crisis');
+    assert.equal(crisisBanner(both).title, 'Possible risk to life');
+    assert.equal(glanceStatus(buildView(crisisProperty())).moderated, false);
   });
 
   test('dynamicStatus has the shape Jira expects', () => {

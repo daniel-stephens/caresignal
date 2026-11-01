@@ -14,7 +14,11 @@ export {
   dynamicStatus,
   GLANCE_UNAVAILABLE,
   GLANCE_OPEN_TO_CHECK,
+  MODERATED_TEXT,
+  MODERATED_LABEL,
+  crisisBanner,
 } from '../shared/status.js';
+import { MODERATED_TEXT, MODERATED_LABEL, isModerated, isModerationOnly } from '../shared/status.js';
 
 export const FOOTER_TEXT =
   'CareSignal highlights signals for a trained person to review; it does not make decisions about customers.';
@@ -27,6 +31,40 @@ const CONFIDENCE = {
   low: { text: 'Low confidence', appearance: 'default' },
 };
 export const confidenceLozenge = (confidence) => CONFIDENCE[confidence] || CONFIDENCE.low;
+
+export const NO_EVIDENCE_TEXT = 'No quoted text was stored for this signal.';
+
+/**
+ * How one signal is shown in the agent panel:
+ *   { title, confidence, crisis, evidence, note, emptyText }
+ *   title       bold heading;
+ *   confidence  the confidence lozenge, or null to show none;
+ *   crisis      true to show the "Possible risk to life" lozenge;
+ *   evidence    the quotes to show;
+ *   note        an extra line (MODERATED_TEXT for a blocked AI check), or null;
+ *   emptyText   shown when there are no quotes and no note, or null.
+ *
+ * A blocked AI check on its own (reason "moderated", no quotes) is NOT shown
+ * as a medical finding: no category name, no confidence and no risk lozenge,
+ * only "AI check blocked" and MODERATED_TEXT. When the block was merged into
+ * a signal the rules really found, that signal is shown as usual with
+ * MODERATED_TEXT added under its quotes.
+ */
+export const signalDisplay = (signal) => {
+  const evidence = Array.isArray(signal && signal.evidence) ? signal.evidence : [];
+  if (isModerationOnly(signal)) {
+    return { title: MODERATED_LABEL, confidence: null, crisis: false, evidence: [], note: MODERATED_TEXT, emptyText: null };
+  }
+  const note = isModerated(signal) ? MODERATED_TEXT : null;
+  return {
+    title: signal.label,
+    confidence: confidenceLozenge(signal.confidence),
+    crisis: signal.crisis === true,
+    evidence,
+    note,
+    emptyText: evidence.length === 0 && !note ? NO_EVIDENCE_TEXT : null,
+  };
+};
 
 /**
  * A short readable date and time, such as "31 Oct 2026, 14:05". Uses the

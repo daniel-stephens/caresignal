@@ -34,6 +34,7 @@
 // guidance wording shows on old tickets too.
 
 import { buildGuidance, CRISIS_STEP } from '../detection/guidance.js';
+import { MODERATED_REASON, isModerated } from '../shared/status.js';
 import {
   processIssue as defaultProcessIssue,
   readProperty,
@@ -186,6 +187,9 @@ export const cleanSignals = (signals) =>
       confidence: typeof s.confidence === 'string' ? s.confidence : 'low',
       crisis: s.crisis === true,
       evidence: (Array.isArray(s.evidence) ? s.evidence : []).filter((e) => typeof e === 'string' && e),
+      // A blocked AI check (see MODERATION_SIGNAL). The panel shows
+      // MODERATED_TEXT for it instead of a finding.
+      ...(isModerated(s) ? { reason: MODERATED_REASON } : {}),
     }));
 
 /**
@@ -223,9 +227,13 @@ export const buildView = (property, { state } = {}) => {
     state: STATE.SIGNALS,
     status: DECIDED_STATUSES.includes(property.status) ? property.status : 'pending',
     crisis,
+    // 'moderated' when the only crisis flag is a blocked AI check, so the
+    // panel and the status context say "The AI check was blocked" instead of
+    // reporting a risk the ticket text did not show. Otherwise null.
+    crisisReason: crisis && guidance.moderatedOnly ? MODERATED_REASON : null,
     // The first thing to do in a crisis, shown inside the red banner so the
     // agent does not have to scroll to the next-steps list to find it.
-    crisisStep: crisis ? CRISIS_STEP : null,
+    crisisStep: crisis ? guidance.crisisStep || CRISIS_STEP : null,
     escalated: isTrue(property.escalated),
     signals,
     nextSteps: guidance.nextSteps,

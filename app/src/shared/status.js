@@ -19,6 +19,28 @@ export const statusLozenge = (status) => STATUS[status] || STATUS.pending;
 // same words, so the two never disagree.
 export const CRISIS_TITLE = 'Possible risk to life';
 
+// A signal with `reason: MODERATED_REASON` was added because the AI check was
+// blocked by moderation or a safety refusal (see MODERATION_SIGNAL in
+// ../detection/index.js). It is a "please check" flag, not a finding about the
+// customer, so every place that shows it uses MODERATED_TEXT instead of a
+// category name. These live here because the detection code, the note, the
+// panel and the status context all need the same words.
+export const MODERATED_REASON = 'moderated';
+export const MODERATED_TEXT = 'The AI check was blocked. Please read the ticket carefully.';
+// Short lozenge text for the status context when the only crisis is a
+// blocked AI check.
+export const MODERATED_LABEL = 'AI check blocked';
+
+/** True for a signal (or a panel view signal) marked as a blocked AI check. */
+export const isModerated = (signal) => Boolean(signal) && signal.reason === MODERATED_REASON;
+
+/**
+ * True for the synthetic moderation signal on its own: marked as moderated
+ * and with no evidence, so nothing about it came from the ticket text.
+ */
+export const isModerationOnly = (signal) =>
+  isModerated(signal) && !(Array.isArray(signal.evidence) && signal.evidence.length > 0);
+
 /**
  * The short CareSignal status for a ticket, built from the same `view` object
  * that getPanel returns (see buildView in ../resolvers/panel.js). The status
@@ -31,6 +53,8 @@ export const CRISIS_TITLE = 'Possible risk to life';
  *   appearance  a UI Kit Lozenge appearance. Red ('removed') is used only
  *               for a crisis, the same rule as in the panel;
  *   crisis      true when the crisis should be shown prominently;
+ *   moderated   true when that crisis is only a blocked AI check (the label
+ *               is then "AI check blocked", not "Crisis");
  *   hasSignals  true when the ticket has signals (pending or decided);
  *   text        the full line, such as "CareSignal: Crisis".
  *
@@ -44,10 +68,16 @@ export const glanceStatus = (view) => {
     const count = Array.isArray(view.signals) ? view.signals.length : 0;
     const status = view.status || 'pending';
     if (view.crisis && status !== 'dismissed') {
+      // A crisis that comes only from a blocked AI check says so, so it is
+      // never read as a risk found in the ticket. It stays red because the
+      // block can mean the ticket mentions self-harm.
+      const moderated = view.crisisReason === MODERATED_REASON;
+      const base = moderated ? MODERATED_LABEL : 'Crisis';
       result = {
-        label: status === 'confirmed' ? 'Crisis · Confirmed' : 'Crisis',
+        label: status === 'confirmed' ? `${base} · Confirmed` : base,
         appearance: 'removed',
         crisis: true,
+        moderated,
       };
     } else {
       const review = statusLozenge(status);
@@ -66,7 +96,23 @@ export const glanceStatus = (view) => {
   } else {
     result = { label: 'Not checked', appearance: 'default', crisis: false };
   }
-  return { ...result, hasSignals: state === 'signals', text: `${PANEL_TITLE}: ${result.label}` };
+  return { moderated: false, ...result, hasSignals: state === 'signals', text: `${PANEL_TITLE}: ${result.label}` };
+};
+
+// The crisis banner text when the crisis comes from the ticket text.
+export const CRISIS_BANNER_TEXT =
+  'One or more signals suggest the customer may be at risk. Follow your crisis procedure first, before anything else on this ticket.';
+
+/**
+ * Title and text for the red crisis banner in the agent panel and the status
+ * context, built from a panel `view`. When the only crisis is a blocked AI
+ * check (`view.crisisReason === 'moderated'`) it says so, instead of saying a
+ * risk was found. Returns null when the view has no crisis.
+ */
+export const crisisBanner = (view) => {
+  if (!view || !view.crisis) return null;
+  if (view.crisisReason === MODERATED_REASON) return { title: MODERATED_LABEL, text: MODERATED_TEXT, moderated: true };
+  return { title: CRISIS_TITLE, text: CRISIS_BANNER_TEXT, moderated: false };
 };
 
 // Used when the status could not be read for a reason that says nothing about
