@@ -49,6 +49,8 @@ export const RESUME_TEXT = 'Resume';
 export const CONFIRM_TITLE = 'Check recent tickets?';
 export const CONFIRM_START_TEXT = 'Confirm and start';
 export const CONFIRM_CANCEL_TEXT = 'Cancel';
+export const CRISIS_CONFIRM_LINE =
+  'Tickets with a possible risk to life always get an internal note and a priority of at least High, whatever these settings say.';
 
 /**
  * The confirmation's lines, from previewBackfill's `preview`: the project,
@@ -66,14 +68,18 @@ export const confirmLines = (preview) => {
     `Only unresolved tickets created in the last ${days} days that CareSignal has not checked yet. Resolved tickets are skipped.`,
   ];
   const target = typeof p.targetPriority === 'string' && p.targetPriority ? ` to ${p.targetPriority}` : '';
+  // A possible risk to life always gets both actions, whatever the settings
+  // (processIssue.js `actionsFor`), so this line is always shown (PR #63
+  // review round 2).
+  lines.push(CRISIS_CONFIRM_LINE);
   if (p.raisePriority && p.addNote) {
-    lines.push(`Tickets that need priority care may have their priority raised${target} and get an internal note.`);
+    lines.push(`Other tickets that need priority care may have their priority raised${target} and get an internal note.`);
   } else if (p.raisePriority) {
-    lines.push(`Tickets that need priority care may have their priority raised${target}.`);
+    lines.push(`Other tickets that need priority care may have their priority raised${target}. Internal notes are turned off for them in the settings.`);
   } else if (p.addNote) {
-    lines.push('Tickets that need priority care may get an internal note.');
+    lines.push('Other tickets that need priority care may get an internal note. Priority changes are turned off for them in the settings.');
   } else {
-    lines.push('Priority changes and internal notes are turned off in the settings, so tickets only get a CareSignal result.');
+    lines.push('Priority changes and internal notes are turned off in the settings, so other tickets only get a CareSignal result.');
   }
   if (p.aiCheck) lines.push('Each ticket also uses the AI check (the Atlassian-hosted Forge LLM).');
   return lines;

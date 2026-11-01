@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import yaml from 'js-yaml';
 
 import { checkUncheckedTicket, ALREADY_CHECKED } from '../src/processing/checkTicket.js';
+import { actionsFor } from '../src/processing/processIssue.js';
 import {
   createBackfillWorker,
   newRunState,
@@ -52,6 +53,7 @@ import {
   projectOptions,
   getStartedErrorText,
   confirmLines,
+  CRISIS_CONFIRM_LINE,
   QUEUE_STEPS,
   BACKFILL_INTRO,
 } from '../src/frontend/getStartedView.js';
@@ -1120,22 +1122,62 @@ describe('Get started page wording', () => {
     assert.ok(text.includes('Project: Support (SUP).'));
     assert.ok(text.includes('at most 12 tickets'));
     assert.ok(text.includes('unresolved tickets created in the last 30 days'));
-    assert.ok(text.includes('priority raised to High and get an internal note'));
+    assert.ok(text.includes('Other tickets that need priority care may have their priority raised to High and get an internal note.'));
     assert.ok(text.includes('AI check'));
-    // Each action only when its setting is on.
-    let t = confirmLines({ ...preview, raisePriority: false, aiCheck: false }).join('\n');
-    assert.ok(t.includes('internal note'));
-    assert.equal(t.includes('priority raised'), false);
-    assert.equal(t.includes('AI check'), false);
-    t = confirmLines({ ...preview, addNote: false }).join('\n');
-    assert.ok(t.includes('priority raised to High.'));
-    assert.equal(t.includes('internal note'), false);
-    t = confirmLines({ ...preview, addNote: false, raisePriority: false }).join('\n');
-    assert.ok(t.includes('turned off'));
+    assert.equal(confirmLines({ ...preview, aiCheck: false }).join('\n').includes('AI check'), false);
     // min(estimate, 100), and the cap when Jira could not count.
     assert.ok(confirmLines({ ...preview, estimate: 500, atMost: 100 }).join('\n').includes('at most 100 tickets'));
     assert.ok(confirmLines({ ...preview, estimate: null, atMost: 100 }).join('\n').includes('at most 100 tickets (Jira could not count them'));
     assert.ok(confirmLines({ ...preview, estimate: 1, atMost: 1 }).join('\n').includes('at most 1 ticket.'));
+  });
+
+  // PR #63 review round 2: a possible risk to life always gets both actions
+  // (processIssue.js actionsFor), whatever the settings, so the confirmation
+  // always says so, and the settings lines only speak for "other tickets".
+  describe('the confirmation for each priority and note setting', () => {
+    const preview = { projectKey: 'SUP', estimate: 3, atMost: 3, cap: 100, days: 30, targetPriority: 'High', aiCheck: false };
+    const cases = [
+      { raisePriority: true, addNote: true, expect: 'Other tickets that need priority care may have their priority raised to High and get an internal note.' },
+      {
+        raisePriority: true,
+        addNote: false,
+        expect: 'Other tickets that need priority care may have their priority raised to High. Internal notes are turned off for them in the settings.',
+      },
+      {
+        raisePriority: false,
+        addNote: true,
+        expect: 'Other tickets that need priority care may get an internal note. Priority changes are turned off for them in the settings.',
+      },
+      {
+        raisePriority: false,
+        addNote: false,
+        expect: 'Priority changes and internal notes are turned off in the settings, so other tickets only get a CareSignal result.',
+      },
+    ];
+    for (const c of cases) {
+      test(`raise priority ${c.raisePriority ? 'on' : 'off'}, internal note ${c.addNote ? 'on' : 'off'}`, () => {
+        const lines = confirmLines({ ...preview, raisePriority: c.raisePriority, addNote: c.addNote });
+        assert.ok(lines.includes(CRISIS_CONFIRM_LINE), 'the risk-to-life line is always there');
+        assert.equal(
+          CRISIS_CONFIRM_LINE,
+          'Tickets with a possible risk to life always get an internal note and a priority of at least High, whatever these settings say.'
+        );
+        assert.ok(lines.includes(c.expect), lines.join('\n'));
+        // No line claims that tickets in general (rather than other tickets)
+        // escape the actions.
+        for (const line of lines) {
+          if (line === CRISIS_CONFIRM_LINE || line.startsWith('Project:') || line.startsWith('CareSignal will') || line.startsWith('Only ')) continue;
+          assert.ok(/other tickets/i.test(line), line);
+        }
+      });
+    }
+
+    test('the risk-to-life line matches what processing does with both settings off', () => {
+      const forced = actionsFor({ ...DEFAULT_SETTINGS, raisePriority: false, addNote: false }, { crisis: true });
+      assert.deepEqual([forced.raisePriority, forced.addNote], [true, true]);
+      const normal = actionsFor({ ...DEFAULT_SETTINGS, raisePriority: false, addNote: false });
+      assert.deepEqual([normal.raisePriority, normal.addNote], [false, false]);
+    });
   });
 
   test('the page asks for confirmation before it starts a run', () => {
@@ -1165,6 +1207,12 @@ describe('README and manifest', () => {
     assert.ok(readme.indexOf('## Getting started') < readme.indexOf('## Setting up the Priority Care queue'));
     assert.ok(readme.includes(PRIORITY_CARE_JQL));
     assert.equal(QUEUE_STEPS.length, 5);
+  });
+
+  test('README step 3 says a possible risk to life always gets the note and at least High', () => {
+    const step3 = readme.slice(readme.indexOf('3. **Check recent tickets.**'), readme.indexOf('4. **See the results**'));
+    assert.ok(step3.includes('tickets with a possible risk to life always get an internal note and a priority of at least High, whatever the settings say'));
+    assert.ok(step3.includes('other escalated tickets may have their priority raised'));
   });
 
   test('the queue consumer runs the backfill worker with a longer timeout', () => {
