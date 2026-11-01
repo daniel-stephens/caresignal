@@ -30,12 +30,30 @@ Other useful searches:
 | JQL | Shows |
 |---|---|
 | `caresignalCrisis = "true"` | tickets with possible risk to life. Handle these first. |
+| `caresignalOutcome = "support"` | support needs: recorded, with a note, but not escalated (see below). Use it for an optional **Support needs** queue. |
 | `caresignalFlagged = "true" AND caresignalStatus = "pending"` | every flagged ticket not yet reviewed |
 | `caresignalCategory = "medical"` | tickets in one category (`medical`, `bereavement`, `financial`, `disability`, `abuse`, `scams`) |
 
 Tickets created before the app was installed have no property. Use **Check this ticket** in the CareSignal panel to process them.
 
 Verified on caresignal-dev on 2026-11-01. Test ticket ES-1 (bereavement, medical and financial) was flagged and its priority raised to High. It got an internal note (`jsdPublic: false`, no public comments) and appeared in the Priority Care queue.
+
+## Three outcomes: Crisis, Priority, Support needs
+
+Every checked ticket gets one `outcome` in the `caresignal` property (JQL alias `caresignalOutcome`):
+
+| Outcome | When | What CareSignal does |
+|---|---|---|
+| `crisis` | any signal suggests a possible risk to life | exactly as before: always raises the priority (at least High) and adds the note, whatever the settings say |
+| `priority` | a medium or high signal that suggests harm or serious detriment now (supply at risk with a medical need, money trouble, distress or not coping, abuse, an active scam, a recent loss with distress, a communication barrier that is already causing harm) | exactly as before: raises the priority, adds the internal note, and the ticket is in the Priority Care queue |
+| `support` | medium or high signals that are all current needs calling for an adjustment, a record or a register offer, with no urgent action | adds the internal note with a **Support needs** heading (if *Add an internal note* is on) and stores the property, but **never raises the priority** and is **not** escalated |
+| `none` | no signal, or low signals only | stores the property; low signals are shown in the panel |
+
+`escalated` still means "priority or crisis", so the Priority Care queue JQL above is unchanged. The panel shows a calm blue "Support needs" message and the status lozenge reads "Support needs · Pending review".
+
+How the urgency is decided: the LLM gives `"urgency": "priority" | "support"` for each signal, defined in general terms in the prompt, and defaults to priority when unsure. A reply without the field (for example one saved before this change) is priority. The phrase rules mark support only in a narrow case: a disability, or a long-term condition or equipment at home, in a ticket that asks for an accessible format, a contact preference or the Priority Services Register, and has nothing that points to harm now. When the rules and the LLM disagree, the more urgent one wins. Crisis and abuse are never support. A later customer comment can raise a support ticket to priority (the priority is then raised and a comment note added), and a comment can never lower a priority ticket. Tickets checked before this change have no `outcome` until they are checked again; their `escalated` flag is unchanged.
+
+The dashboard gadget shows a **Support needs** tile, and the Rovo `get-overview` action returns a `supportNeeds` count.
 
 ## Priority Services Register suggestions
 
@@ -69,7 +87,7 @@ So a customer does not have to explain their situation again ("tell us once"), t
 
 Team leads and vulnerability champions can add a **CareSignal overview** gadget to a Jira dashboard. It shows, for one period and optionally one project:
 
-- tickets **flagged**, **escalated** (a medium or high confidence signal) and **crisis** (possible risk to life; red when above 0);
+- tickets **flagged**, **escalated** (outcome priority or crisis), **support needs** (recorded but not escalated) and **crisis** (possible risk to life; red when above 0);
 - **waiting for review**: escalated tickets still pending, with the key of the oldest one (a link) and how long ago it was created ("created 12 days ago"; CareSignal has no reliable "escalated at" time, because a later comment can escalate a ticket). These two figures cover **all pending tickets created in the last 12 months**, whatever the period, so an old backlog never drops out of a short view;
 - **review status**: pending, confirmed and dismissed counts, and the **dismiss rate** (dismissed ÷ decided), a quality signal for the detector;
 - the **median time to decision (decided tickets only)**, from ticket created to the agent's Confirm or Dismiss, from the latest 200 decided tickets at most. Tickets still pending are not in it, so slow reviews do not show here: read it next to the waiting figures. It loads just after the other figures;
@@ -137,7 +155,7 @@ Team leads and vulnerability champions can ask the **CareSignal Insights** Rovo 
 
 | Action | Gives |
 |---|---|
-| `get-overview` | flagged, escalated and crisis counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate |
+| `get-overview` | flagged, escalated, support-needs and crisis counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate |
 | `get-category-stats` | for one category (`medical`, `bereavement`, `financial`, `disability`, `abuse`, `scams`): flagged tickets and the median time to decision |
 | `get-review-backlog` | escalated tickets still pending review, and the oldest one's key and age (tickets created in the last 12 months, like the gadget) |
 
@@ -239,6 +257,8 @@ Run these from `app/`:
    ```
 
    The "Rules + LLM" heading says how many tickets had an LLM answer. Tickets with no live result are scored with the rules only (the production fallback), and a warning says how many there are. `--ran-only` scores both detectors on only the tickets that really ran in Forge, to show what the LLM adds.
+
+   When tickets carry an `outcome` (`crisis`, `priority`, `support` or `none`), the eval also prints the outcome confusion matrix and lists the tickets that came out lower or higher than expected. `app/test/fixtures/outcomes.json` holds fresh support/priority boundary tickets for this: `node scripts/eval.mjs --tickets test/fixtures/outcomes.json`.
 
 5. Turn it off: unset the key and deploy development again with the normal manifest (which has no trigger), so the trigger is taken off the dev site:
 

@@ -5,7 +5,8 @@
 // The agent answers only from these three actions (see the `rovo:agent`
 // prompt in manifest.yml):
 //
-//   get-overview        flagged, escalated and crisis counts, flagged tickets
+//   get-overview        flagged, escalated, support-needs (issue #39) and
+//                       crisis counts, flagged tickets
 //                       per category, the review status and the dismiss rate,
 //                       for a period and, optionally, one project;
 //   get-category-stats  one category: flagged tickets and the median time
@@ -276,6 +277,7 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
       figures: {
         flagged: figure(o.flagged),
         escalated: figure(o.escalated),
+        supportNeeds: figure(o.support),
         crisis: figure(o.crisis),
         byCategory: o.categories.map((c) => ({ category: c.key, label: c.label, flagged: figure(c.count) })),
         reviewStatus: { pending: figure(o.pending), confirmed: figure(o.confirmed), dismissed: figure(o.dismissed) },
@@ -283,7 +285,7 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
       },
       notes: [
         COUNTS_NOTE,
-        'Escalated means a medium or high confidence signal. Crisis means a possible risk to life. A ticket with signals in two categories counts in both. The dismiss rate is dismissed ÷ (confirmed + dismissed).',
+        'Escalated means the outcome was Priority or Crisis, so the ticket went to the escalated (Priority Care) queue. Support needs means a current need that calls for an adjustment, a record or a register offer, with no urgent action, so it is recorded but not escalated. Crisis means a possible risk to life. A ticket with signals in two categories counts in both. The dismiss rate is dismissed ÷ (confirmed + dismissed).',
       ],
     };
   };

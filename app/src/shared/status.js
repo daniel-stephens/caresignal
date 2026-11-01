@@ -19,6 +19,15 @@ export const statusLozenge = (status) => STATUS[status] || STATUS.pending;
 // same words, so the two never disagree.
 export const CRISIS_TITLE = 'Possible risk to life';
 
+// A support outcome (issue #39): a current need that calls for an
+// adjustment, a record or a register offer, with no urgent action. The
+// panel shows SUPPORT_TEXT in a calm information message, and the status
+// lozenge says "Support needs" in the review colour (blue while pending),
+// never red or yellow.
+export const SUPPORT_TITLE = 'Support needs';
+export const SUPPORT_TEXT =
+  'The customer may need an adjustment, a record on their account or a register offer. No urgent action is suggested, so CareSignal did not raise the priority.';
+
 // A signal with `reason: MODERATED_REASON` was added because the AI check was
 // blocked by moderation or a safety refusal (see MODERATION_SIGNAL in
 // ../detection/index.js). It is a "please check" flag, not a finding about the
@@ -114,6 +123,8 @@ export const isRaisedByComment = (signal) => Boolean(signal) && signal.raisedByC
  *   crisis      true when the crisis should be shown prominently;
  *   moderated   true when that crisis is only a blocked AI check (the label
  *               is then "AI check blocked", not "Crisis");
+ *   support     true for a support outcome (issue #39), shown as
+ *               "Support needs · Pending review" (only present then);
  *   hasSignals  true when the ticket has signals (pending or decided);
  *   text        the full line, such as "CareSignal: Crisis".
  *
@@ -148,10 +159,16 @@ export const glanceStatus = (view) => {
       // "2 signals · 1 from a comment · Pending review" (issue #27).
       const fromComment = (Array.isArray(view.signals) ? view.signals : []).filter(isFromComment).length;
       const commentPart = fromComment ? ` · ${fromComment} ${FROM_COMMENT_TEXT}` : '';
+      // A support outcome says "Support needs" instead of the count (issue
+      // #39), in the same calm review colour. A dismissed ticket shows the
+      // count as before: the agent decided the signals do not apply.
+      const support = view.outcome === 'support' && status !== 'dismissed';
+      const what = support ? SUPPORT_TITLE : `${count} ${count === 1 ? 'signal' : 'signals'}`;
       result = {
-        label: `${count} ${count === 1 ? 'signal' : 'signals'}${commentPart} · ${review.text}`,
+        label: `${what}${commentPart} · ${review.text}`,
         appearance: review.appearance,
         crisis: false,
+        ...(support ? { support: true } : {}),
       };
     }
   } else if (state === 'clear') {

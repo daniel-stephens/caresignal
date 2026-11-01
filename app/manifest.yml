@@ -131,7 +131,7 @@ modules:
         6. If an action returns ok false, tell the user its `message` in your own words, and do not give figures.
 
         Choosing an action
-        - get-overview: flagged, escalated and crisis counts, flagged tickets by category, the review status (pending, confirmed, dismissed) and the dismiss rate.
+        - get-overview: flagged, escalated, support-needs and crisis counts, flagged tickets by category, the review status (pending, confirmed, dismissed) and the dismiss rate.
         - get-category-stats: one category's flagged count and median time to decision. Use it for questions about one category, such as "how many bereavement cases" or "how fast did we respond to bereavement cases".
         - get-review-backlog: escalated tickets still waiting for review, and the oldest one's key and age. This covers tickets created in the last 12 months, whatever period the user names; say so.
         - Period: pass the user's words as `period`, such as "this week", "this month", "last month", "this quarter", "last 90 days", or 7, 30 or 90. CareSignal supports the last 7, 30 or 90 days only. "This week" and "last week" are 7 days, "this month" and "last month" are 30 days, "this quarter", "last quarter" and "last 3 months" are 90 days. If the user asks for another period (for example "today", "this year" or a date range), say that CareSignal counts the last 7, 30 or 90 days, and offer the nearest one. With no period, leave it out (30 days).
@@ -169,7 +169,7 @@ modules:
       name: Get CareSignal overview
       function: rovo-overview
       actionVerb: GET
-      description: CareSignal figures for a period and, optionally, one project. Flagged, escalated and crisis ticket counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate. Counts only, no ticket text.
+      description: CareSignal figures for a period and, optionally, one project. Flagged, escalated, support-needs and crisis ticket counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate. Counts only, no ticket text.
       inputs:
         period:
           title: Period
@@ -297,6 +297,8 @@ modules:
   #   caresignalFlagged = "true" AND caresignalStatus = "pending"
   #   caresignalCategory = "medical"
   #   caresignalCrisis = "true"
+  #   caresignalOutcome = "support"     (issue #39: crisis, priority, support
+  #                                      or none; a "Support needs" queue)
   # Booleans are stored as the strings "true"/"false" (the index has no
   # boolean type), so always quote them in JQL.
   jira:entityProperty:
@@ -319,6 +321,11 @@ modules:
         - path: status
           type: string
           searchAlias: caresignalStatus
+        # Issue #39. A ticket stored before #39 has no `outcome` until it is
+        # checked again; `escalated` still means priority or crisis.
+        - path: outcome
+          type: string
+          searchAlias: caresignalOutcome
   # Forge LLMs: Atlassian-hosted Claude models, so ticket text stays inside
   # Atlassian. Adding this module is a major version upgrade, so site admins
   # must approve the update on existing installs.

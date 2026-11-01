@@ -18,7 +18,7 @@
 // built here encodes its dynamic parts with encodeURIComponent, which is why
 // the trigger adapter can safely wrap paths with `assumeTrustedRoute`.
 
-import { shouldEscalate, hasCrisis } from '../detection/rules.js';
+import { hasCrisis, outcomeOf, isEscalatedOutcome } from '../detection/rules.js';
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { suggestPsr, cleanPsr, canScanText, psrNeedsFor } from '../detection/psr.js';
@@ -63,9 +63,30 @@ export const PROPERTY_KEY = 'caresignal';
 //   - on a PSR suggestion, `comment: true` when its quote is from a comment;
 //   - `history`: earlier decisions, kept when a comment re-opens a dismissed
 //     ticket.
+// Issue #39 (three outcomes) added, again without a new version:
+//   - `outcome`: "crisis" | "priority" | "support" | "none" (see outcomeOf in
+//     ../detection/rules.js), indexed for JQL as caresignalOutcome;
+//   - on a signal, `urgency: "support"` for a support need. A signal without
+//     it is priority, so every older property reads exactly as before;
+//   - on a comment record, `support: true` when the comment gets a "Support
+//     needs" note (see ./processComment.js).
+//   `escalated` keeps its meaning for JQL: the outcome is priority or crisis.
+//   A property written before #39 has no `outcome`; readers work it out from
+//   the signals (see outcomeFromProperty).
 // Every write goes through fitProperty (./propertySize.js), which keeps the
 // value well under Jira's 32 KB limit.
 export const PROPERTY_VERSION = 3;
+
+/**
+ * The outcome of a stored property: its `outcome` when that is one of the
+ * four, otherwise (a property written before issue #39) worked out from its
+ * signals, which then always gives crisis, priority or none, as before.
+ */
+export const outcomeFromProperty = (property) => {
+  const stored = property && property.outcome;
+  if (['crisis', 'priority', 'support', 'none'].includes(stored)) return stored;
+  return outcomeOf(property && property.signals);
+};
 
 // Statuses that mean a person has already made a decision. Re-processing must
 // never overwrite these.
@@ -357,6 +378,14 @@ export const raisePriority = async (requestJira, issueId, current, targetPriorit
 // ---------------------------------------------------------------------------
 
 const NOTE_INTRO = 'possible vulnerability signals in this ticket. This note is internal and not visible to the customer.';
+// The note for a support outcome (issue #39). It still starts with
+// NOTE_MARKER, so the duplicate check finds it like any other note.
+const NOTE_SUPPORT_INTRO = 'possible support needs in this ticket. This note is internal and not visible to the customer.';
+export const SUPPORT_HEADING = 'Support needs';
+export const NOTE_SUPPORT =
+  `${SUPPORT_HEADING}: the customer may need an adjustment, a record on their account or a register offer. No urgent action is suggested, so CareSignal did not raise the priority.`;
+/** The "Support needs" lines of a note: [] unless the outcome is support. */
+export const supportLines = (outcome) => (outcome === 'support' ? ['', NOTE_SUPPORT] : []);
 const NOTE_CRISIS =
   'One or more signals suggest a possible risk to life. Please follow your crisis procedure first.';
 const NOTE_MODERATED_CRISIS =
@@ -444,12 +473,16 @@ export const noteFooterLines = (preset) => {
  * Services Register line when `psr` has suggestions, and a pointer to the
  * CareSignal panel. Evidence is quoted exactly as detected (short snippets,
  * never the full ticket). `preset` adds that industry's regulator line at
- * the end (none for energy, see noteFooterLines).
+ * the end (none for energy, see noteFooterLines). `outcome` "support"
+ * (issue #39) gives the "Support needs" wording; any other value, or none,
+ * gives the note exactly as before.
  */
-export const buildNoteText = (signals, { psr, preset } = {}) =>
+export const buildNoteText = (signals, { psr, preset, outcome } = {}) =>
   [
-    `${NOTE_MARKER}: ${NOTE_INTRO}`,
+    `${NOTE_MARKER}: ${outcome === 'support' ? NOTE_SUPPORT_INTRO : NOTE_INTRO}`,
     ...crisisLine(signals),
+    // A support outcome says so, and that the priority was left alone.
+    ...supportLines(outcome),
     '',
     ...signals.map((s) => `* ${signalLine(s)}`),
     ...psrLine(psr),
@@ -507,8 +540,8 @@ const deleteComment = async (requestJira, issueId, commentId) => {
  * code `comment-not-internal`. The caller stores that code so we never try
  * again on this ticket.
  */
-export const addInternalNote = (requestJira, issueId, signals, { psr, preset } = {}) =>
-  postInternalNote(requestJira, issueId, buildNoteText(signals, { psr, preset }));
+export const addInternalNote = (requestJira, issueId, signals, { psr, preset, outcome } = {}) =>
+  postInternalNote(requestJira, issueId, buildNoteText(signals, { psr, preset, outcome }));
 
 /**
  * Post `text` as an internal note and return its comment id. The checks are
@@ -594,7 +627,8 @@ export const writeProperty = async (requestJira, issueId, value) => {
  *   {
  *     version: 2,
  *     flagged: "true" | "false",        // any signal at all
- *     escalated: "true" | "false",      // any medium/high signal
+ *     escalated: "true" | "false",      // outcome is priority or crisis
+ *     outcome: "crisis" | "priority" | "support" | "none",  // issue #39
  *     crisis: "true" | "false",         // any signal marks a risk to life
  *     categories: ["medical", ...],
  *     signals: [...],                   // merged rule + LLM signals, each with
@@ -702,7 +736,10 @@ export const processIssue = async (issueId, options = {}) => {
   const signals = keepCommentEvidence(applyCommentRecords(detection.signals, prior.comments), prior.signals);
   if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;
-  const escalated = shouldEscalate(signals);
+  // One outcome per ticket (issue #39): crisis, priority, support or none.
+  // `escalated` (the Priority Care queue) is crisis or priority only.
+  const outcome = outcomeOf(signals);
+  const escalated = isEscalatedOutcome(outcome);
 
   // A v1 property has no priorityChecked. If we raised the priority then, we
   // clearly checked it then.
@@ -752,15 +789,22 @@ export const processIssue = async (issueId, options = {}) => {
     ...(!canScanText(signals) && Array.isArray(prior.pendingPsr) && prior.pendingPsr.length
       ? { pendingPsr: cleanPsr(prior.pendingPsr, psrNeeds || undefined) }
       : {}),
+    // Issue #39. Last, so the fields above keep the order they always had.
+    outcome,
   };
 
   // 5b. Store the result BEFORE acting. A failure here throws (the trigger
   //    retries on 429/5xx).
   await writeProperty(requestJira, issueId, property);
-  if (!escalated) return { outcome: 'stored', property, errors: [] };
+  if (!escalated && outcome !== 'support') return { outcome: 'stored', property, errors: [] };
   // A crisis forces both actions; otherwise the settings decide (issue #37,
   // PR #43 review item 1). Both off and no crisis: nothing else to do.
-  const actions = actionsFor(settings, { crisis: hasCrisis(signals) });
+  // A support need (issue #39) never raises the priority: it only gets the
+  // note, when the "Add an internal note" setting is on.
+  const actions =
+    outcome === 'support'
+      ? { ...actionsFor(settings), raisePriority: false }
+      : actionsFor(settings, { crisis: hasCrisis(signals) });
   if (!actions.raisePriority && !actions.addNote) return { outcome: 'stored', property, errors: [] };
 
   // 6. Quiet actions for escalated tickets. Each is independent: a failure is
@@ -801,7 +845,7 @@ export const processIssue = async (issueId, options = {}) => {
     try {
       property.noteCommentId =
         (await findExistingNote(requestJira, issueId)) ||
-        (await addInternalNote(requestJira, issueId, signals, { psr: property.psr, preset: settings.preset }));
+        (await addInternalNote(requestJira, issueId, signals, { psr: property.psr, preset: settings.preset, outcome }));
     } catch (error) {
       record('comment', error);
       if (error.code === COMMENT_NOT_INTERNAL) property.noteError = COMMENT_NOT_INTERNAL;

@@ -17,6 +17,8 @@ export {
   MODERATED_TEXT,
   MODERATED_LABEL,
   crisisBanner,
+  SUPPORT_TITLE,
+  SUPPORT_TEXT,
 } from '../shared/status.js';
 import {
   MODERATED_TEXT,
@@ -35,6 +37,9 @@ import {
 } from '../shared/status.js';
 
 export { COMMENT_PREFIX, FROM_COMMENT_TEXT, RAISED_BY_COMMENT_TEXT };
+
+// The tag on one signal that is a support need (issue #39).
+export const SUPPORT_SIGNAL_TEXT = 'Support need';
 
 export const FOOTER_TEXT =
   'CareSignal highlights signals for a trained person to review; it does not make decisions about customers.';
@@ -106,6 +111,9 @@ export const signalDisplay = (signal) => {
   const note = isModerated(signal) ? MODERATED_TEXT : null;
   const title = signalTitle(signal);
   return {
+    // A support need (issue #39) gets a calm "Support need" tag. Only
+    // present then, so every other signal is shown as before.
+    ...(signal.urgency === 'support' && signal.crisis !== true ? { support: true } : {}),
     title,
     confidence: confidenceLozenge(signal.confidence),
     // No second "Possible risk to life" when the title already says it.

@@ -32,13 +32,33 @@
 //     moderation-like API errors in a row become "moderation-repeated", which
 //     adds no signal, so one setup problem cannot flag every ticket.
 
-import { detectSignals, shouldEscalate, hasCrisis, CATEGORIES, CONFIDENCE_LEVELS } from './rules.js';
+import {
+  detectSignals,
+  shouldEscalate,
+  hasCrisis,
+  outcomeOf,
+  isEscalatedOutcome,
+  OUTCOMES,
+  CATEGORIES,
+  CONFIDENCE_LEVELS,
+} from './rules.js';
 import { ticketText, rulesText, splitSubjectEvidence } from './subject.js';
 import { detectWithLlm } from './llm.js';
 import { combineSignals } from './combine.js';
 import { MODERATED_REASON } from '../shared/status.js';
 
-export { detectSignals, detectWithLlm, combineSignals, shouldEscalate, hasCrisis, CATEGORIES, CONFIDENCE_LEVELS };
+export {
+  detectSignals,
+  detectWithLlm,
+  combineSignals,
+  shouldEscalate,
+  hasCrisis,
+  outcomeOf,
+  isEscalatedOutcome,
+  OUTCOMES,
+  CATEGORIES,
+  CONFIDENCE_LEVELS,
+};
 
 /**
  * The signal added when the LLM was blocked by moderation: a possible crisis,

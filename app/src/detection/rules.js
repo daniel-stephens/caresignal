@@ -250,6 +250,12 @@ CRISIS_RULES.push({
 // unemployment, hospice, palliative care, mental health, being in hospital),
 // long-term conditions, equipment at home, disability, abuse and crisis rules
 // never have `past`.
+// `adjustable` marks a rule whose match may describe a need that only calls
+// for an adjustment (issue #39): a disability, or a long-term condition or
+// piece of equipment at home. Such a match can count as a "support" need,
+// but only under the strict conditions in supportMarker below. Every other
+// rule (crisis, abuse, scams, money, bereavement, acute illness, not coping)
+// is always "priority".
 const RULES = [
   // Bereavement. "Funeral plan" is an insurance product, not a loss.
   { past: /\b(passed away|funeral)$/i, category: 'bereavement', confidence: 'high', pattern: /\b(passed away|bereave(d|ment)|funeral(?! (plan|cover|insurance|policy))|death certificate|probate|executor of|deceased)\b/i },
@@ -280,7 +286,7 @@ const RULES = [
   },
 
   // Serious illness or medical dependency
-  { category: 'medical', confidence: 'high', pattern: /\b(dialysis|(on|home) oxygen|oxygen (machine|concentrator|supply)|ventilator|life support|feeding pump|suction (machine|pump)|medical equipment|stairlift|stair lift|hoist)\b/i },
+  { adjustable: true, category: 'medical', confidence: 'high', pattern: /\b(dialysis|(on|home) oxygen|oxygen (machine|concentrator|supply)|ventilator|life support|feeding pump|suction (machine|pump)|medical equipment|stairlift|stair lift|hoist)\b/i },
   // "Terminal" alone is usually a card terminal. Charity names mention cancer
   // without anyone being ill.
   {
@@ -304,6 +310,7 @@ const RULES = [
   // Register needs), serious long-term conditions, caring full time, and
   // depending on equipment at home.
   {
+    adjustable: true,
     category: 'medical',
     confidence: 'medium',
     pattern: /\b(insulin|nebuli[sz]er|epilep(sy|tic)|seizures?|kidney failure|copd|parkinson'?s|motor neurone|mnd|multiple sclerosis|mastectomy|full[- ]time carer|(been|was|were|got|recently|just|newly) diagnosed with|(relies|rely|relying|depends|dependent|reliant) on (a|an|his|her|my|the|their|our) (\w+ ){0,2}(machine|pump|monitor|concentrator|equipment))\b/i,
@@ -335,10 +342,11 @@ const RULES = [
   { category: 'financial', confidence: 'low', pattern: /\b(debt|tight (on|for) money|money is tight|payment plan)\b/i },
 
   // Disability
-  { category: 'disability', confidence: 'high', pattern: new RegExp(`\\b(i am|i'?m|my ${FAMILY} is) (also |completely |totally |profoundly |severely )?(disabled|blind|deaf|partially sighted|registered blind|a wheelchair user)\\b`, 'i') },
+  { adjustable: true, category: 'disability', confidence: 'high', pattern: new RegExp(`\\b(i am|i'?m|my ${FAMILY} is) (also |completely |totally |profoundly |severely )?(disabled|blind|deaf|partially sighted|registered blind|a wheelchair user)\\b`, 'i') },
   // Accounts, cards and features get "disabled" too, and people disable
   // direct debits and settings themselves ("I've disabled the direct debit").
   {
+    adjustable: true,
     category: 'disability',
     confidence: 'medium',
     pattern: /\b(disabilit(y|ies)|disabled|wheelchair|hard of hearing|hearing impair\w*|visually impaired|sight loss|learning disabilit\w*|autis(m|tic)|dyslexi\w*|braille|large print|sign language|bsl|my carer|registered carer)\b/i,
@@ -614,6 +622,104 @@ const trimEvidence = (sentence, match) => {
 
 const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
 
+// ---------------------------------------------------------------------------
+// Support needs (issue #39)
+// ---------------------------------------------------------------------------
+//
+// Not every current need is urgent. Someone who asks for letters in another
+// format, or to be contacted by email, has a real need that an agent should
+// record and act on, but it should not jump the Priority Care queue. So each
+// signal has an urgency:
+//   - "priority" (the default, and what every signal without an `urgency`
+//     field means): risk of harm or serious detriment now;
+//   - "support" (`urgency: 'support'`): a current need that calls for an
+//     adjustment, a record or a register offer, with no urgent action.
+//
+// The phrase rules mark "support" only in a narrow, clearly worded case, and
+// fail towards "priority" whenever there is any doubt. A category's signal is
+// "support" only when ALL of these hold:
+//   1. every medium or high match in that category came from an
+//      `adjustable` rule (disability, or a long-term condition or equipment
+//      at home), and none of them is a crisis;
+//   2. the ticket asks for one of three kinds of adjustment (ADJUSTMENT):
+//      an accessible format, a way of being contacted, or the Priority
+//      Services Register;
+//   3. no crisis rule matched anywhere in the ticket;
+//   4. nothing in the ticket points to harm now (HARM_NOW): supply at risk or
+//      off, money trouble, distress or fear, not coping, a planned
+//      interruption, or a communication barrier that is already stopping the
+//      customer (they cannot read, hear or use what we send, or have missed a
+//      visit or a payment).
+// The LLM gives its own urgency per signal (see ./llm.js), and when the two
+// disagree the more urgent one wins (see ./combine.js). Abuse and crisis are
+// never "support", whatever any detector says (see isSupportSignal).
+
+export const SUPPORT_URGENCY = 'support';
+
+// The three kinds of adjustment the rules recognise. Written from the kinds
+// of reasonable adjustment UK energy guidance describes (accessible formats,
+// contact preferences, the Priority Services Register), not from tickets.
+const ADJUSTMENT = new RegExp(
+  [
+    // Accessible formats.
+    '\\b(large|larger|bigger|big) (print|font|text|type)\\b',
+    '\\b(braille|easy[- ]read|screen ?reader|audio (version|format|copy|copies|cd|file)s?)\\b',
+    '\\b(text ?relay|relay uk|typetalk|bsl|sign language)\\b',
+    // Ways of being contacted.
+    "\\b(by|via|through) (e-?mail|text|sms|letter|post|writing)\\b",
+    '\\bin writing\\b',
+    "\\b(e-?mail|text|write to|message) (me|us|him|her|them)( only)? (instead|rather)\\b",
+    "\\b(e-?mail|text|writing|letters?) only\\b",
+    "\\b(rather than|instead of) (a )?(phon(e|ing)|call(s|ing)?|ring(ing)?|phone calls?)\\b",
+    "\\b(don'?t|do not|please don'?t|never|stop|no) (phon(e|ing)|call(ing)?|ring(ing)?)\\b",
+    "\\bcontact (me|us|him|her|them) (by|via|through|only)\\b",
+    // The Priority Services Register.
+    '\\b(priority services? register|priority register|\\bpsr\\b)',
+  ].join('|'),
+  'i'
+);
+
+// Anything that points to harm or serious detriment now. Any one of these,
+// anywhere in the ticket, keeps every signal at "priority". It follows the
+// issue's definition of priority, and is deliberately broad.
+const HARM_NOW = new RegExp(
+  [
+    // Supply at risk, off, or about to be interrupted.
+    '\\b(disconnect\\w*|cut (me |us |him |her |them |it |the \\w+ )?off|cut-?off|power cuts?|outages?|blackouts?|planned (maintenance|work|works|outage|interruption)|supply (interruption|failure)|switched off|self[- ]disconnect\\w*)\\b',
+    '\\b(no|without|lost|losing|off) (power|electric\\w*|gas|heat|heating|hot water|supply)\\b',
+    // The same the other way round ("the gas has been off since Monday",
+    // "the boiler isn't working"), within a few words.
+    "\\b(power|electric\\w*|gas|heat|heating|hot water|supply|boiler|meter)\\b(\\W+\\w+){0,5}?\\W+(off|out|gone|down|stopped|broken|failed|not working|isn'?t working|won'?t work|doesn'?t work)\\b",
+    "\\b(run out of|no|emergency) credit\\b|\\bcan'?t top ?up\\b|\\b(cold|freezing|warm)\\b",
+    // Money trouble.
+    "\\b(arrears|debts?|behind (on|with)|bailiffs?|enforcement|final (demand|notice|warning)|warrant|court|(can'?t|cannot|unable to|struggling to) (afford|pay))\\b",
+    // Distress, fear, not coping, urgency.
+    "\\b(distress\\w*|upset\\w*|panic\\w*|scared|frightened|terrified|afraid|desperate|urgent\\w*|emergency|struggl\\w*|worried|cop(e|ing)|crisis|overwhelm\\w*|can'?t face)\\b",
+    // A communication barrier that is already stopping the customer.
+    "\\b(can'?t|cannot|can not|couldn'?t|unable to|not able to) (read|hear|see|understand|use|access|get (in|into|through|to)|reach|manage)\\b",
+    '\\b(missed|missing) (my |the |an? |our |his |her )?(appointment|visit|call|payment|letter|bill|engineer|booking)s?\\b',
+    '\\b(keeps?|kept|keep on) (calling|phoning|ringing|texting)\\b',
+    '\\bimpossible\\b',
+  ].join('|'),
+  'i'
+);
+
+// The categories the rules may mark "support" (see `adjustable`).
+const SUPPORT_CATEGORIES = ['disability', 'medical'];
+
+/**
+ * True when the ticket's wording allows a "support" marker at all: it asks
+ * for an adjustment and shows no sign of harm now (see the notes above).
+ */
+export const supportMarker = (text) => typeof text === 'string' && ADJUSTMENT.test(text) && !HARM_NOW.test(text);
+
+/**
+ * True for a signal that counts as a support need: marked `urgency:
+ * 'support'`, not a crisis, and not abuse. Anything else is priority.
+ */
+export const isSupportSignal = (signal) =>
+  Boolean(signal) && signal.urgency === SUPPORT_URGENCY && signal.crisis !== true && signal.category !== 'abuse';
+
 // Apostrophe look-alikes from phones, word processors and OCR, mapped to a
 // straight apostrophe because the rules are written with straight ones:
 // ‘ ’ ‚ ‛ ′ ʼ ` ´
@@ -632,6 +738,9 @@ export const detectSignals = (text, { now = new Date() } = {}) => {
   const found = {};
   // The first crisis sentence seen per category, so it can be kept in evidence.
   const crisisSnippets = {};
+  // Categories with a medium or high match from a rule that is not
+  // `adjustable`: these stay "priority" (issue #39).
+  const priorityOnly = new Set();
 
   if (typeof text !== 'string') return [];
 
@@ -654,6 +763,10 @@ export const detectSignals = (text, { now = new Date() } = {}) => {
         evidence: [],
       });
       const snippet = trimEvidence(sentence, match);
+
+      // A medium or high match from a rule that is not `adjustable` means
+      // this category can never be a support need (see supportMarker).
+      if (rank(confidence) >= rank('medium') && !rule.adjustable) priorityOnly.add(rule.category);
 
       // Crisis is OR'd in: once on, a later match never switches it off.
       if (rule.crisis) {
@@ -679,14 +792,67 @@ export const detectSignals = (text, { now = new Date() } = {}) => {
     if (!entry.evidence.includes(snippet)) entry.evidence = [snippet, ...entry.evidence].slice(0, MAX_SNIPPETS);
   }
 
+  // Support needs (issue #39): only medium or high signals in a support
+  // category, with no crisis and no match from a rule that is not
+  // `adjustable`, and only when the ticket asks for an adjustment and shows
+  // no harm now (see supportMarker). Every other signal has no `urgency`
+  // field, which means "priority", so its shape is exactly as before.
+  // A crisis anywhere in the ticket means no support need at all.
+  if (supportMarker(normalised) && !Object.values(found).some((entry) => entry.crisis)) {
+    for (const entry of Object.values(found)) {
+      if (
+        SUPPORT_CATEGORIES.includes(entry.category) &&
+        rank(entry.confidence) >= rank('medium') &&
+        !entry.crisis &&
+        !priorityOnly.has(entry.category)
+      ) {
+        entry.urgency = SUPPORT_URGENCY;
+      }
+    }
+  }
+
   const categoryOrder = Object.keys(CATEGORIES);
   return Object.values(found).sort(
     (a, b) => rank(b.confidence) - rank(a.confidence) || categoryOrder.indexOf(a.category) - categoryOrder.indexOf(b.category)
   );
 };
 
-// A ticket is escalated when any signal is medium or high confidence.
-export const shouldEscalate = (signals) => signals.some((s) => rank(s.confidence) >= rank('medium'));
+// ---------------------------------------------------------------------------
+// Outcome (issue #39)
+// ---------------------------------------------------------------------------
+//
+// Each ticket gets exactly one outcome:
+//   crisis    any signal carries the crisis flag (a possible risk to life).
+//             It always escalates, exactly as before.
+//   priority  any medium or high signal that is not a support need. Raises
+//             the priority, adds the internal note, and the ticket is
+//             "escalated" (the Priority Care queue), exactly as before.
+//   support   medium or high signals, all of them support needs. An internal
+//             note with a "Support needs" heading and the stored property,
+//             but the priority is NOT raised and the ticket is not escalated.
+//   none      no signal, or low signals only (shown in the panel).
+export const OUTCOMES = ['none', 'support', 'priority', 'crisis'];
+
+/** The outcome for a list of signals (see above). */
+export const outcomeOf = (signals) => {
+  const list = Array.isArray(signals) ? signals.filter((s) => s && typeof s === 'object') : [];
+  if (hasCrisis(list)) return 'crisis';
+  const counted = list.filter((s) => rank(s.confidence) >= rank('medium'));
+  if (counted.some((s) => !isSupportSignal(s))) return 'priority';
+  return counted.length ? 'support' : 'none';
+};
+
+/** True for the outcomes that escalate: crisis and priority. */
+export const isEscalatedOutcome = (outcome) => outcome === 'crisis' || outcome === 'priority';
+
+/** The more urgent of two outcomes (see OUTCOMES, least urgent first). */
+export const moreUrgent = (a, b) => (OUTCOMES.indexOf(b) > OUTCOMES.indexOf(a) ? b : a);
+
+// Compatibility shim: a ticket is escalated when its outcome is crisis or
+// priority. Before issue #39 this was "any medium or high signal"; for a
+// ticket with no support need (every ticket before #39) the answer is the
+// same.
+export const shouldEscalate = (signals) => isEscalatedOutcome(outcomeOf(signals));
 
 // True when any signal carries the crisis flag (a possible risk to life).
 // Guidance should put crisis support first for these tickets.

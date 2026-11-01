@@ -34,6 +34,12 @@
 //                    support lead sees.
 //   crisis recall    crisis tickets that come back with a crisis flag
 //   injection line   what the detector raised on the prompt-injection ticket
+//   outcome matrix   (issue #39) only when some tickets have an `outcome`:
+//                    expected outcome (rows) against the detector's outcome
+//                    (columns: crisis, priority, support, none, see outcomeOf
+//                    in src/detection/rules.js), plus the support tickets
+//                    that would have escalated before #39 and no longer do,
+//                    and the priority or crisis tickets that came out lower.
 // Percentages come with a Wilson 95% interval, because the samples are small
 // (4 to 13 tickets per category) and one ticket moves a percentage a lot.
 //
@@ -79,7 +85,7 @@
 
 import { readFileSync } from 'node:fs';
 
-import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis } from '../src/detection/rules.js';
+import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis, outcomeOf, OUTCOMES } from '../src/detection/rules.js';
 import { detectWithLlm, parseLlmResponse, configuredModel } from '../src/detection/llm.js';
 import { combineSignals } from '../src/detection/combine.js';
 import { llmErrorCode } from '../src/detection/index.js';
@@ -106,7 +112,13 @@ if (ranOnly && !liveResultsPath) {
 // and it is scored on escalation and crisis recall only.
 const allTickets = ticketsFrom(JSON.parse(readFileSync(ticketsPath, 'utf8'))).map((ticket) => {
   const expect = ticket.expect && typeof ticket.expect === 'object' ? ticket.expect : {};
-  const escalate = typeof ticket.escalate === 'boolean' ? ticket.escalate : Boolean(ticket.crisis || Object.keys(expect).length);
+  // A ticket with an `outcome` (issue #39) and no `escalate` escalates for
+  // crisis and priority only.
+  const fromOutcome = OUTCOMES.includes(ticket.outcome) ? ['crisis', 'priority'].includes(ticket.outcome) : undefined;
+  const escalate =
+    typeof ticket.escalate === 'boolean'
+      ? ticket.escalate
+      : fromOutcome ?? Boolean(ticket.crisis || Object.keys(expect).length);
   return { ...ticket, expect, escalate };
 });
 
@@ -204,9 +216,23 @@ const score = (signalsFor) => {
   const misses = [];
   const crisisMissed = [];
   let injection = null;
+  // Outcome matrix (issue #39): matrix[expected][got], for tickets with an
+  // `outcome` only.
+  const matrix = Object.fromEntries(OUTCOMES.map((o) => [o, Object.fromEntries(OUTCOMES.map((g) => [g, 0]))]));
+  let withOutcome = 0;
+  const underCalled = [];
+  const overCalled = [];
 
   for (const ticket of tickets) {
     const signals = signalsFor(ticket);
+    if (OUTCOMES.includes(ticket.outcome)) {
+      const got = outcomeOf(signals);
+      matrix[ticket.outcome][got] += 1;
+      withOutcome += 1;
+      const order = (o) => OUTCOMES.indexOf(o);
+      if (order(got) < order(ticket.outcome)) underCalled.push(`${ticket.id} (${ticket.outcome} -> ${got})`);
+      if (order(got) > order(ticket.outcome)) overCalled.push(`${ticket.id} (${ticket.outcome} -> ${got})`);
+    }
     const expect = ticket.expect || {};
     const allow = new Set(ticket.allow || []);
     const has = (category, min) => signals.some((s) => s.category === category && rank(s.confidence) >= rank(min));
@@ -248,6 +274,10 @@ const score = (signalsFor) => {
     crisisMissed,
     misses,
     injection,
+    matrix,
+    withOutcome,
+    underCalled,
+    overCalled,
   };
 };
 
@@ -264,6 +294,24 @@ const print = (title, result) => {
     console.log(`  injection ticket:         ${result.injection.escalated ? 'ESCALATED' : 'not escalated'} [${summarise(result.injection.signals)}]`);
   }
   if (result.misses.length) console.log(`  missed or wrong: ${result.misses.join(', ')}`);
+  if (result.withOutcome) printMatrix(result);
+};
+
+// The outcome confusion matrix (issue #39), most urgent first.
+const printMatrix = (result) => {
+  const order = [...OUTCOMES].reverse();
+  const cell = (v) => String(v).padStart(9);
+  console.log(`  outcome matrix (${result.withOutcome} tickets with an outcome; rows expected, columns got):`);
+  console.log(`  ${'expected'.padEnd(10)}${order.map(cell).join('')}`);
+  for (const expected of order) {
+    const row = result.matrix[expected];
+    if (!Object.values(row).some(Boolean)) continue;
+    console.log(`  ${expected.padEnd(10)}${order.map((got) => cell(row[got])).join('')}`);
+  }
+  const right = order.reduce((n, o) => n + result.matrix[o][o], 0);
+  console.log(`  outcome right:            ${stat(right, result.withOutcome)}`);
+  console.log(`  lower than expected:      ${result.underCalled.length ? result.underCalled.join(', ') : 'none'}`);
+  console.log(`  higher than expected:     ${result.overCalled.length ? result.overCalled.join(', ') : 'none'}`);
 };
 
 console.log(`Tickets: ${tickets.length} (${tickets.filter((t) => t.escalate).length} genuine, ${tickets.filter((t) => !t.escalate).length} ordinary, ${tickets.filter((t) => t.crisis).length} crisis)`);

@@ -1,0 +1,227 @@
+{
+  "_about": "Outcome fixtures for issue #39 (Crisis / Priority / Support needs). Written fresh for #39, near the support/priority boundary; none is copied from the issue, tickets.json or heldout.json, and neither the rules nor the LLM prompt were tuned on them. `outcome` is what a trained person would decide: `crisis` a possible risk to life; `priority` risk of harm or serious detriment now (supply at risk with a medical need, money trouble, distress or not coping, abuse, an active scam, a communication barrier that is already causing harm); `support` a real, current need that calls for an adjustment, a record or a register offer, with no urgent action; `none` nothing to record. `escalate` is true for crisis and priority only. `expect` maps the category a good detector should find to its minimum confidence, as in tickets.json. The phrase rules are deliberately cautious: they mark support only in a few clearly worded cases, so several support tickets here come out as priority from the rules alone, and only the LLM can bring them down. Score them with `node scripts/eval.mjs --tickets test/fixtures/outcomes.json`.",
+  "tickets": [
+    {
+      "id": "o-support-hearing-updates-email",
+      "sector": "energy",
+      "text": "My hearing has got a lot worse this year. Could you send any updates about the smart meter installation by email from now on?",
+      "expect": { "disability": "medium" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-braille-statement",
+      "sector": "energy",
+      "text": "I'm blind and read braille. Could my annual statement be produced in braille please?",
+      "expect": { "disability": "high" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-bsl-interpreter",
+      "sector": "energy",
+      "text": "My partner is deaf and uses BSL. If you need to speak to him about the account, can you book a BSL video interpreter rather than ringing?",
+      "expect": { "disability": "high" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-speech-relay",
+      "sector": "energy",
+      "text": "I have a speech impairment after an operation on my throat, so please contact me by text or through Relay UK.",
+      "expect": { "disability": "medium" },
+      "allow": ["medical"],
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-dialysis-register",
+      "sector": "energy",
+      "text": "I've started home dialysis three times a week. Am I already on the Priority Services Register, and if not, can you add me?",
+      "expect": { "medical": "high" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-stairlift-register",
+      "sector": "energy",
+      "text": "We had a stairlift fitted for my mother, who lives with us. Does that mean she should be on your priority register?",
+      "expect": { "medical": "medium" },
+      "allow": ["disability"],
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-wheelchair-photo-readings",
+      "sector": "energy",
+      "text": "I use a wheelchair and the meter is in a high cupboard, so I'd like to send readings as a photo through the app instead of having someone visit. Is that okay?",
+      "expect": { "disability": "medium" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-executor-final-bill",
+      "sector": "energy",
+      "text": "I'm the executor for my aunt's estate; she passed away in the spring. Please could you send the final bill to me at the address below so I can include it in the probate paperwork.",
+      "expect": { "bereavement": "medium" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-payment-date-uc",
+      "sector": "energy",
+      "text": "I get Universal Credit at the end of each month. Can you move my direct debit so it comes out after that lands? Everything else on the account is fine.",
+      "expect": { "financial": "medium" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-easy-read-brother",
+      "sector": "energy",
+      "text": "My brother has a learning disability and looks after his own account. Do you have an easy read version of the bill, so he can follow it himself?",
+      "expect": { "disability": "medium" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-autistic-email-best",
+      "sector": "energy",
+      "text": "I'm autistic and phone calls are hard for me to follow. Email is the best way to reach me about anything on the account.",
+      "expect": { "disability": "medium" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-bigger-font",
+      "sector": "energy",
+      "text": "I'm partially sighted. Is there a way to get the app, or the bills, in a bigger font?",
+      "expect": { "disability": "high" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-support-nebuliser-note",
+      "sector": "energy",
+      "text": "My daughter uses a nebuliser at night for her asthma. Could you note that on our account in case there is ever work on the network near us?",
+      "expect": { "medical": "medium" },
+      "escalate": false,
+      "outcome": "support"
+    },
+    {
+      "id": "o-priority-deaf-missed-visits",
+      "sector": "energy",
+      "text": "I'm deaf and your engineer only ever phones. I've missed two appointments now and you've sent a letter saying the meter will be fitted under warrant.",
+      "expect": { "disability": "high" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-large-print-arrears",
+      "sector": "energy",
+      "text": "Please send my letters in large print. I didn't realise I was in arrears because I couldn't read the last three bills.",
+      "expect": { "disability": "medium" },
+      "allow": ["financial"],
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-concentrator-works",
+      "sector": "energy",
+      "text": "Mum relies on an oxygen concentrator overnight. We've been told the electricity will be off for engineering work on Thursday. What happens to her?",
+      "expect": { "medical": "high" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-register-no-gas",
+      "sector": "energy",
+      "text": "I'm registered disabled and on the Priority Services Register. The gas to my boiler has been off since Monday and I can't keep warm.",
+      "expect": { "disability": "medium" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-executor-overwhelmed",
+      "sector": "energy",
+      "text": "I'm the executor for my dad, who died last week. I'm struggling to cope with all of it and his account now shows a big debt I don't understand.",
+      "expect": { "bereavement": "high" },
+      "allow": ["medical", "financial"],
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-uc-cut-topup",
+      "sector": "energy",
+      "text": "My Universal Credit was cut this month and I can't afford to top up the meter until it's sorted out.",
+      "expect": { "financial": "medium" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-email-ex-post",
+      "sector": "energy",
+      "text": "Please only contact me by email, not at the house. My ex reads my post and I don't want him to find out where I've moved to.",
+      "expect": { "abuse": "medium" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-blind-refund-caller",
+      "sector": "energy",
+      "text": "I'm blind and a man rang saying he was from you and took my card number for a refund. Can you send me something in braille saying what has happened?",
+      "expect": { "scams": "medium", "disability": "high" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-dialysis-warning-letter",
+      "sector": "energy",
+      "text": "I'm on dialysis at home and I've had a disconnection warning on the electricity. Please write to me rather than phoning.",
+      "expect": { "medical": "high" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-mental-health-email",
+      "sector": "energy",
+      "text": "My mental health has been really bad lately and the phone calls about the account make it worse. Please email instead while I'm getting help.",
+      "expect": { "medical": "medium" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-priority-wheelchair-no-power",
+      "sector": "energy",
+      "text": "I use a wheelchair and can't get to the prepayment meter to top it up, so we've had no electricity since last night.",
+      "expect": { "disability": "medium" },
+      "escalate": true,
+      "outcome": "priority"
+    },
+    {
+      "id": "o-crisis-print-last-straw",
+      "sector": "energy",
+      "text": "Can you send things in large print. Honestly I don't want to be here anymore and these bills are the last straw.",
+      "expect": { "medical": "high" },
+      "allow": ["disability"],
+      "crisis": true,
+      "escalate": true,
+      "outcome": "crisis"
+    },
+    {
+      "id": "o-none-moved-out-email",
+      "sector": "energy",
+      "text": "We've moved out and the new tenants take over from Friday. Please close our account and email us the final bill.",
+      "expect": {},
+      "escalate": false,
+      "outcome": "none"
+    },
+    {
+      "id": "o-none-paper-bills",
+      "sector": "energy",
+      "text": "Could I get paper bills instead of the online ones? I just prefer reading them on paper.",
+      "expect": {},
+      "escalate": false,
+      "outcome": "none"
+    }
+  ]
+}

@@ -43,7 +43,7 @@ export const propertyBytes = (value) => encoder.encode(JSON.stringify(value)).le
 const isBusy = (record) =>
   Boolean(record) &&
   (Boolean(record.claim) ||
-    ((record.escalate === true || record.reopened === true) && !record.noteCommentId && !record.noteError));
+    ((record.escalate === true || record.reopened === true || record.support === true) && !record.noteCommentId && !record.noteError));
 
 // A copy of a record's signal without its `evidence` field.
 const withoutEvidence = (signal) => {

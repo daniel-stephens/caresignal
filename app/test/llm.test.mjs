@@ -1157,7 +1157,9 @@ describe('current impact (severity calibration)', () => {
     const line = SYSTEM_PROMPT.split('\n').find((l) => l.startsWith('{"signals":[{'));
     const example = JSON.parse(line);
     assert.equal(example.signals[0].current_impact, true);
-    assert.deepEqual(Object.keys(example.signals[0]), ['category', 'current_impact', 'confidence', 'crisis', 'evidence']);
+    // Issue #39 added "urgency", after the confidence.
+    assert.deepEqual(Object.keys(example.signals[0]), ['category', 'current_impact', 'confidence', 'urgency', 'crisis', 'evidence']);
+    assert.equal(example.signals[0].urgency, 'priority');
   });
 
   test('the prompt says "minor and already over", and that ongoing conditions or equipment count as current', () => {

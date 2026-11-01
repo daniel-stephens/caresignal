@@ -36,7 +36,8 @@
 import { buildGuidance, CRISIS_STEP } from '../detection/guidance.js';
 import { suggestPsr, cleanPsr, psrSummaryText, psrNeedsFor } from '../detection/psr.js';
 import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, settingsOf, presetInfo } from '../shared/settings.js';
-import { MODERATED_REASON, isModerated } from '../shared/status.js';
+import { MODERATED_REASON, isModerated, SUPPORT_TITLE, SUPPORT_TEXT } from '../shared/status.js';
+import { SUPPORT_URGENCY } from '../detection/rules.js';
 import {
   processIssue as defaultProcessIssue,
   readProperty,
@@ -45,6 +46,7 @@ import {
   errorSummary,
   PROPERTY_KEY,
   DECIDED_STATUSES,
+  outcomeFromProperty,
 } from '../processing/processIssue.js';
 import { fitProperty } from '../processing/propertySize.js';
 
@@ -221,7 +223,18 @@ export const cleanSignals = (signals) =>
       // A blocked AI check (see MODERATION_SIGNAL). The panel shows
       // MODERATED_TEXT for it instead of a finding.
       ...(isModerated(s) ? { reason: MODERATED_REASON } : {}),
+      // A support need (issue #39). Only added when it is one, so a
+      // priority signal is shown exactly as before.
+      ...(s.urgency === SUPPORT_URGENCY && s.crisis !== true ? { urgency: SUPPORT_URGENCY } : {}),
     }));
+
+// A cleaned signal without its `urgency` (see buildView).
+const withoutUrgency = (signal) => {
+  if (!('urgency' in signal)) return signal;
+  const copy = { ...signal };
+  delete copy.urgency;
+  return copy;
+};
 
 /**
  * A short token for the version of the property the agent is looking at. The
@@ -292,6 +305,10 @@ export const buildView = (property, { state, settings } = {}) => {
   // so it also keeps the PSR offer out of the reply (see buildGuidance).
   const guidance = buildGuidance(signals, { psr, crisis: isTrue(property.crisis), preset });
   const crisis = isTrue(property.crisis) || guidance.crisis;
+  // A support outcome (issue #39): shown calmly in the panel and the status
+  // lozenge. Never with a crisis. Only present when it applies, so every
+  // other view is exactly what it was before #39.
+  const support = !crisis && outcomeFromProperty(property) === 'support';
   // Once an agent dismisses the signals, every PSR suggestion built from them
   // is unsupported, and "Copy PSR summary" would hand them a health or
   // disability label to paste into the CRM. So a dismissed ticket shows no
@@ -309,7 +326,10 @@ export const buildView = (property, { state, settings } = {}) => {
     // agent does not have to scroll to the next-steps list to find it.
     crisisStep: crisis ? guidance.crisisStep || CRISIS_STEP : null,
     escalated: isTrue(property.escalated),
-    signals,
+    ...(support ? { outcome: 'support', supportNote: { title: SUPPORT_TITLE, text: SUPPORT_TEXT } } : {}),
+    // On a crisis ticket no signal is tagged as a support need: the crisis
+    // comes first (issue #39).
+    signals: crisis ? signals.map(withoutUrgency) : signals,
     nextSteps: guidance.nextSteps,
     reply: guidance.reply,
     // [{ need, why, summary? }] and the text for "Copy PSR summary" ('' when

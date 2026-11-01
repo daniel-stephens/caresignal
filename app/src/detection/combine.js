@@ -7,14 +7,41 @@
 //     and the crisis quote is kept first so it can never be crowded out,
 //   - `source` records who found it: 'rules', 'llm' or 'both',
 //   - `reason: 'moderated'` (a blocked AI check) is kept while the crisis
-//     flag comes only from that block.
+//     flag comes only from that block,
+//   - urgency (issue #39): the merged signal is a support need
+//     (`urgency: 'support'`) only when no side that is medium or high says
+//     "priority". When the rules and the LLM disagree, the more urgent one
+//     wins. A crisis or abuse signal never carries `urgency` (see
+//     isSupportSignal in ./rules.js).
 
-import { CATEGORIES, CONFIDENCE_LEVELS } from './rules.js';
+import { CATEGORIES, CONFIDENCE_LEVELS, SUPPORT_URGENCY, isSupportSignal } from './rules.js';
 import { dropRepeatedQuotes } from './subject.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 
 const MAX_SNIPPETS = 2;
 const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
+
+// `{ urgency: 'support' }` for a support need, or nothing (priority). Only
+// added when it is "support", so a priority signal has exactly the shape it
+// had before issue #39.
+export const urgencyField = (signal) => (isSupportSignal(signal) ? { urgency: SUPPORT_URGENCY } : {});
+
+// Does this side ask for priority? Only a medium or high signal makes a
+// claim about urgency: a low one never escalates on its own, so it cannot
+// outvote the other side's "support".
+const claimsPriority = (signal) => rank(signal.confidence) >= rank('medium') && !isSupportSignal(signal);
+
+/**
+ * The urgency of two signals for the same category, merged: "support" only
+ * when neither side claims priority and at least one side says "support".
+ * Exported for the comment merge (./commentMerge.js).
+ */
+export const mergedUrgency = (a, b, merged) => {
+  if (claimsPriority(a) || claimsPriority(b)) return {};
+  if (!isSupportSignal(a) && !isSupportSignal(b)) return {};
+  // The merged signal itself must still qualify (not a crisis, not abuse).
+  return urgencyField({ ...merged, urgency: SUPPORT_URGENCY });
+};
 
 // Copy a signal and tag where it came from. A `reason` of "moderated" (the
 // blocked-AI-check signal, see MODERATION_SIGNAL in ./index.js) is kept; any
@@ -27,6 +54,7 @@ const tag = (signal, source) => ({
   evidence: Array.isArray(signal.evidence) ? signal.evidence.slice(0, MAX_SNIPPETS) : [],
   source,
   ...(isModerated(signal) ? { reason: MODERATED_REASON } : {}),
+  ...urgencyField(signal),
 });
 
 // The merged signal keeps `reason: "moderated"` only when its crisis flag
@@ -51,7 +79,7 @@ const mergePair = (rule, llm) => {
   // without its full stop. Repeats are removed before the MAX_SNIPPETS limit,
   // so a repeat never takes the place of a different quote.
   const evidence = dropRepeatedQuotes([...first.evidence, ...second.evidence]).slice(0, MAX_SNIPPETS);
-  return {
+  const merged = {
     category: rule.category,
     label: rule.label,
     confidence: strong.confidence,
@@ -60,6 +88,7 @@ const mergePair = (rule, llm) => {
     source: 'both',
     ...mergedReason(rule, llm),
   };
+  return { ...merged, ...mergedUrgency(rule, llm, merged) };
 };
 
 /**

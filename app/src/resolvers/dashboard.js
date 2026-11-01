@@ -201,6 +201,11 @@ export const countQueries = (config) => {
   const queries = {
     flagged: `${scope} AND ${FLAGGED}`,
     escalated: `${scope} AND ${ESCALATED}`,
+    // Support needs (issue #39): recorded, but not escalated. The alias is
+    // caresignalOutcome from the jira:entityProperty module. A ticket stored
+    // before #39 has no `outcome`, so it never counts here; none of those
+    // were support needs.
+    support: `${scope} AND ${FLAGGED} AND caresignalOutcome = "support"`,
     // ANDed with FLAGGED like every other figure. Crisis implies flagged
     // today, but this keeps all counts on the same rule (review item 9).
     crisis: `${scope} AND ${FLAGGED} AND caresignalCrisis = "true"`,
@@ -479,7 +484,7 @@ export const createDashboardQueries = ({
  * ({ projectKey, days }); it is cleaned and validated here, never trusted.
  *
  * Resolves to { ok: true, config, overview } where overview is
- *   { flagged, escalated, crisis, pending, confirmed, dismissed,
+ *   { flagged, escalated, support, crisis, pending, confirmed, dismissed,
  *     categories: [{ key, label, count }, ...] (the six, in order),
  *     waiting: { count, oldest: { key, created } | null, days } }
  * and every number is null when its query failed. `waiting.days` is
@@ -538,6 +543,7 @@ export const createDashboardResolver = ({ requestJira, logger = console, sleep =
       overview: {
         flagged: byName.flagged,
         escalated: byName.escalated,
+        support: byName.support,
         crisis: byName.crisis,
         pending: byName.pending,
         confirmed: byName.confirmed,

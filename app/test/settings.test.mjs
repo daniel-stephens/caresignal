@@ -29,14 +29,14 @@ import { readSettings, loadSettings, saveSettings, readAudit, readAuditStrict, o
 import { createSettingsResolvers, isJiraAdmin, ADMIN_PERMISSION_PATH, PRIORITIES_PATH } from '../src/resolvers/settings.js';
 import { buildGuidance, GUIDANCE, GUIDANCE_BY_PRESET, CRISIS_REPLY, PSR_REPLY, presetWording } from '../src/detection/guidance.js';
 import { suggestPsr, cleanPsr, psrNeedsFor, PSR_NEEDS, WATER_PSR_NEEDS } from '../src/detection/psr.js';
-import { detectSignals } from '../src/detection/rules.js';
+import { detectSignals, outcomeOf } from '../src/detection/rules.js';
 import { processIssue, buildNoteText, NOTE_OUTRO, crisisTarget, actionsFor, priorityOpen, isCrisisLevel } from '../src/processing/processIssue.js';
 import { processComment, needsActions, buildCommentNoteText } from '../src/processing/processComment.js';
 import { buildView, createPanelResolvers, FCA_REGISTER_TEXT } from '../src/resolvers/panel.js';
 import { createHistoryResolver } from '../src/resolvers/history.js';
 import { createHandler } from '../src/trigger.js';
 import { createCommentHandler } from '../src/commentTrigger.js';
-import { snapshotJira, buildSnapshot, fixtureOf } from '../scripts/energy-snapshot.mjs';
+import { snapshotJira, buildSnapshot, fixtureOf, withoutOutcomeField, SUPPORT_OUTCOME_IDS } from '../scripts/energy-snapshot.mjs';
 import {
   formDefaults,
   settingsFromForm,
@@ -477,8 +477,32 @@ describe('energy preset is byte-identical to the behaviour before #37', () => {
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/energy-snapshot.json', import.meta.url), 'utf8'));
   const modules = { processIssue, processComment, buildView, buildGuidance };
 
+  // The `outcome` field (issue #39): "support" only for SUPPORT_OUTCOME_IDS,
+  // and for every other ticket the outcome its signals give, with
+  // `escalated` still "true" exactly for priority and crisis.
+  const checkOutcomes = (snapshot) => {
+    for (const entry of snapshot) {
+      for (const property of [entry.issue.property, entry.comment.property]) {
+        if (!property) continue;
+        assert.equal(property.outcome, outcomeOf(property.signals), entry.id);
+        assert.equal(property.escalated === 'true', ['priority', 'crisis'].includes(property.outcome), entry.id);
+        assert.equal(property.outcome === 'support', SUPPORT_OUTCOME_IDS.includes(entry.id), entry.id);
+      }
+    }
+  };
+
+  test('only the support-outcome tickets changed since #37 (issue #39)', () => {
+    assert.deepEqual(Object.keys(fixture.beforeIssue39).sort(), [...SUPPORT_OUTCOME_IDS].sort());
+    for (const id of SUPPORT_OUTCOME_IDS) assert.notEqual(fixture.beforeIssue39[id], fixture.hashes[id], id);
+    // None of them is a full sample, so every sample is still the pre-#37 record.
+    for (const id of SUPPORT_OUTCOME_IDS) assert.equal(fixture.samples[id], undefined, id);
+  });
+
+  // Issue #39: the new `outcome` field is left out of the byte comparison
+  // and checked on its own below; see withoutOutcomeField.
   const check = (snapshot) => {
-    const now = fixtureOf(snapshot);
+    checkOutcomes(snapshot);
+    const now = fixtureOf(withoutOutcomeField(snapshot));
     for (const [id, sample] of Object.entries(fixture.samples)) {
       assert.deepEqual(now.samples[id], sample, id);
     }

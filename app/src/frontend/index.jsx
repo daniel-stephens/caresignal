@@ -47,6 +47,7 @@ import {
   psrDisplay,
   FROM_COMMENT_TEXT,
   RAISED_BY_COMMENT_TEXT,
+  SUPPORT_SIGNAL_TEXT,
   HISTORY_TITLE,
   HISTORY_INTRO_TEXT,
   HISTORY_SEEN_BEFORE_TEXT,
@@ -194,6 +195,8 @@ const SignalItem = ({ signal }) => {
             (issue #27), or only raised the confidence of a ticket signal. */}
         {shown.fromComment ? <Lozenge appearance="new">{FROM_COMMENT_TEXT}</Lozenge> : null}
         {shown.raisedByComment ? <Lozenge appearance="default">{RAISED_BY_COMMENT_TEXT}</Lozenge> : null}
+        {/* A support need (issue #39): a calm grey tag, never red or yellow. */}
+        {shown.support ? <Lozenge appearance="default">{SUPPORT_SIGNAL_TEXT}</Lozenge> : null}
       </Inline>
       {shown.evidence.map((quote, i) => (
         <Text key={i}>
@@ -308,6 +311,13 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
               </Text>
             ) : null}
           </Stack>
+        </SectionMessage>
+      ) : null}
+
+      {/* A support outcome (issue #39): calm, blue, no urgency. */}
+      {!banner && view.supportNote ? (
+        <SectionMessage appearance="information" title={view.supportNote.title}>
+          <Text>{view.supportNote.text}</Text>
         </SectionMessage>
       ) : null}
 

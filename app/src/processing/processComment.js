@@ -114,7 +114,7 @@
 
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
-import { shouldEscalate, hasCrisis } from '../detection/rules.js';
+import { hasCrisis, outcomeOf, isEscalatedOutcome } from '../detection/rules.js';
 import { suggestPsr, canScanText, pendingFromTexts, psrNeedsFor } from '../detection/psr.js';
 import { settingsOf } from '../shared/settings.js';
 import {
@@ -122,6 +122,7 @@ import {
   compactSignals,
   recordSignals,
   shouldEscalateComment,
+  shouldNoteSupportComment,
   shouldReopen,
 } from '../detection/commentMerge.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
@@ -149,6 +150,7 @@ import {
   NOTE_MARKER,
   NOTE_OUTRO,
   noteFooterLines,
+  supportLines,
   COMMENT_NOTE_MARKER,
   COMMENT_NOT_INTERNAL,
   PROPERTY_VERSION,
@@ -240,9 +242,11 @@ const recordFor = (property, commentId) => recordsOf(property).find((c) => c && 
 const quietOf = (property) => (property && Array.isArray(property.quietComments) ? property.quietComments : []);
 const isQuiet = (property, commentId) => quietOf(property).some((id) => String(id) === commentId);
 
-// Does this record get a note? When it escalates, and when it re-opened a
-// dismissed ticket (so the agent knows why the ticket came back).
-const wantsNote = (record) => Boolean(record) && (record.escalate === true || record.reopened === true);
+// Does this record get a note? When it escalates, when it re-opened a
+// dismissed ticket (so the agent knows why the ticket came back), and when it
+// brought a support need (issue #39, `support: true`; no priority change).
+const wantsNote = (record) =>
+  Boolean(record) && (record.escalate === true || record.reopened === true || record.support === true);
 const noteOpen = (property, record) => !record.noteCommentId && !record.noteError && !property.noteError;
 
 // A record without its claim fields.
@@ -362,6 +366,13 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
   const reopened = current.status === 'dismissed' && shouldReopen(merged.changes);
   const escalate =
     shouldEscalateComment(before, merged.signals, merged.changes) && (current.status !== 'dismissed' || reopened);
+  // A support need from the comment (issue #39): a "Support needs" note,
+  // never a priority change. Same dismissed-ticket rule as `escalate`.
+  const support =
+    !escalate &&
+    shouldNoteSupportComment(before, merged.signals, merged.changes) &&
+    (current.status !== 'dismissed' || reopened);
+  const outcome = outcomeOf(merged.signals);
 
   const record = {
     id: commentId,
@@ -370,8 +381,9 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     changed: merged.changes.map((c) => c.category),
     escalate,
     noteCommentId: null,
-    ...(escalate || reopened ? { claim: token, claimAt: at } : {}),
+    ...(escalate || reopened || support ? { claim: token, claimAt: at } : {}),
     ...(reopened ? { reopened: true } : {}),
+    ...(support ? { support: true } : {}),
   };
 
   // PSR suggestions, with the pending ones moved in once the scan is open
@@ -380,11 +392,13 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     ...current,
     version: PROPERTY_VERSION,
     flagged: bool(merged.signals.length > 0),
-    escalated: bool(shouldEscalate(merged.signals)),
+    escalated: bool(isEscalatedOutcome(outcome)),
     crisis: bool(hasCrisis(merged.signals)),
     categories: merged.signals.map((s) => s.category),
     signals: merged.signals,
     comments: [...recordsOf(current), record],
+    // Issue #39: the outcome after this comment.
+    outcome,
   }, current, merged.signals, texts, needs);
 
   if (reopened) {
@@ -462,11 +476,15 @@ export const buildCommentNoteText = (property, record, ownSignals = null, text =
   const intro =
     record.escalate === true
       ? 'possible vulnerability signals in a later comment from the customer.'
-      : 'this ticket was re-opened by a later comment from the customer.';
+      : record.reopened === true
+        ? 'this ticket was re-opened by a later comment from the customer.'
+        : 'possible support needs in a later comment from the customer.';
   return [
     `${commentNoteMarker(record.id)}: ${intro} This note is internal and not visible to the customer.`,
     ...(record.reopened === true ? ['', NOTE_REOPENED] : []),
     ...crisisLine(noteSignals),
+    // A support need (issue #39): the "Support needs" line.
+    ...supportLines(record.support === true ? 'support' : null),
     '',
     ...noteSignals.map((s) => `* ${signalLine(s)}`),
     ...(needs ? psrLine(suggestPsr(noteSignals, { texts: isText(text) ? [{ text, comment: true }] : [], needs })) : []),

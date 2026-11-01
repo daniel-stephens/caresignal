@@ -259,6 +259,7 @@ describe('answers', () => {
       counts: {
         [q.flagged]: 20,
         [q.escalated]: 8,
+        [q.support]: 3,
         [q.crisis]: 1,
         [q.pending]: 10,
         [q.confirmed]: 6,
@@ -277,6 +278,8 @@ describe('answers', () => {
       figures: {
         flagged: 20,
         escalated: 8,
+        // Issue #39.
+        supportNeeds: 3,
         crisis: 1,
         byCategory: CATEGORY_KEYS.map((key) => ({ category: key, label: CATEGORIES[key], flagged: key === 'bereavement' ? 5 : 0 })),
         reviewStatus: { pending: 10, confirmed: 6, dismissed: 2 },

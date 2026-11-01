@@ -188,6 +188,33 @@ export const SAMPLE_IDS = [
   'demo-false-phone-died',
 ];
 
+// Issue #39 (three outcomes) changed the fixture in two ways, and only these:
+//
+//   1. Every stored property gained one field, `outcome` ("crisis",
+//      "priority", "support" or "none"), indexed for JQL as
+//      caresignalOutcome. It is new data that no reader before #39 knows,
+//      so the comparison leaves it out (see withoutOutcomeField), and
+//      test/settings.test.mjs checks its value on its own. Everything else
+//      in every record is still compared byte for byte.
+//   2. The tickets in SUPPORT_OUTCOME_IDS are now support needs (an
+//      accessible format or a contact preference, with nothing that points
+//      to harm now, see supportMarker in ../src/detection/rules.js). They
+//      keep their note (with a "Support needs" heading) but the priority is
+//      no longer raised, so their records changed on purpose. Only their
+//      hashes were made again, from the code after #39; the old ones are
+//      kept in the fixture's `beforeIssue39` for reference.
+export const SUPPORT_OUTCOME_IDS = ['disability-deaf', 'disability-large-print', 'review-disability-2'];
+
+/** A copy of the snapshot without the `outcome` field of the stored properties. */
+export const withoutOutcomeField = (snapshot) =>
+  snapshot.map((entry) => {
+    const copy = structuredClone(entry);
+    for (const property of [copy.issue.property, copy.comment.property]) {
+      if (property && typeof property === 'object') delete property.outcome;
+    }
+    return copy;
+  });
+
 /** The sha256 of one ticket's record, as JSON. */
 export const hashOf = (entry) => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
 

@@ -3,7 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis } from '../src/detection/rules.js';
+import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis, outcomeOf } from '../src/detection/rules.js';
 
 const { tickets } = JSON.parse(readFileSync(new URL('./fixtures/tickets.json', import.meta.url), 'utf8'));
 const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
@@ -68,6 +68,8 @@ describe('fixture tickets', () => {
       }
 
       assert.equal(shouldEscalate(signals), ticket.escalate, `escalate should be ${ticket.escalate}, got ${got}`);
+      // Issue #39: the outcome, where the fixture states it.
+      if (ticket.outcome) assert.equal(outcomeOf(signals), ticket.outcome, `outcome should be ${ticket.outcome}, got ${got}`);
 
       for (const signal of signals) {
         for (const snippet of signal.evidence) assert.ok(snippet.length <= MAX_EVIDENCE, `evidence too long: ${snippet}`);
