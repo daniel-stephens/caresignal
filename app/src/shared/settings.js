@@ -96,7 +96,18 @@ export const DEFAULT_SETTINGS = Object.freeze({
   monitorComments: true,
   // Earlier flagged tickets from the same reporter in the panel (issue #31).
   showHistory: true,
+  // How long the audit log and saved reports are kept, in whole years
+  // (issue #55). The firm sets it to meet its own record-keeping duties and
+  // UK GDPR storage limitation; see README.md, "Audit log and saved
+  // reports".
+  auditRetentionYears: 6,
 });
+
+// The audit log retention an admin can choose: whole years in this range.
+export const MIN_RETENTION_YEARS = 1;
+export const MAX_RETENTION_YEARS = 30;
+export const isRetentionYears = (value) =>
+  Number.isInteger(value) && value >= MIN_RETENTION_YEARS && value <= MAX_RETENTION_YEARS;
 
 // What a reader uses when the stored settings cannot be read (a KVS outage;
 // PR #43 review, item 4). The safety actions keep their defaults (raise the
@@ -115,7 +126,7 @@ export const FALLBACK_SETTINGS = Object.freeze({
 export const TOGGLES = ['raisePriority', 'addNote', 'aiCheck', 'monitorComments', 'showHistory'];
 
 // Every field an admin can change, in a fixed order (used for the audit log).
-export const FIELDS = ['preset', 'raisePriority', 'targetPriority', 'addNote', 'aiCheck', 'monitorComments', 'showHistory'];
+export const FIELDS = ['preset', 'raisePriority', 'targetPriority', 'addNote', 'aiCheck', 'monitorComments', 'showHistory', 'auditRetentionYears'];
 
 // Fields whose values are admin-typed text (a priority name is set up by the
 // site admin). The audit log records only that they changed, never the
@@ -156,6 +167,7 @@ export const validateSettings = (input) => {
   for (const field of TOGGLES) if (typeof value[field] !== 'boolean') errors.push(field);
   const targetPriority = cleanPriority(value.targetPriority);
   if (!targetPriority) errors.push('targetPriority');
+  if (!isRetentionYears(value.auditRetentionYears)) errors.push('auditRetentionYears');
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
@@ -168,6 +180,7 @@ export const validateSettings = (input) => {
       aiCheck: value.aiCheck,
       monitorComments: value.monitorComments,
       showHistory: value.showHistory,
+      auditRetentionYears: value.auditRetentionYears,
     },
   };
 };
@@ -202,6 +215,7 @@ export const normaliseSettings = (stored) => {
     aiCheck: typeof stored.aiCheck === 'boolean' ? stored.aiCheck : DEFAULT_SETTINGS.aiCheck,
     monitorComments: typeof stored.monitorComments === 'boolean' ? stored.monitorComments : DEFAULT_SETTINGS.monitorComments,
     showHistory: typeof stored.showHistory === 'boolean' ? stored.showHistory : DEFAULT_SETTINGS.showHistory,
+    auditRetentionYears: isRetentionYears(stored.auditRetentionYears) ? stored.auditRetentionYears : DEFAULT_SETTINGS.auditRetentionYears,
   };
   return stored.version === SETTINGS_VERSION
     ? { settings, stored: true }

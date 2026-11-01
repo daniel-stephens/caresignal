@@ -142,6 +142,12 @@ modules:
     - key: caresignal-privacy-continue
       queue: caresignal-privacy
       function: privacy-continue
+    # Audit log retention (issue #55): a purge that runs out of time, or
+    # still finds expired entries, pushes the next step onto this queue and
+    # this consumer carries on, so a backlog never builds up.
+    - key: caresignal-audit-purge-consumer
+      queue: caresignal-audit-purge
+      function: audit-purge-continue
 
   # Rovo agent for team leads and vulnerability champions (issue #42). It
   # answers questions such as "How many bereavement cases did we receive this
@@ -192,7 +198,7 @@ modules:
         What CareSignal does not track (say so plainly)
         - Resolution times, or any reply time other than the first response.
         - Outcomes for the customer, or which agent handled a ticket.
-        - An audit trail or history of decisions over time. This is planned for a later version.
+        - The audit trail or history of decisions over time. CareSignal keeps an audit log, but you cannot read it; saved reports are on the "CareSignal report" page.
 
         Privacy rules
         - You only see counts, ticket keys and durations. Never ask for, guess or describe ticket contents, quotes, summaries, customer names or comments.
@@ -495,6 +501,16 @@ modules:
     - key: caresignal-privacy-report
       function: privacy-reporter
       interval: day
+    # Audit log retention (issue #55): once a day, delete audit events and
+    # saved report snapshots older than the retention period an admin sets
+    # on the settings page (whole years, default 6). A long purge continues
+    # through the `caresignal-audit-purge` queue (consumer above). Scheduled
+    # triggers are not retried and may run twice; a second run finds less or
+    # nothing to delete. Scopes: none added (storage:app). Runs on
+    # Atlassian: Forge functions and Forge-hosted storage only.
+    - key: caresignal-audit-retention
+      function: audit-retention
+      interval: day
   # Indexes the `caresignal` issue property so JQL can search it, e.g.
   #   caresignalEscalated = "true"
   #   issue.property[caresignal].escalated = "true"
@@ -582,6 +598,16 @@ modules:
       handler: index.privacyReportHandler
     - key: privacy-continue
       handler: index.privacyContinueHandler
+    # Audit log retention (issue #55): the daily scheduled trigger and the
+    # consumer of the `caresignal-audit-purge` queue. 120 seconds each: a
+    # run works for at most PURGE_BUDGET_MS (60 s, see
+    # src/audit/log.js) and then hands the rest to the queue.
+    - key: audit-retention
+      handler: index.auditRetentionHandler
+      timeoutSeconds: 120
+    - key: audit-purge-continue
+      handler: index.auditPurgeContinueHandler
+      timeoutSeconds: 120
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -613,6 +639,8 @@ permissions:
     # The Forge Key-Value Store, through @forge/kvs. One scope, shared by:
     #   - the CareSignal settings and their change log (issue #37);
     #   - customers' own support preferences (issue #38).
+    #   - the append-only audit log and the saved report snapshots
+    #     (issue #55), as Custom Entity Store entities (app.storage below).
     # It is the only new scope either issue adds. KVS is Forge-hosted storage
     # (no egress, data residency follows the site), so the app stays eligible
     # for Runs on Atlassian.
@@ -628,4 +656,73 @@ app:
     name: nodejs24.x
     memoryMB: 256
     architecture: arm64
+  # Custom Entity Store entities (issue #55), part of KVS (`@forge/kvs`,
+  # scope storage:app; no new scope). Forge docs, "Defining entities"
+  # (checked 1 Nov 2026): `storage` is a child of `app`; an entity or
+  # attribute can never be removed once deployed, only added to; indexes
+  # in staging or production can't be deleted. So these are kept small.
+  #
+  # audit-event: the append-only audit log (src/audit/log.js). One entity
+  # per event, keyed by the event id (a SHA-256, see src/audit/events.js),
+  # written once with keyPolicy FAIL_IF_EXISTS and never updated.
+  #   kind     detection, decision, action, reopen or settings
+  #   at       ISO time of the event
+  #   subject  "issue:<id>" or "settings"
+  #   details  the whole event (allow-listed fields only, never customer
+  #            text)
+  #   by-at       all events by time (the retention purge)
+  #   by-subject  one ticket's events by time
+  #
+  # report-snapshot: a saved report (src/report/snapshot.js), keyed by its
+  # id, written once with FAIL_IF_EXISTS and never updated.
+  #   by-project   a project's saved reports, newest first (Jira admins)
+  #   by-saver     one person's saved reports in a project, newest first
+  #                (everyone else sees only their own)
+  #   by-saved-at  all snapshots by time (the retention purge)
+  storage:
+    entities:
+      - name: audit-event
+        attributes:
+          kind:
+            type: string
+          at:
+            type: string
+          subject:
+            type: string
+          details:
+            type: any
+        indexes:
+          - name: by-at
+            range:
+              - at
+          - name: by-subject
+            partition:
+              - subject
+            range:
+              - at
+      - name: report-snapshot
+        attributes:
+          projectKey:
+            type: string
+          savedAt:
+            type: string
+          savedBy:
+            type: string
+          details:
+            type: any
+        indexes:
+          - name: by-project
+            partition:
+              - projectKey
+            range:
+              - savedAt
+          - name: by-saver
+            partition:
+              - projectKey
+              - savedBy
+            range:
+              - savedAt
+          - name: by-saved-at
+            range:
+              - savedAt
   id: ari:cloud:ecosystem::app/5b9e2e81-0c6b-4cae-9900-0fa45d45343f

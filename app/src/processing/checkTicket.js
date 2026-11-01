@@ -35,14 +35,16 @@ export const ALREADY_CHECKED = 'already-checked';
  * @param {Function} [options.processIssue]  Swappable for tests.
  * @param {object} [options.logger]
  * @param {object} [options.settings]  The CareSignal settings for this call.
+ * @param {Function} [options.audit]  The audit log writer (issue #55),
+ *        passed to processIssue only when set.
  * @param {boolean|object} [options.llm]  Passed to processIssue only when
  *        set, so the panel's call is exactly what it was before issue #56.
  * @returns {Promise<object>} processIssue's result, or
  *          { outcome: 'already-checked', property, errors: [] }.
  */
-export const checkUncheckedTicket = async (issueId, { requestJira, processIssue = defaultProcessIssue, logger = console, settings, llm } = {}) => {
+export const checkUncheckedTicket = async (issueId, { requestJira, processIssue = defaultProcessIssue, logger = console, settings, llm, audit } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('checkUncheckedTicket needs requestJira');
   const latest = await readProperty(requestJira, issueId);
   if (latest) return { outcome: ALREADY_CHECKED, property: latest, errors: [] };
-  return processIssue(issueId, { requestJira, logger, settings, ...(llm ? { llm } : {}) });
+  return processIssue(issueId, { requestJira, logger, settings, ...(llm ? { llm } : {}), ...(audit ? { audit } : {}) });
 };
