@@ -16,7 +16,9 @@
 
 import { processComment as defaultProcessComment, preFilterEvent } from './processing/processComment.js';
 import { isTransientStatus } from './processing/processIssue.js';
-import { appRequester, llmEnabled, retryLater } from './trigger.js';
+import { appRequester, llmEnabled, retryLater, readSettingsSafely } from './trigger.js';
+import { DEFAULT_SETTINGS, effectiveLlm } from './shared/settings.js';
+import { loadSettings as loadStoredSettings } from './settings/store.js';
 
 // How long to wait when the ticket has no CareSignal property yet (the
 // issue-created trigger is still running), and how many times. Forge allows
@@ -25,15 +27,30 @@ export const NOT_CHECKED_RETRY_AFTER = 60;
 export const MAX_NOT_CHECKED_RETRIES = 3;
 
 /**
- * Build the handler. Dependencies can be swapped in tests.
+ * Build the handler. Dependencies can be swapped in tests. `loadSettings`
+ * works as in ./trigger.js: once per event, DEFAULT_SETTINGS by default.
  */
 export const createCommentHandler =
-  ({ processComment = defaultProcessComment, requestJira = appRequester, logger = console, llm = llmEnabled() } = {}) =>
+  ({
+    processComment = defaultProcessComment,
+    requestJira = appRequester,
+    logger = console,
+    llm = llmEnabled(),
+    loadSettings = async () => DEFAULT_SETTINGS,
+  } = {}) =>
   async (event) => {
     const skip = preFilterEvent(event);
     if (skip) {
       // Only our own short reason code, never comment text.
       logger.log(`CareSignal: comment event skipped (${skip})`);
+      return undefined;
+    }
+    // Read only after the cheap event checks, so our own notes and internal
+    // comments cost no storage read.
+    const settings = await readSettingsSafely(loadSettings, logger);
+    if (!settings.monitorComments) {
+      // Comment monitoring is turned off on the settings page (issue #37).
+      logger.log('CareSignal: comment event skipped (comments-off)');
       return undefined;
     }
     const issueId = event.issue.id;
@@ -43,7 +60,7 @@ export const createCommentHandler =
 
     let result;
     try {
-      result = await processComment(issueId, commentId, { requestJira, logger, llm });
+      result = await processComment(issueId, commentId, { requestJira, logger, llm: effectiveLlm(llm, settings) ? llm : false, settings });
     } catch (error) {
       if (isTransientStatus(error.status)) {
         logger.warn(`CareSignal: comment ${commentId} on ${issueId} hit HTTP ${error.status}${attempt}; asking Forge to retry`);
@@ -76,5 +93,7 @@ export const createCommentHandler =
     return undefined;
   };
 
-// The LLM flag is read on each event, like the issue-created trigger.
-export const handler = (event) => createCommentHandler({ llm: llmEnabled() })(event);
+// The LLM flag and the settings are read on each event, like the
+// issue-created trigger.
+export const handler = (event) =>
+  createCommentHandler({ llm: llmEnabled(), loadSettings: () => loadStoredSettings({ logger: console }) })(event);

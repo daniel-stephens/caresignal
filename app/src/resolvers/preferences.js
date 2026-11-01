@@ -26,12 +26,12 @@
 //      can never write it.
 //
 // Storage is Forge Key-Value Storage (@forge/kvs, scope `storage:app`), passed
-// in as `store` ({ get, set, delete }) so tests can use a fake. KVS is only
+// in as `kvs` ({ get, set, delete }) so tests can use a fake. KVS is only
 // reachable from a Forge function (never from the browser), and it stays in
 // Atlassian's hosting, which keeps the app eligible for Runs on Atlassian.
 //
 // Privacy: nothing the customer wrote is ever logged. A failure logs only our
-// own code and the error name. Deletion calls `store.delete`, which removes
+// own code and the error name. Deletion calls `kvs.delete`, which removes
 // the whole record; nothing else holds a copy.
 
 import {
@@ -41,6 +41,7 @@ import {
   fieldsFromForm,
   isEmpty,
   readRecord,
+  showRegisterOffer,
 } from '../shared/preferences.js';
 import { issueIdFrom, isConsentError } from './panel.js';
 import { isCustomerReporter } from './history.js';
@@ -73,14 +74,29 @@ export const ownKey = (req) => preferencesKey(req && req.context && req.context.
  * Build the portal resolvers.
  *
  * @param {object} deps
- * @param {{ get: Function, set: Function, delete: Function }} deps.store  KVS.
+ * @param {{ get: Function, set: Function, delete: Function }} deps.kvs  KVS.
+ * @param {Function} [deps.loadSettings]  Returns the CareSignal admin
+ *   settings (issue #37); called once per call. They decide whether the form
+ *   offers the Priority Services Register (showRegisterOffer). If they cannot
+ *   be loaded, the offer is shown.
  * @param {Function} [deps.now]  () => Date, for tests.
  * @param {object} [deps.logger]
  */
-export const createPortalResolvers = ({ store, now = () => new Date(), logger = console } = {}) => {
-  if (!store || typeof store.get !== 'function' || typeof store.set !== 'function' || typeof store.delete !== 'function') {
-    throw new TypeError('createPortalResolvers needs a store with get, set and delete');
+export const createPortalResolvers = ({ kvs, loadSettings = async () => undefined, now = () => new Date(), logger = console } = {}) => {
+  if (!kvs || typeof kvs.get !== 'function' || typeof kvs.set !== 'function' || typeof kvs.delete !== 'function') {
+    throw new TypeError('createPortalResolvers needs kvs with get, set and delete');
   }
+
+  // The register offer for this call, from the admin industry preset. A
+  // failed read shows the offer (see showRegisterOffer).
+  const registerOfferNow = async () => {
+    try {
+      return showRegisterOffer(await loadSettings());
+    } catch (error) {
+      logger.error(`CareSignal preferences: reading settings failed: ${errorName(error)}; showing the register offer`);
+      return true;
+    }
+  };
 
   const guarded = (name, fn) => async (req) => {
     const key = ownKey(req);
@@ -94,27 +110,30 @@ export const createPortalResolvers = ({ store, now = () => new Date(), logger = 
   };
 
   const getMyPreferences = guarded('getMyPreferences', async (req, key) => {
-    const preferences = readRecord(await store.get(key));
-    return { ok: true, preferences };
+    const preferences = readRecord(await kvs.get(key));
+    return { ok: true, preferences, registerOffer: await registerOfferNow() };
   });
 
   const saveMyPreferences = guarded('saveMyPreferences', async (req, key) => {
     const payload = (req && req.payload) || {};
-    const result = fieldsFromForm(payload.preferences);
+    // The form offers the register group only when this says so, so a save
+    // never keeps `psrInfo` for a preset without a register.
+    const registerOffer = await registerOfferNow();
+    const result = fieldsFromForm(payload.preferences, { registerOffer });
     if (result.error) return { ok: false, error: result.error };
     // Nothing chosen: there is nothing to keep, so remove any old record
     // rather than storing an empty one.
     if (isEmpty(result.fields)) {
-      await store.delete(key);
-      return { ok: true, preferences: null, cleared: true };
+      await kvs.delete(key);
+      return { ok: true, preferences: null, cleared: true, registerOffer };
     }
     const record = { version: PREFERENCES_VERSION, updatedAt: now().toISOString(), ...result.fields };
-    await store.set(key, record);
-    return { ok: true, preferences: readRecord(record) };
+    await kvs.set(key, record);
+    return { ok: true, preferences: readRecord(record), registerOffer };
   });
 
   const removeMyPreferences = guarded('removeMyPreferences', async (req, key) => {
-    await store.delete(key);
+    await kvs.delete(key);
     return { ok: true, preferences: null };
   });
 
@@ -131,12 +150,12 @@ const GET_JSON = { method: 'GET', headers: { Accept: 'application/json' } };
  *
  * @param {object} deps
  * @param {Function} deps.requestJira  (path, init) => Response, as the AGENT.
- * @param {{ get: Function }} deps.store  KVS.
+ * @param {{ get: Function }} deps.kvs  KVS.
  * @param {object} [deps.logger]
  */
-export const createCustomerPreferencesResolver = ({ requestJira, store, logger = console } = {}) => {
+export const createCustomerPreferencesResolver = ({ requestJira, kvs, logger = console } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createCustomerPreferencesResolver needs requestJira');
-  if (!store || typeof store.get !== 'function') throw new TypeError('createCustomerPreferencesResolver needs a store');
+  if (!kvs || typeof kvs.get !== 'function') throw new TypeError('createCustomerPreferencesResolver needs kvs');
 
   return async (req) => {
     try {
@@ -152,7 +171,7 @@ export const createCustomerPreferencesResolver = ({ requestJira, store, logger =
       if (!isCustomerReporter(reporter)) return { ok: true, preferences: null };
       const key = preferencesKey(reporter.accountId);
       if (!key) return { ok: true, preferences: null };
-      return { ok: true, preferences: readRecord(await store.get(key)) };
+      return { ok: true, preferences: readRecord(await kvs.get(key)) };
     } catch (error) {
       if (isConsentError(error)) throw error;
       logger.error(`CareSignal panel: getCustomerPreferences failed: ${errorName(error)}`);

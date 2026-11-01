@@ -1,9 +1,9 @@
 // Forge resolver for the CareSignal agent panel and the dashboard gadget
 // (see manifest.yml).
 //
-// getPanel, decide, getHistory, getDashboard and getDashboardMedian run every
-// Jira call as the signed-in user (`asUser()`), so Jira's own permission
-// checks apply. check
+// getPanel, decide, getHistory, getDashboard, getDashboardMedian, getSettings
+// and saveSettings run every Jira call as the signed-in user (`asUser()`), so
+// Jira's own permission checks apply. check
 // proves the agent may edit the ticket (as the user) and then runs
 // processIssue as the app, like the issue-created trigger. The logic lives in
 // ./panel.js, ./history.js and ./dashboard.js.
@@ -14,7 +14,9 @@ import { createPanelResolvers } from './panel.js';
 import { createStatusHandler } from './status.js';
 import { createHistoryResolver } from './history.js';
 import { createDashboardResolver, createDashboardMedianResolver } from './dashboard.js';
-import { kvs } from '@forge/kvs';
+import { kvs as forgeKvs } from '@forge/kvs';
+import { createSettingsResolvers } from './settings.js';
+import { loadSettings as loadStoredSettings } from '../settings/store.js';
 import { createPortalResolvers, createCustomerPreferencesResolver } from './preferences.js';
 
 // @forge/resolver is CommonJS. The Forge bundler gives us the class as the
@@ -51,10 +53,16 @@ export const appRequester =
  * in tests.
  */
 export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
+  // The CareSignal settings (issue #37), read from Forge storage as the app.
+  // Each resolver calls this at most once per call, so every call sees the
+  // current settings and no copy outlives it. A failed read gives the
+  // defaults (see ../settings/store.js).
+  const loadSettings = deps.loadSettings || (() => loadStoredSettings({ kvs: deps.kvs || forgeKvs, logger: deps.logger || console }));
   const { getPanel, decide, check } = createPanelResolvers({
     requestJira: userRequester(),
     appRequestJira: appRequester(),
     ...deps,
+    loadSettings,
   });
   resolver.define('getPanel', getPanel);
   resolver.define('decide', decide);
@@ -63,7 +71,7 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   // resolver, so the search never slows down getPanel; see ./history.js.
   resolver.define(
     'getHistory',
-    createHistoryResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console })
+    createHistoryResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console, loadSettings })
   );
   // The team-lead dashboard gadget (issue #33): aggregate counts only, as
   // the signed-in user; see ./dashboard.js.
@@ -78,13 +86,22 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
     'getDashboardMedian',
     createDashboardMedianResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console })
   );
+  // The "CareSignal settings" admin page (issue #37). Both check, as the
+  // signed-in user, that they are a Jira admin; see ./settings.js.
+  const settings = createSettingsResolvers({
+    requestJira: deps.requestJira || userRequester(),
+    kvs: deps.kvs || forgeKvs,
+    logger: deps.logger || console,
+  });
+  resolver.define('getSettings', settings.getSettings);
+  resolver.define('saveSettings', settings.saveSettings);
   // The reporter's own support preferences (issue #38), read-only, for the
   // top of the panel. The reporter is read as the agent; see ./preferences.js.
   resolver.define(
     'getCustomerPreferences',
     createCustomerPreferencesResolver({
       requestJira: deps.requestJira || userRequester(),
-      store: deps.store || kvs,
+      kvs: deps.kvs || forgeKvs,
       logger: deps.logger || console,
     })
   );
@@ -100,8 +117,12 @@ export const handler = defineResolvers().getDefinitions();
  * works on the signed-in person's own record only; see ./preferences.js.
  */
 export const definePortalResolvers = (resolver = new Resolver(), deps = {}) => {
+  const kvs = deps.kvs || forgeKvs;
   const { getMyPreferences, saveMyPreferences, removeMyPreferences } = createPortalResolvers({
-    store: deps.store || kvs,
+    kvs,
+    // The admin settings (issue #37), read as the app once per call: the
+    // industry preset decides whether the form offers the register.
+    loadSettings: deps.loadSettings || (() => loadStoredSettings({ kvs, logger: deps.logger || console })),
     logger: deps.logger || console,
     ...(deps.now ? { now: deps.now } : {}),
   });

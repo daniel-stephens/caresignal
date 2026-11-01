@@ -73,6 +73,7 @@
 import { buildView, issueIdFrom, isConsentError } from './panel.js';
 import { PROPERTY_KEY, errorSummary } from '../processing/processIssue.js';
 import { MODERATED_LABEL, MODERATED_REASON, isModerationOnly } from '../shared/status.js';
+import { DEFAULT_SETTINGS, FALLBACK_SETTINGS } from '../shared/settings.js';
 
 // How many earlier tickets the panel shows.
 export const HISTORY_LIMIT = 5;
@@ -243,13 +244,31 @@ const readReporter = async (requestJira, issueId) => {
  * @param {object} deps
  * @param {Function} deps.requestJira  (path, init) => Response, as the USER.
  * @param {object} [deps.logger]
+ * @param {Function} [deps.loadSettings]  Returns the CareSignal settings
+ *   (issue #37). With "Show customer history" off, the resolver answers with
+ *   an empty history (`off: true`) and makes no Jira call at all, and the
+ *   panel shows no section. DEFAULT_SETTINGS by default.
  */
-export const createHistoryResolver = ({ requestJira, logger = console } = {}) => {
+export const createHistoryResolver = ({ requestJira, logger = console, loadSettings = async () => DEFAULT_SETTINGS } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createHistoryResolver needs requestJira');
 
   return async (req) => {
     try {
       // Always the ticket from the Forge context, never from the payload.
+      // Turned off on the settings page (issue #37): no search at all. A
+      // settings read that fails counts as OFF (FALLBACK_SETTINGS): an admin
+      // may have turned the history off for data protection (PR #43 review,
+      // item 4). The failure is logged like in the panel and the triggers
+      // (item 13), without any value.
+      let settings;
+      try {
+        settings = (await loadSettings()) || DEFAULT_SETTINGS;
+      } catch {
+        logger.error('CareSignal history: reading settings failed; customer history off');
+        settings = FALLBACK_SETTINGS;
+      }
+      if (settings.showHistory === false) return { ok: true, history: { ...empty(), off: true } };
+
       const issueId = issueIdFrom(req && req.context);
       if (!issueId) return { ok: true, history: empty(true) };
 

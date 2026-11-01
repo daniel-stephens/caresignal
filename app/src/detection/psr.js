@@ -419,6 +419,96 @@ export const PSR_NEEDS = [
   },
 ];
 
+// ---------------------------------------------------------------------------
+// Water preset (issue #37)
+// ---------------------------------------------------------------------------
+//
+// Water companies in England and Wales keep a Priority Services Register
+// too. There is no licence condition for it as in energy; Ofwat sets PSR
+// standards instead (from 1 April 2025), alongside its "Service For All"
+// vulnerability guidance. UKRN found that 80 to 90% of the energy needs
+// codes also apply in water, and water companies share PSR data with energy
+// networks, but the water list is not the same. Sources (checked
+// 1 Nov 2026):
+//   - Ofwat, the final "Priority Services Register standards" for water
+//     companies in England and Wales (in force from 1 April 2025). They
+//     confirmed the needs and services first set out in section 3, "Needs
+//     and services", of the November 2024 consultation ("Priority services
+//     registers – a consultation on standards for water companies in England
+//     and Wales", link below for the wording): customers likely to benefit
+//     are those "of pensionable age",
+//     who "are disabled", "have an illness which affects their day-to-day
+//     life", "are pregnant or live with children aged 5 and under", "have a
+//     mental health condition", "have a hearing or sight condition", "are
+//     unable to or have difficulties in communicating in English or Welsh",
+//     "have a cognitive impairment, developmental conditions or dementia",
+//     "require additional showering or bathing due to a health condition" or
+//     "have physical impairments". Services include "delivery of alternative
+//     water supplies during an interruption".
+//     https://www.ofwat.gov.uk/wp-content/uploads/2024/11/Priority-services-registers-%E2%80%93-a-consultation-on-standards-for-water-companies-in-England-and-Wales.pdf
+//   - UKRN, "Making better use of data to identify customers in vulnerable
+//     situations: a follow-up report" (Nov 2018), on the 80-90% overlap:
+//     https://ukrn.org.uk/app/uploads/2018/11/UKRN-Making-better-use-of-data-to-identify-customers-in-vulnerable-situations-follow-up-report.pdf
+//   - Cambridge Water, Priority Services Register leaflet and form (a water
+//     company's own list): "Blind or visually impaired", "Deaf or hard of
+//     hearing", "Speech impairment", "Need a constant supply of water",
+//     "Needs home dialysis":
+//     https://www.cambridge-water.co.uk/media/hxqfdy4q/vulnerability-leaflet_final_cam_web_4.pdf
+//
+// What we did with the energy list:
+//   - Kept (same patterns, water wording): illness, physical impairment,
+//     sight, hearing, speech, English (Ofwat adds Welsh), dementia or
+//     cognitive impairment, developmental condition, mental health,
+//     pensionable age and young children.
+//   - Changed: dialysis. In water the need is the water itself (home
+//     dialysis needs a constant supply), not a powered pump, so the water
+//     entry matches dialysis only, not feeding pumps or syringe drivers.
+//   - Left out: the needs about powered equipment or gas safety (nebuliser,
+//     heart and lung machines, oxygen concentrator and oxygen use,
+//     careline, medicine refrigeration, stair lift), and the two temporary
+//     needs (post hospital recovery, life changes), because no water source
+//     above lists them as PSR needs. An agent can still ask about anything.
+//   - Not added: "additional showering or bathing" and "poor sense of taste
+//     or smell" (Ofwat lists both). There are no tested patterns for them,
+//     and a guessed pattern would make suggestions we cannot stand behind.
+// The ids stay the same as in energy, so a suggestion stored under one
+// preset is shown with the other preset's wording (see cleanPsr).
+const WATER_WORDING = {
+  'chronic-illness': 'Illness that affects day-to-day life',
+  'physical-impairment': 'Physical impairment',
+  blind: 'Blind or visually impaired',
+  'partially-sighted': 'Blind or visually impaired',
+  hearing: 'Deaf or hard of hearing',
+  speech: 'Speech impairment',
+  english: 'Difficulty communicating in English or Welsh',
+  dementia: 'Dementia or cognitive impairment',
+  developmental: 'Developmental condition',
+  'mental-health': 'Mental health condition',
+  'pensionable-age': 'Pensionable age',
+  'young-children': 'Children aged 5 or under in the home',
+};
+
+export const WATER_PSR_NEEDS = [
+  // First, as in energy: a medical need tied to the supply itself.
+  {
+    id: 'dialysis',
+    need: 'Home dialysis (needs a constant water supply)',
+    categories: null,
+    pattern: word('(home |peritoneal |haemo|hemo)?dialysis'),
+  },
+  ...PSR_NEEDS.filter((n) => Object.hasOwn(WATER_WORDING, n.id)).map((n) => ({ ...n, need: WATER_WORDING[n.id] })),
+];
+
+/**
+ * The PSR needs list for a preset: the energy list, the water list, or null
+ * for a preset with no register (telecoms, financial services).
+ */
+export const psrNeedsFor = (preset) => {
+  if (preset === 'water') return WATER_PSR_NEEDS;
+  if (preset === 'telecoms' || preset === 'finance') return null;
+  return PSR_NEEDS;
+};
+
 // The most suggestions a ticket can carry. A long ticket should not turn into
 // a list the agent cannot read.
 export const MAX_PSR = 6;
@@ -565,16 +655,20 @@ const fullTextMatch = (need, sentences) => {
 };
 
 // Stored pending suggestions as texts to scan again (see pendingFromTexts).
-const pendingAsTexts = (pending) =>
-  (cleanPsr(pending) || []).map((p) => ({
+const pendingAsTexts = (pending, needs = PSR_NEEDS) =>
+  (cleanPsr(pending, needs) || []).map((p) => ({
     text: p.why,
     ...(p.summary ? { summary: true } : {}),
     ...(p.comment ? { comment: true } : {}),
   }));
 
-// The need descriptions in PSR_NEEDS order, each once (two entries can share
-// one need, see LIFE_CHANGES).
-const NEED_ORDER = [...new Set(PSR_NEEDS.map((n) => n.need))];
+// The need descriptions of a needs list in its order, each once (two
+// entries can share one need, see LIFE_CHANGES). Worked out once per list.
+const ORDER_CACHE = new Map();
+const needOrder = (needs) => {
+  if (!ORDER_CACHE.has(needs)) ORDER_CACHE.set(needs, [...new Set(needs.map((n) => n.need))]);
+  return ORDER_CACHE.get(needs);
+};
 
 /**
  * Suggest PSR needs from detected signals and, for the needs marked
@@ -605,7 +699,7 @@ const NEED_ORDER = [...new Set(PSR_NEEDS.map((n) => n.need))];
  * Signals without evidence (such as a blocked AI check on its own) add
  * nothing from evidence, and unknown input gives an empty list.
  */
-export const suggestPsr = (signals, { texts = [], earlier = [], pending = [] } = {}) => {
+export const suggestPsr = (signals, { texts = [], earlier = [], pending = [], needs = PSR_NEEDS } = {}) => {
   const list = (Array.isArray(signals) ? signals : []).filter(
     (s) => s && typeof s === 'object' && typeof s.category === 'string'
   );
@@ -613,14 +707,14 @@ export const suggestPsr = (signals, { texts = [], earlier = [], pending = [] } =
   if (list.length === 0) return [];
   // Each text split into sentences once (none when the scan is closed).
   const sentences = canScanText(list)
-    ? sentencesOfTexts([...(Array.isArray(texts) ? texts : []), ...pendingAsTexts(pending)])
+    ? sentencesOfTexts([...(Array.isArray(texts) ? texts : []), ...pendingAsTexts(pending, needs)])
     : [];
-  const before = cleanPsr(earlier) || [];
+  const before = cleanPsr(earlier, needs) || [];
 
   const suggestions = [];
-  for (const description of NEED_ORDER) {
+  for (const description of needOrder(needs)) {
     if (suggestions.length >= MAX_PSR) break;
-    const entries = PSR_NEEDS.filter((n) => n.need === description);
+    const entries = needs.filter((n) => n.need === description);
     let found = null;
 
     // 1. A signal's evidence quote (stored quotes are already short).
@@ -680,18 +774,18 @@ export const suggestPsr = (signals, { texts = [], earlier = [], pending = [] } =
  * @returns {Array} [{ id, need, why, summary?, comment? }] in PSR_NEEDS
  *   order, one per need, at most MAX_PSR.
  */
-export const pendingFromTexts = (texts, earlier = []) => {
-  const before = cleanPsr(earlier) || [];
+export const pendingFromTexts = (texts, earlier = [], needs = PSR_NEEDS) => {
+  const before = cleanPsr(earlier, needs) || [];
   const sentences = sentencesOfTexts(texts);
   const out = [];
-  for (const description of NEED_ORDER) {
+  for (const description of needOrder(needs)) {
     if (out.length >= MAX_PSR) break;
     const old = before.find((p) => p.need === description);
     if (old) {
       out.push(old);
       continue;
     }
-    for (const need of PSR_NEEDS.filter((n) => n.need === description && n.fullText === true)) {
+    for (const need of needs.filter((n) => n.need === description && n.fullText === true)) {
       const found = fullTextMatch(need, sentences);
       if (found) {
         out.push({
@@ -708,9 +802,30 @@ export const pendingFromTexts = (texts, earlier = []) => {
   return out;
 };
 
-// The need descriptions this module can suggest. A stored suggestion with any
-// other `need` is dropped (see cleanPsr).
-const KNOWN_NEEDS = new Set(PSR_NEEDS.map((n) => n.need));
+// The need descriptions a needs list can suggest. A stored suggestion with
+// any other `need` is dropped (see cleanPsr). Worked out once per list.
+const KNOWN_CACHE = new Map();
+const knownNeeds = (needs) => {
+  if (!KNOWN_CACHE.has(needs)) KNOWN_CACHE.set(needs, new Set(needs.map((n) => n.need)));
+  return KNOWN_CACHE.get(needs);
+};
+
+// Every needs list there is, for reading a suggestion stored under another
+// preset (issue #37).
+const ALL_NEEDS = [...PSR_NEEDS, ...WATER_PSR_NEEDS];
+
+/**
+ * The description to show for a stored `need` under `needs`: the need itself
+ * when the list has it; otherwise, when it is a description from another
+ * preset's list (an admin switched preset), the description the list gives
+ * the same id; otherwise null (dropped).
+ */
+const mapNeed = (need, needs) => {
+  if (knownNeeds(needs).has(need)) return { need, mapped: false };
+  const other = ALL_NEEDS.find((n) => n.need === need);
+  const here = other && needs.find((n) => n.id === other.id);
+  return here ? { need: here.need, id: here.id, mapped: true } : null;
+};
 
 /**
  * Keep only well-formed suggestions from a stored property. Older properties
@@ -719,22 +834,35 @@ const KNOWN_NEEDS = new Set(PSR_NEEDS.map((n) => n.need));
  *
  * Issue properties can be edited through the REST API by anyone with edit
  * rights on the ticket, so a stored entry is kept only when its `need` is one
- * of the descriptions in PSR_NEEDS (a made-up need such as "Call 0900 123 now"
- * is dropped), and `why` is cut to MAX_WHY characters.
+ * of the descriptions in `needs` (PSR_NEEDS by default; a made-up need such
+ * as "Call 0900 123 now" is dropped), and `why` is cut to MAX_WHY characters.
+ *
+ * Issue #37: a description from another preset's list is shown with this
+ * list's wording for the same need (for example "Blind" under the water
+ * preset becomes "Blind or visually impaired"), once per need; a need this
+ * list does not have is dropped. Either way the text shown is always one of
+ * our own descriptions.
  */
-export const cleanPsr = (psr) => {
+export const cleanPsr = (psr, needs = PSR_NEEDS) => {
   if (!Array.isArray(psr)) return null;
-  return psr
-    .filter((p) => p && typeof p === 'object' && typeof p.need === 'string' && KNOWN_NEEDS.has(p.need) && typeof p.why === 'string')
-    .slice(0, MAX_PSR)
-    .map((p) => ({
-      ...(typeof p.id === 'string' && p.id ? { id: p.id } : {}),
-      need: p.need,
+  const out = [];
+  for (const p of psr) {
+    if (out.length >= MAX_PSR) break;
+    if (!(p && typeof p === 'object' && typeof p.need === 'string' && typeof p.why === 'string')) continue;
+    const shown = mapNeed(p.need, needs);
+    if (!shown) continue;
+    if (shown.mapped && out.some((o) => o.need === shown.need)) continue;
+    const id = shown.mapped ? shown.id : typeof p.id === 'string' && p.id ? p.id : null;
+    out.push({
+      ...(id ? { id } : {}),
+      need: shown.need,
       ...(typeof p.code === 'string' && p.code ? { code: p.code } : {}),
       why: capWhy(p.why),
       ...(p.summary === true ? { summary: true } : {}),
       ...(p.comment === true ? { comment: true } : {}),
-    }));
+    });
+  }
+  return out;
 };
 
 // Shown in the panel under the PSR suggestions, and repeated in the summary.

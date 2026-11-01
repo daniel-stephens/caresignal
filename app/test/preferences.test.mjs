@@ -29,6 +29,7 @@ import {
 } from '../src/resolvers/preferences.js';
 import { defineResolvers, definePortalResolvers } from '../src/resolvers/index.js';
 import * as copy from '../src/frontend/preferencesView.js';
+import { DEFAULT_SETTINGS } from '../src/shared/settings.js';
 
 const CUSTOMER = '712020:3f2a1b4c-9d8e-4f00-a1b2-c3d4e5f60718';
 const OTHER = '712020:99999999-9d8e-4f00-a1b2-c3d4e5f60718';
@@ -250,7 +251,7 @@ describe('the form model', () => {
 
     test('Change: the resolver stores the untick, dropping the third party\'s details', async () => {
       const store = fakeStore({ [preferencesKey(CUSTOMER)]: savedRecord() });
-      const { saveMyPreferences } = createPortalResolvers({ store, now: () => NOW, logger: quietLogger() });
+      const { saveMyPreferences } = createPortalResolvers({ kvs: store, now: () => NOW, logger: quietLogger() });
       const values = { ...formDefaults(savedRecord()), hasHelper: false, 'format_other-language': false };
       const result = await saveMyPreferences(portalRequest({ preferences: values }));
       assert.equal(result.ok, true);
@@ -261,9 +262,16 @@ describe('the form model', () => {
     });
   });
 
-  test('the register offer is one switch, on for now (TODO #37)', () => {
-    assert.equal(showRegisterOffer(), true);
-    assert.equal(showRegisterOffer({}), true);
+  test('the register offer follows the industry preset (issue #37)', () => {
+    assert.equal(showRegisterOffer({ preset: 'energy' }), true);
+    assert.equal(showRegisterOffer({ preset: 'water' }), true);
+    assert.equal(showRegisterOffer({ preset: 'telecoms' }), false);
+    assert.equal(showRegisterOffer({ preset: 'finance' }), false);
+    assert.equal(showRegisterOffer(DEFAULT_SETTINGS), true);
+    // Settings that are missing or not understood: show the offer.
+    for (const unknown of [undefined, null, {}, 'energy', { preset: 'gas' }, { preset: 'toString' }]) {
+      assert.equal(showRegisterOffer(unknown), true, JSON.stringify(unknown));
+    }
     assert.equal(fieldsFromForm({ psrInfo: true }).fields.psrInfo, true);
     // When the offer is off, a stray tick is never kept.
     assert.equal(fieldsFromForm({ psrInfo: true }, { registerOffer: false }).fields.psrInfo, false);
@@ -306,7 +314,7 @@ describe('portal resolvers: a customer only ever reaches their own record', () =
   const setup = (initial) => {
     const store = fakeStore(initial);
     const logger = quietLogger();
-    const resolvers = createPortalResolvers({ store, now: () => NOW, logger });
+    const resolvers = createPortalResolvers({ kvs: store, now: () => NOW, logger });
     return { store, logger, ...resolvers };
   };
 
@@ -324,7 +332,7 @@ describe('portal resolvers: a customer only ever reaches their own record', () =
   test('an accountId in the payload is ignored when reading', async () => {
     const { store, getMyPreferences } = setup({ [preferencesKey(OTHER)]: savedRecord({ notes: 'someone else' }) });
     const result = await getMyPreferences(portalRequest({ accountId: OTHER }));
-    assert.deepEqual(result, { ok: true, preferences: null });
+    assert.deepEqual(result, { ok: true, preferences: null, registerOffer: true });
     assert.deepEqual(store.calls, [['get', preferencesKey(CUSTOMER)]]);
   });
 
@@ -383,7 +391,7 @@ describe('portal resolvers: a customer only ever reaches their own record', () =
   test('saving an empty form removes the old record instead of storing an empty one', async () => {
     const { store, saveMyPreferences } = setup({ [preferencesKey(CUSTOMER)]: savedRecord() });
     const result = await saveMyPreferences(portalRequest({ preferences: formDefaults(null) }));
-    assert.deepEqual(result, { ok: true, preferences: null, cleared: true });
+    assert.deepEqual(result, { ok: true, preferences: null, cleared: true, registerOffer: true });
     assert.equal(store.data.has(preferencesKey(CUSTOMER)), false);
     assert.equal(store.calls.filter(([op]) => op === 'set').length, 0);
   });
@@ -392,7 +400,7 @@ describe('portal resolvers: a customer only ever reaches their own record', () =
     const { store, removeMyPreferences, getMyPreferences } = setup({ [preferencesKey(CUSTOMER)]: savedRecord() });
     assert.deepEqual(await removeMyPreferences(portalRequest()), { ok: true, preferences: null });
     assert.equal(store.data.size, 0);
-    assert.deepEqual(await getMyPreferences(portalRequest()), { ok: true, preferences: null });
+    assert.deepEqual(await getMyPreferences(portalRequest()), { ok: true, preferences: null, registerOffer: true });
   });
 
   test('removing when nothing is saved is fine', async () => {
@@ -406,7 +414,7 @@ describe('portal resolvers: a customer only ever reaches their own record', () =
       throw Object.assign(new Error('could not store Mornings are best'), { name: 'StorageError' });
     };
     const logger = quietLogger();
-    const { saveMyPreferences } = createPortalResolvers({ store, logger });
+    const { saveMyPreferences } = createPortalResolvers({ kvs: store, logger });
     const result = await saveMyPreferences(portalRequest({ preferences: fullForm() }));
     assert.deepEqual(result, { ok: false, error: { code: PREFS_ERROR.TRY_AGAIN } });
     assert.equal(logger.lines.length, 1);
@@ -414,8 +422,61 @@ describe('portal resolvers: a customer only ever reaches their own record', () =
     for (const secret of ['Mornings', 'Sam', 'Welsh', 'screen reader', CUSTOMER]) assert.equal(line.includes(secret), false, secret);
   });
 
-  test('needs a store', () => {
+  test('needs kvs', () => {
     assert.throws(() => createPortalResolvers({}), TypeError);
+  });
+});
+
+describe('portal resolvers: the register offer follows the admin preset (issue #37)', () => {
+  const setup = (loadSettings, initial) => {
+    const store = fakeStore(initial);
+    const logger = quietLogger();
+    return { store, logger, ...createPortalResolvers({ kvs: store, loadSettings, now: () => NOW, logger }) };
+  };
+  const ticked = { psrInfo: true, extraTime: true };
+
+  for (const [preset, offer] of [['energy', true], ['water', true], ['telecoms', false], ['finance', false]]) {
+    test(`${preset}: registerOffer is ${offer}, and a save keeps psrInfo only when offered`, async () => {
+      let loads = 0;
+      const { store, getMyPreferences, saveMyPreferences } = setup(async () => {
+        loads += 1;
+        return { ...DEFAULT_SETTINGS, preset };
+      });
+      assert.equal((await getMyPreferences(portalRequest())).registerOffer, offer);
+      const saved = await saveMyPreferences(portalRequest({ preferences: ticked }));
+      assert.equal(saved.ok, true);
+      assert.equal(saved.registerOffer, offer);
+      assert.equal(store.data.get(preferencesKey(CUSTOMER)).psrInfo, offer);
+      // Once per call, never cached between calls.
+      assert.equal(loads, 2);
+    });
+  }
+
+  test('settings that fail to load show the offer, and log no values', async () => {
+    const { logger, getMyPreferences, saveMyPreferences } = setup(async () => {
+      throw Object.assign(new Error('kvs down for Mornings are best'), { name: 'KvsError' });
+    });
+    const read = await getMyPreferences(portalRequest());
+    assert.equal(read.ok, true);
+    assert.equal(read.registerOffer, true);
+    const saved = await saveMyPreferences(portalRequest({ preferences: ticked }));
+    assert.equal(saved.preferences.psrInfo, true);
+    assert.equal(logger.lines.length, 2);
+    assert.doesNotMatch(logger.lines.join(' '), /Mornings/);
+  });
+
+  test('the wired portal function reads the stored preset', async () => {
+    const store = fakeStore({ 'caresignal-settings': { ...DEFAULT_SETTINGS, preset: 'finance', revision: 1 } });
+    const defs = {};
+    definePortalResolvers({ define: (name, fn) => (defs[name] = fn) }, { kvs: store, logger: quietLogger() });
+    assert.equal((await defs.getMyPreferences(portalRequest())).registerOffer, false);
+  });
+
+  test('the customer summary leaves out the register when it is not offered', () => {
+    const titles = (options) => copy.customerSummary(savedRecord(), 'en-GB', options).groups.map((g) => g.key);
+    assert.ok(titles().includes('psr'));
+    assert.ok(titles({ registerOffer: true }).includes('psr'));
+    assert.ok(!titles({ registerOffer: false }).includes('psr'));
   });
 });
 
@@ -434,7 +495,7 @@ describe('agent side: getCustomerPreferences', () => {
   test("reads the reporter (as the agent) and returns the reporter's own record", async () => {
     const store = fakeStore({ [preferencesKey(CUSTOMER)]: savedRecord(), [preferencesKey('agent-1')]: savedRecord({ notes: 'agent' }) });
     const jira = fakeJira();
-    const resolve = createCustomerPreferencesResolver({ requestJira: jira.requestJira, store });
+    const resolve = createCustomerPreferencesResolver({ requestJira: jira.requestJira, kvs: store });
     const result = await resolve(agentRequest());
     assert.equal(result.ok, true);
     assert.equal(result.preferences.notes, 'Mornings are best.\nI use a screen reader.');
@@ -447,7 +508,7 @@ describe('agent side: getCustomerPreferences', () => {
     for (const accountType of ['atlassian', 'app', undefined]) {
       const resolve = createCustomerPreferencesResolver({
         requestJira: fakeJira({ accountId: CUSTOMER, accountType }).requestJira,
-        store,
+        kvs: store,
       });
       assert.deepEqual(await resolve(agentRequest()), { ok: true, preferences: null }, String(accountType));
     }
@@ -456,7 +517,7 @@ describe('agent side: getCustomerPreferences', () => {
 
   test('agents can only read: no set or delete, and the payload is ignored', async () => {
     const store = fakeStore({ [preferencesKey(OTHER)]: savedRecord() });
-    const resolve = createCustomerPreferencesResolver({ requestJira: fakeJira().requestJira, store });
+    const resolve = createCustomerPreferencesResolver({ requestJira: fakeJira().requestJira, kvs: store });
     const result = await resolve(agentRequest({ accountId: OTHER, preferences: { contact_email: true } }));
     assert.deepEqual(result, { ok: true, preferences: null });
     assert.deepEqual(store.calls.map(([op]) => op), ['get']);
@@ -464,11 +525,11 @@ describe('agent side: getCustomerPreferences', () => {
 
   test('nothing when the agent cannot see the ticket, there is no reporter, or no issue', async () => {
     const store = fakeStore({ [preferencesKey(CUSTOMER)]: savedRecord() });
-    const hidden = createCustomerPreferencesResolver({ requestJira: fakeJira(undefined, 404).requestJira, store });
+    const hidden = createCustomerPreferencesResolver({ requestJira: fakeJira(undefined, 404).requestJira, kvs: store });
     assert.deepEqual(await hidden(agentRequest()), { ok: true, preferences: null });
-    const noReporter = createCustomerPreferencesResolver({ requestJira: fakeJira(null).requestJira, store });
+    const noReporter = createCustomerPreferencesResolver({ requestJira: fakeJira(null).requestJira, kvs: store });
     assert.deepEqual(await noReporter(agentRequest()), { ok: true, preferences: null });
-    const noIssue = createCustomerPreferencesResolver({ requestJira: fakeJira().requestJira, store });
+    const noIssue = createCustomerPreferencesResolver({ requestJira: fakeJira().requestJira, kvs: store });
     assert.deepEqual(await noIssue({ context: {} }), { ok: true, preferences: null });
     assert.deepEqual(store.calls, []);
   });
@@ -479,7 +540,7 @@ describe('agent side: getCustomerPreferences', () => {
       throw new Error('boom');
     };
     const logger = quietLogger();
-    const failing = createCustomerPreferencesResolver({ requestJira: fakeJira().requestJira, store, logger });
+    const failing = createCustomerPreferencesResolver({ requestJira: fakeJira().requestJira, kvs: store, logger });
     assert.deepEqual(await failing(agentRequest()), { ok: true, preferences: null });
     assert.equal(logger.lines.length, 1);
 
@@ -488,7 +549,7 @@ describe('agent side: getCustomerPreferences', () => {
       requestJira: async () => {
         throw consent;
       },
-      store: fakeStore(),
+      kvs: fakeStore(),
     });
     await assert.rejects(() => needsConsent(agentRequest()), consent);
   });
@@ -502,13 +563,13 @@ describe('wiring and manifest', () => {
 
   test('the portal function defines only the three customer resolvers', () => {
     const resolver = fakeResolver();
-    definePortalResolvers(resolver, { store: fakeStore() });
+    definePortalResolvers(resolver, { kvs: fakeStore() });
     assert.deepEqual(Object.keys(resolver.defs).sort(), ['getMyPreferences', 'removeMyPreferences', 'saveMyPreferences']);
   });
 
   test('the agent function gets getCustomerPreferences and none of the customer writes', () => {
     const resolver = fakeResolver();
-    defineResolvers(resolver, { requestJira: async () => ({}), appRequestJira: async () => ({}), store: fakeStore() });
+    defineResolvers(resolver, { requestJira: async () => ({}), appRequestJira: async () => ({}), kvs: fakeStore() });
     assert.ok(resolver.defs.getCustomerPreferences);
     assert.equal(resolver.defs.saveMyPreferences, undefined);
     assert.equal(resolver.defs.removeMyPreferences, undefined);
@@ -517,7 +578,7 @@ describe('wiring and manifest', () => {
   test('the wired portal resolvers use the store they are given', async () => {
     const resolver = fakeResolver();
     const store = fakeStore();
-    definePortalResolvers(resolver, { store, now: () => NOW });
+    definePortalResolvers(resolver, { kvs: store, now: () => NOW });
     await resolver.defs.saveMyPreferences(portalRequest({ preferences: { extraTime: true } }));
     assert.equal(store.data.get(preferencesKey(CUSTOMER)).updatedAt, NOW.toISOString());
   });

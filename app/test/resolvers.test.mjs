@@ -8,6 +8,10 @@ import { userRequester, appRequester, defineResolvers, handler } from '../src/re
 import { PROPERTY_KEY } from '../src/processing/processIssue.js';
 
 const ISSUE_ID = '10001';
+// KVS with nothing stored: the settings are the defaults. (Without it the
+// real @forge/kvs fails outside Forge, and a failed read now turns the
+// customer history off; PR #43 review, item 4.)
+const EMPTY_KVS = { get: async () => undefined };
 const PROPERTY_PATH = `/rest/api/3/issue/${ISSUE_ID}/properties/${PROPERTY_KEY}`;
 
 const response = (status, body) => ({
@@ -74,7 +78,7 @@ describe('userRequester and appRequester', () => {
 });
 
 describe('defineResolvers', () => {
-  test('defines getPanel, decide, check, getHistory, getDashboard, getDashboardMedian and getCustomerPreferences', () => {
+  test('defines getPanel, decide, check, getHistory, getDashboard, getDashboardMedian, getCustomerPreferences, getSettings and saveSettings', () => {
     const resolver = fakeResolver();
     defineResolvers(resolver, { requestJira: async () => ({}), appRequestJira: async () => ({}) });
     assert.deepEqual(Object.keys(resolver.defs).sort(), [
@@ -85,6 +89,8 @@ describe('defineResolvers', () => {
       'getDashboardMedian',
       'getHistory',
       'getPanel',
+      'getSettings',
+      'saveSettings',
     ]);
   });
 
@@ -97,7 +103,7 @@ describe('defineResolvers', () => {
       return response(404, null);
     });
     const resolver = fakeResolver();
-    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), logger: { error() {} } });
+    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), kvs: EMPTY_KVS, logger: { error() {} } });
     const result = await resolver.defs.getHistory(request());
     assert.equal(result.ok, true);
     assert.deepEqual(result.history.items, []);
@@ -118,7 +124,7 @@ describe('defineResolvers', () => {
       return response(404, null);
     });
     const resolver = fakeResolver();
-    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), logger: { error() {} } });
+    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), kvs: EMPTY_KVS, logger: { error() {} } });
     const result = await resolver.defs.getDashboard({ payload: { days: 7 }, context: {} });
     assert.equal(result.ok, true);
     assert.equal(result.overview.flagged, 2);
@@ -134,7 +140,7 @@ describe('defineResolvers', () => {
   test('getPanel runs its Jira calls through asUser only', async () => {
     const api = mockApi();
     const resolver = fakeResolver();
-    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), logger: { error() {} } });
+    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), kvs: EMPTY_KVS, logger: { error() {} } });
     const result = await resolver.defs.getPanel(request());
     assert.equal(result.ok, true);
     // The property read, then the issue read (no property yet).
@@ -183,7 +189,7 @@ describe('defineResolvers', () => {
       asApp: () => ({ requestJira: async () => response(200, null) }),
     };
     const resolver = fakeResolver();
-    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), logger: { error() {} } });
+    defineResolvers(resolver, { requestJira: userRequester(api), appRequestJira: appRequester(api), kvs: EMPTY_KVS, logger: { error() {} } });
     for (const name of ['getPanel', 'decide', 'check', 'getHistory']) {
       const req = request();
       if (name === 'decide') req.payload = { decision: 'confirm', revision: 'x' };

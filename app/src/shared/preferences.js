@@ -30,6 +30,8 @@
 // markup, and every UI shows it inside a UI Kit <Text>, which renders it as
 // text.
 
+import { PRESETS } from './settings.js';
+
 export const PREFERENCES_VERSION = 1;
 
 // The KVS key prefix. One record per person, keyed by their Atlassian
@@ -99,15 +101,22 @@ export const FORMAT_OPTIONS = [
  * shows it, the customer's summary lists it and a save keeps it only when this
  * says true.
  *
- * TODO(#37): read this from the admin settings / industry preset once #37
- * lands (for example, true only for the energy and water presets). Until then
- * it is always on, and `settings` is unused.
+ * It follows the admin industry preset (issue #37): true for the energy and
+ * water presets, which have a register, and false for telecoms and financial
+ * services, which do not. The portal resolver (../resolvers/preferences.js)
+ * loads the settings on every call and sends the answer to the form as
+ * `registerOffer`. When the settings are missing or not understood (they
+ * could not be loaded, or name an unknown preset), the offer is shown: it is
+ * a free, optional service, and an extra offer is the safer mistake.
  *
- * @param {object} [settings]  The app's admin settings (from #37).
+ * @param {object} [settings]  The app's admin settings (./settings.js).
  * @returns {boolean}
  */
-// eslint-disable-next-line no-unused-vars
-export const showRegisterOffer = (settings) => true;
+export const showRegisterOffer = (settings) => {
+  const preset = settings && typeof settings === 'object' ? settings.preset : undefined;
+  if (typeof preset !== 'string' || !Object.hasOwn(PRESETS, preset)) return true;
+  return PRESETS[preset].register === 'psr';
+};
 
 const CONTACT_VALUES = CONTACT_OPTIONS.map((o) => o.value);
 const FORMAT_VALUES = FORMAT_OPTIONS.map((o) => o.value);
