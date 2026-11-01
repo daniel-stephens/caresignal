@@ -197,6 +197,9 @@ export const createReportResolvers = ({
         checked: counts.checked,
         flagged: counts.flagged,
         escalated: counts.escalated,
+        // Marked as a support need by an agent (issue #39); also counted in
+        // `escalated` (PR #52 review round 4, S2).
+        support: counts.support,
         crisis: counts.crisis,
         flaggedShare: sharePercent(counts.flagged, counts.total),
         categories: CATEGORY_KEYS.map(category),

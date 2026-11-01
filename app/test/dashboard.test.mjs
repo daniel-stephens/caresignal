@@ -150,7 +150,9 @@ describe('JQL builders', () => {
     const q = countQueries({ projectKey: 'SUP', days: 30 });
     const scope = 'project = "SUP" AND created >= -30d';
     assert.equal(q.flagged, `${scope} AND caresignalFlagged = "true"`);
-    assert.equal(q.escalated, `${scope} AND caresignalEscalated = "true"`);
+    // PR #52 review round 4 (S2): escalated includes tickets an agent later
+    // marked as a support need.
+    assert.equal(q.escalated, `${scope} AND (caresignalEscalated = "true" OR caresignalOutcome = "support")`);
     // Review item 9: crisis is ANDed with FLAGGED like every other figure.
     assert.equal(q.crisis, `${scope} AND caresignalFlagged = "true" AND caresignalCrisis = "true"`);
     assert.equal(q.pending, `${scope} AND caresignalFlagged = "true" AND caresignalStatus = "pending"`);

@@ -46,11 +46,18 @@ const claimsPriority = (signal) => rank(signal.confidence) >= rank('medium') && 
  * `names` (the reporter's name words, see reporterNames in ./allowlist.js)
  * lets a sign-off or an email address with the customer's own name pass.
  */
-export const supportGate = (texts, { supportHints = [], ticketEligible = true, names = [] } = {}) => {
+export const supportGate = (texts, { supportHints = [], ticketEligible = true, names = [], eligible } = {}) => {
   const list = Array.isArray(texts) ? texts : [texts];
+  // Round 4 (B1): a caller that already worked out supportEligible for the
+  // one text passes it as `eligible`, so it runs once per check.
+  const known = typeof eligible === 'boolean' && list.length === 1;
+  const allowSupport =
+    ticketEligible === true && list.length > 0 && (known ? eligible : list.every((text) => supportEligible(text, { names })));
   return {
-    allowSupport: ticketEligible === true && list.length > 0 && list.every((text) => supportEligible(text, { names })),
-    registration: list.some((text) => checkAllowlist(text, { names }).registration),
+    allowSupport,
+    // Only read when the suggestion is allowed at all (see suggestsSupport),
+    // so a text the allowlist refused is not read a second time.
+    registration: allowSupport && list.some((text) => checkAllowlist(text, { names }).registration),
     supportHints,
   };
 };

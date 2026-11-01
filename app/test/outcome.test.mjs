@@ -461,8 +461,13 @@ describe('panel, status lozenge and dashboard', () => {
     const plain = buildView(property());
     assert.equal(plain.canMarkSupport, true);
     assert.equal('suggestion' in plain, false);
-    assert.match(plain.markSupportConfirm, /removes the ticket from Priority Care/);
-    assert.match(plain.lowerPriorityHint, /lower it yourself/);
+    // Round 4 (N2): under the agent's name, what stays, and no nudge to
+    // lower the priority.
+    assert.match(plain.markSupportConfirm, /records your decision, under your name/);
+    assert.match(plain.markSupportConfirm, /leaves Priority Care/);
+    assert.match(plain.markSupportConfirm, /earlier internal note and any priority CareSignal raised stay/);
+    assert.doesNotMatch(plain.markSupportConfirm, /lower/i);
+    assert.equal('lowerPriorityHint' in plain, false);
     const suggested = buildView(property({ suggestedOutcome: 'support' }));
     assert.equal(suggested.suggestion.text, SUGGESTION_TEXT);
     assert.equal(SUGGESTION_TEXT, 'This looks like a request for an adjustment, not an emergency.');
@@ -486,7 +491,7 @@ describe('panel, status lozenge and dashboard', () => {
     const view = buildView(marked());
     assert.equal(view.outcome, 'support');
     assert.equal(view.supportNote.title, SUPPORT_TITLE);
-    assert.match(view.supportNote.hint, /lower it yourself/);
+    assert.match(view.supportNote.hint, /did not change the priority/);
     assert.equal(view.canUndoSupport, true);
     assert.equal('canMarkSupport' in view, false);
     assert.equal(view.crisis, false);
@@ -514,8 +519,10 @@ describe('panel, status lozenge and dashboard', () => {
 
   test('the dashboard counts support needs with the caresignalOutcome alias (only agents write "support")', () => {
     const q = countQueries({ projectKey: '', days: 30 });
-    assert.equal(q.support, 'created >= -30d AND caresignalFlagged = "true" AND caresignalOutcome = "support"');
-    assert.equal(q.escalated, 'created >= -30d AND caresignalEscalated = "true"');
+    // Round 4 (N4): only an agent's mark (`supportMarked`) counts.
+    assert.equal(q.support, 'created >= -30d AND caresignalFlagged = "true" AND caresignalOutcome = "support" AND caresignalSupportMarked = "true"');
+    // Round 4 (S2): a marked ticket stays in the escalated count.
+    assert.equal(q.escalated, 'created >= -30d AND (caresignalEscalated = "true" OR caresignalOutcome = "support")');
   });
 
   test('the manifest indexes `outcome` as caresignalOutcome in the existing entityProperty module', async () => {

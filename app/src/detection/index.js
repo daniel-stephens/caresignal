@@ -170,9 +170,10 @@ export const llmErrorLogFields = (error) => {
  * `names` (optional): the reporter's name words (see reporterNames in
  * ./allowlist.js), so their own sign-off or email address can pass the
  * allowlist. `ticketEligible` (default true) is false when the suggestion is
- * already blocked for the ticket.
+ * already blocked for the ticket. `eligible` (optional) is supportEligible
+ * for this same text, when the caller has worked it out already.
  */
-export const detect = async (input, { llm = false, log = console, ticketEligible = true, names = [] } = {}) => {
+export const detect = async (input, { llm = false, log = console, ticketEligible = true, names = [], eligible: known } = {}) => {
   const ticket = typeof input === 'string' ? null : input && typeof input === 'object' ? input : {};
   const { text, breaks } = ticket ? ticketText(ticket) : { text: input, breaks: [] };
   // With a ticket, quotes found only in the summary move to `subjectEvidence`.
@@ -181,7 +182,9 @@ export const detect = async (input, { llm = false, log = console, ticketEligible
   const { signals: ruleSignals, supportHints } = scanRules(ticket ? rulesText(ticket) : text);
   // Whether the words alone allow the suggestion (the allowlist and the harm
   // veto). Stored by processIssue whatever the LLM does.
-  const eligible = supportEligible(text, { names });
+  // Worked out once (round 4, B1): `eligible` from a caller that already
+  // has it for this exact text (processComment), otherwise here.
+  const eligible = typeof known === 'boolean' ? known : supportEligible(text, { names });
   const result = (signals, llmStatus, llmError, suggested = false) => ({
     signals: finish(signals),
     llmStatus,
@@ -193,7 +196,7 @@ export const detect = async (input, { llm = false, log = console, ticketEligible
 
   try {
     const llmSignals = await detectWithLlm(text, { ...(llm === true ? {} : llm), breaks });
-    const gate = supportGate(text, { supportHints, ticketEligible: ticketEligible === true, names });
+    const gate = supportGate(text, { supportHints, ticketEligible: ticketEligible === true, names, eligible });
     // The signals never carry a support mark (see combineSignals); the
     // suggestion is worked out on the side and changes nothing else.
     const suggested = eligible && suggestsSupport(ruleSignals, llmSignals, gate);

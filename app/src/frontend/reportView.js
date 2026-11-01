@@ -21,6 +21,10 @@ import {
 
 export const PAGE_TITLE = 'CareSignal compliance evidence report';
 export const MISSING = '—';
+// Issue #39 (PR #52 review round 4, S2): tickets an agent marked as a
+// support need. They stay in "Escalated" and in the escalated response
+// times, so a mark never makes those look better.
+export const SUPPORT_MARKED_LABEL = 'Marked as support need by an agent';
 export const FAILED_REASON = "couldn't load this figure";
 
 export const LOAD_FAILED_TEXT = 'CareSignal could not load the report. Try again in a moment.';
@@ -259,12 +263,14 @@ export const reportDisplay = (result) => {
   const sampleCovers = sampleText(sample);
 
   const identified = {
-    covers: `All tickets created in project ${scope.projectKey} in the period that you can see. Counts are Jira's approximate counts, the same as the overview gadget. A ticket with signals in two categories counts in both.`,
+    covers: `All tickets created in project ${scope.projectKey} in the period that you can see. Counts are Jira's approximate counts, the same as the overview gadget. A ticket with signals in two categories counts in both. Escalated includes tickets an agent later marked as a support need.`,
     tiles: [
       { label: 'Tickets created', value: countText(id.total) },
       { label: 'Checked by CareSignal', value: countText(id.checked) },
       { label: 'Flagged (share of created)', value: countShareText(id.flagged, id.flaggedShare) },
       { label: 'Escalated', value: countText(id.escalated) },
+      // Issue #39 (PR #52 review round 4, S2): a subset of Escalated.
+      { label: SUPPORT_MARKED_LABEL, value: countText(id.support) },
       { label: 'Crisis', value: countText(id.crisis), crisis: isCount(id.crisis) && id.crisis > 0 },
     ],
     categories: (Array.isArray(id.categories) ? id.categories : []).map((c) => ({

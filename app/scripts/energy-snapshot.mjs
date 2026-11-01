@@ -212,16 +212,28 @@ export const SAMPLE_IDS = [
 //     on the support allowlist); on some, `supportBlockedByComment` and
 //     `suggestedOutcome` (the panel's calm suggestion);
 //   - on the panel view of a Priority Care ticket: `canMarkSupport` with the
-//     text of its confirm (`markSupportConfirm`, `lowerPriorityHint`), and
-//     `suggestion` when there is one; on a marked ticket `outcome`,
-//     `supportNote` and `canUndoSupport`.
+//     text of its confirm (`markSupportConfirm`), the mark's own revision
+//     (`supportRevision`, PR #52 review round 4), and `suggestion` when there
+//     is one; on a marked ticket `outcome`, `supportNote`, `canUndoSupport`
+//     and `canDecide: false`. (`lowerPriorityHint` was on the view before
+//     round 4 and is still left out, so older snapshots compare.)
 // The comparison leaves them out (see withoutOutcomeField), and
 // test/settings.test.mjs checks the outcome on its own. Everything else in
 // every record is still compared byte for byte, and no hash changed:
 // CareSignal never lowers urgency automatically, so every ticket is
 // escalated, noted and prioritised exactly as before #39.
 const PROPERTY_FIELDS_39 = ['outcome', 'supportEligible', 'supportBlockedByComment', 'suggestedOutcome'];
-const VIEW_FIELDS_39 = ['canMarkSupport', 'markSupportConfirm', 'lowerPriorityHint', 'suggestion', 'outcome', 'supportNote', 'canUndoSupport'];
+const VIEW_FIELDS_39 = [
+  'canMarkSupport',
+  'markSupportConfirm',
+  'lowerPriorityHint',
+  'suggestion',
+  'outcome',
+  'supportNote',
+  'canUndoSupport',
+  'canDecide',
+  'supportRevision',
+];
 const drop = (object, fields) => {
   if (object && typeof object === 'object') for (const field of fields) delete object[field];
 };

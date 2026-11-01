@@ -42,11 +42,11 @@ import {
   MODERATED_REASON,
   isModerated,
   SUPPORT_TITLE,
-  SUPPORT_TEXT,
   SUGGESTION_TITLE,
   SUGGESTION_TEXT,
-  MARK_SUPPORT_CONFIRM_TEXT,
   LOWER_PRIORITY_HINT,
+  supportText,
+  markSupportConfirmText,
 } from '../shared/status.js';
 import { hasCrisis, shouldEscalate, outcomeOf } from '../detection/rules.js';
 import {
@@ -59,7 +59,7 @@ import {
   DECIDED_STATUSES,
   isMarkedSupport,
 } from '../processing/processIssue.js';
-import { MAX_HISTORY } from '../processing/processComment.js';
+import { MAX_HISTORY, SETTLE_MS } from '../processing/processComment.js';
 import { fitProperty } from '../processing/propertySize.js';
 import { decisionEvent, supportEvent, noAudit } from '../audit/events.js';
 import { checkUncheckedTicket, ALREADY_CHECKED } from '../processing/checkTicket.js';
@@ -284,6 +284,27 @@ export const revisionOf = (property) =>
 // concurrent re-processing wrote the property again.
 const signalsKey = (property) => JSON.stringify(cleanSignals(property && property.signals));
 
+// Every comment CareSignal has seen on the ticket, quiet ones too, and
+// whether a comment blocked the suggestion (PR #52 review round 4, B2).
+const commentsKey = (property) =>
+  JSON.stringify([
+    (Array.isArray(property && property.comments) ? property.comments : []).map((c) => (c && c.id != null ? String(c.id) : '')),
+    (Array.isArray(property && property.quietComments) ? property.quietComments : []).map(String),
+    Boolean(property && property.supportBlockedByComment === true),
+  ]);
+
+/**
+ * The revision "Mark as support need" checks (PR #52 review round 4, B2):
+ * revisionOf plus the id of EVERY customer comment CareSignal has seen,
+ * including quiet ones (`quietComments`, which revisionOf leaves out so a
+ * "thanks" never fails a Confirm), and `supportBlockedByComment`. A mark
+ * takes the ticket out of Priority Care, so it must not go through when a
+ * comment arrived that the agent has not seen, even one with no signal
+ * ("Is anyone there? My mum is 90 and on her own."): the panel gets a
+ * conflict and the fresh view.
+ */
+export const supportRevisionOf = (property) => (property ? JSON.stringify([revisionOf(property), commentsKey(property)]) : null);
+
 // Shown in the panel instead of the PSR section for the financial services
 // preset (issue #37). FCA FG21/1 paragraphs 3.17 to 3.19: firms should
 // record and use what customers tell them about their needs, so they do not
@@ -306,7 +327,7 @@ export const FCA_REGISTER_TEXT =
  * With the default settings the view is exactly what it was before #37.
  */
 export const buildView = (property, { state, settings } = {}) => {
-  const { preset } = settingsOf(settings);
+  const { preset, monitorComments } = settingsOf(settings);
   const psrNeeds = psrNeedsFor(preset);
   if (!property) return { state: state || STATE.NOT_CHECKED };
   const signals = cleanSignals(property.signals);
@@ -353,12 +374,23 @@ export const buildView = (property, { state, settings } = {}) => {
     // agent does not have to scroll to the next-steps list to find it.
     crisisStep: crisis ? guidance.crisisStep || CRISIS_STEP : null,
     escalated: isTrue(property.escalated),
+    // On a marked ticket the panel shows "Move back to Priority Care" and
+    // hides Confirm and Dismiss (`canDecide: false`, round 4 N3). The text
+    // says what a later comment can still do, for the comment monitoring
+    // setting (round 4, S1).
     ...(support
-      ? { outcome: 'support', supportNote: { title: SUPPORT_TITLE, text: SUPPORT_TEXT, hint: LOWER_PRIORITY_HINT }, canUndoSupport: true }
+      ? {
+          outcome: 'support',
+          supportNote: { title: SUPPORT_TITLE, text: supportText(monitorComments), hint: LOWER_PRIORITY_HINT },
+          canUndoSupport: true,
+          canDecide: false,
+        }
       : {}),
     // "Mark as support need" (issue #39), with the text of its inline
-    // confirm, and CareSignal's suggestion when it has one.
-    ...(markable ? { canMarkSupport: true, markSupportConfirm: MARK_SUPPORT_CONFIRM_TEXT, lowerPriorityHint: LOWER_PRIORITY_HINT } : {}),
+    // confirm, and CareSignal's suggestion when it has one. The mark sends
+    // back `supportRevision` (see supportRevisionOf).
+    ...(markable ? { canMarkSupport: true, markSupportConfirm: markSupportConfirmText(monitorComments) } : {}),
+    ...(support || markable ? { supportRevision: supportRevisionOf(property) } : {}),
     ...(suggested ? { suggestion: { title: SUGGESTION_TITLE, text: SUGGESTION_TEXT } } : {}),
     signals,
     nextSteps: guidance.nextSteps,
@@ -435,19 +467,32 @@ export const markedAsSupport = (current, accountId, at) => ({
  * before the mark (pending or confirmed, from `history`); `decidedBy` and
  * `decidedAt` record who undid it and when. The priority is not changed.
  */
-export const withoutSupportMark = (current, accountId, at) => {
+export const withoutSupportMark = (current, accountId, at, { decision } = {}) => {
   const history = Array.isArray(current.history) ? current.history : [];
   const markEntry = [...history].reverse().find((h) => h && h.markedSupportAt);
+  const status = DECIDED_STATUSES.includes(decision) ? decision : markEntry && markEntry.status === 'confirmed' ? 'confirmed' : 'pending';
   const out = {
     ...current,
     outcome: outcomeOf(current.signals),
     escalated: shouldEscalate(Array.isArray(current.signals) ? current.signals : []) ? 'true' : 'false',
-    status: markEntry && markEntry.status === 'confirmed' ? 'confirmed' : 'pending',
+    status,
     decidedBy: accountId,
     decidedAt: at,
     history: [
       ...history,
-      { status: 'support', decidedBy: current.decidedBy || null, decidedAt: current.decidedAt || null, undoneAt: at, undoneBy: accountId },
+      {
+        status: 'support',
+        decidedBy: current.decidedBy || null,
+        decidedAt: current.decidedAt || null,
+        undoneAt: at,
+        undoneBy: accountId,
+        // Round 4 (S3): the status after the undo, and the Confirm or
+        // Dismiss that undid it (absent for "Move back to Priority Care"),
+        // so a lost audit event can be rebuilt exactly (see
+        // ensureDecisionEvent).
+        undoneTo: status,
+        ...(DECIDED_STATUSES.includes(decision) ? { undoneWith: decision } : {}),
+      },
     ].slice(-MAX_HISTORY),
   };
   delete out.supportMarked;
@@ -496,6 +541,10 @@ export const createPanelResolvers = ({
   logger = console,
   loadSettings = async () => DEFAULT_SETTINGS,
   audit = noAudit,
+  // markSupport waits this long after its read-back and reads once more
+  // (round 4, S4); swapped in tests.
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  settleMs = SETTLE_MS,
 } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createPanelResolvers needs requestJira');
   if (typeof appRequestJira !== 'function') throw new TypeError('createPanelResolvers needs appRequestJira');
@@ -535,23 +584,48 @@ export const createPanelResolvers = ({
   // ids as markSupport wrote), never as a Confirm.
   const ensureDecisionEvent = async (issueId, property) => {
     if (!property) return;
-    const decided = (entry) =>
-      entry && DECIDED_STATUSES.includes(entry.status) && typeof entry.decidedBy === 'string' && entry.decidedBy && typeof entry.decidedAt === 'string' && entry.decidedAt;
-    const history = Array.isArray(property.history) ? property.history : [];
-    const undoneNow = decided(property) && history.some((h) => h && h.undoneAt === property.decidedAt && h.undoneBy === property.decidedBy);
-    const marked = decided(property) && isMarkedSupport(property);
-    const entries = [
-      ...history.filter((h) => decided(h) && h.status === 'dismissed'),
-      ...(decided(property) && !undoneNow && !marked ? [property] : []),
-    ];
-    const events = entries.map((e) => decisionEvent({ issueId, decision: e.status, previous: 'unknown', by: e.decidedBy, at: e.decidedAt }));
-    if (marked || undoneNow) {
-      events.push(
-        supportEvent({ issueId, undo: undoneNow, previous: 'unknown', status: property.status, by: property.decidedBy, at: property.decidedAt })
-      );
+    const isText = (value) => typeof value === 'string' && value !== '';
+    const decided = (entry) => entry && DECIDED_STATUSES.includes(entry.status) && isText(entry.decidedBy) && isText(entry.decidedAt);
+    const history = (Array.isArray(property.history) ? property.history : []).filter((h) => h && typeof h === 'object');
+    // Round 4 (S3): every event is rebuilt from the entry that names the
+    // person who did it, with the same id as the live event, so a repair
+    // never logs an event under the wrong agent and never adds a second
+    // entry for one action:
+    //   - a Confirm or Dismiss: the top-level decision, a decision kept in
+    //     `history` (moved there by a re-open, or by "Mark as support
+    //     need"), or the Confirm or Dismiss that undid a mark (`undoneWith`);
+    //   - "Mark as support need": the marked top level, a `markedSupportBy`
+    //     entry, or the mark kept in an undo or re-open entry (status
+    //     "support", whose `decidedBy`/`decidedAt` are the agent who marked);
+    //   - its undo (`undoneBy`/`undoneAt`): "Move back to Priority Care", or
+    //     a Confirm or Dismiss on a marked ticket.
+    const events = [];
+    const decision = (status, by, at, previous = 'unknown') => events.push(decisionEvent({ issueId, decision: status, previous, by, at }));
+    const support = (undo, by, at, previous, status) =>
+      events.push(supportEvent({ issueId, undo, previous: previous || 'unknown', status, by, at }));
+    for (const h of history) {
+      if (decided(h)) decision(h.status, h.decidedBy, h.decidedAt);
+      if (isText(h.markedSupportBy) && isText(h.markedSupportAt)) {
+        support(false, h.markedSupportBy, h.markedSupportAt, DECIDED_STATUSES.includes(h.status) ? h.status : 'pending', 'support');
+      }
+      if (h.status === 'support' && isText(h.decidedBy) && isText(h.decidedAt)) support(false, h.decidedBy, h.decidedAt, 'unknown', 'support');
+      if (isText(h.undoneBy) && isText(h.undoneAt)) {
+        support(true, h.undoneBy, h.undoneAt, 'support', h.undoneWith || h.undoneTo || undefined);
+        if (DECIDED_STATUSES.includes(h.undoneWith)) decision(h.undoneWith, h.undoneBy, h.undoneAt, 'support');
+      }
     }
-    if (events.length === 0) return;
-    await audit(events, { checkFirst: true });
+    if (isMarkedSupport(property)) {
+      if (isText(property.decidedBy) && isText(property.decidedAt)) support(false, property.decidedBy, property.decidedAt, 'unknown', 'support');
+    } else if (decided(property)) {
+      // After an undo the top level is the undoing agent, rebuilt above
+      // from the undo entry. Only a plain Confirm or Dismiss is added here.
+      const undo = history.find((h) => h.undoneAt === property.decidedAt && h.undoneBy === property.decidedBy);
+      if (!undo) decision(property.status, property.decidedBy, property.decidedAt);
+    }
+    const seen = new Set();
+    const unique = events.filter((e) => !seen.has(e.id) && seen.add(e.id));
+    if (unique.length === 0) return;
+    await audit(unique, { checkFirst: true });
   };
 
   const getPanel = (req) =>
@@ -620,16 +694,28 @@ export const createPanelResolvers = ({
 
         // A Confirm or Dismiss on a ticket an agent marked as a support need
         // (issue #39) replaces that mark: the ticket is back in Priority Care
-        // with this decision. (The panel shows "Move back to Priority Care"
-        // instead of these buttons on a marked ticket.)
-        const base = isMarkedSupport(current) ? withoutSupportMark(current, accountId, decidedAt) : current;
+        // with this decision. The panel hides these buttons on a marked
+        // ticket and shows "Move back to Priority Care" (round 4, N3), so
+        // this only comes from a panel opened before the mark.
+        const wasMarked = isMarkedSupport(current);
+        const base = wasMarked ? withoutSupportMark(current, accountId, decidedAt, { decision: status }) : current;
         await writeProperty(requestJira, issueId, { ...base, status, decidedBy: accountId, decidedAt });
 
         const after = await read(requestJira, issueId);
         if (after && after.status === status && after.decidedBy === accountId && after.decidedAt === decidedAt) {
           // The audit log (issue #55). `decidedAt` is the same on every
-          // attempt of this call, so the event is written once.
-          await audit(decisionEvent({ issueId, decision: status, previous: current.status, by: accountId, at: decidedAt }));
+          // attempt of this call, so the event is written once. On a marked
+          // ticket (round 4, S3) the decision also undid the mark: a
+          // "support-undone" event, and the decision's previous state is
+          // "support".
+          await audit(
+            wasMarked
+              ? [
+                  supportEvent({ issueId, undo: true, previous: 'support', status, by: accountId, at: decidedAt }),
+                  decisionEvent({ issueId, decision: status, previous: 'support', by: accountId, at: decidedAt }),
+                ]
+              : decisionEvent({ issueId, decision: status, previous: current.status, by: accountId, at: decidedAt })
+          );
           return { ok: true, view: buildView(after, { settings }) };
         }
         if (!after) throw panelError(ERROR.NO_PROPERTY);
@@ -671,6 +757,11 @@ export const createPanelResolvers = ({
       const decisionKey = (p) => JSON.stringify([p.status || null, p.decidedBy || null, p.decidedAt || null, isMarkedSupport(p)]);
       let seenSignals = null;
       let seenDecision = null;
+      let seenComments = null;
+      // The mark checks every comment, quiet ones too (round 4, B2). The
+      // undo only puts the ticket back in Priority Care, so revisionOf is
+      // enough for it too (the panel sends `supportRevision` for both).
+      const expected = (p) => (undo ? [revisionOf(p), supportRevisionOf(p)] : [supportRevisionOf(p)]);
 
       for (let attempt = 0; attempt < MAX_DECIDE_ATTEMPTS; attempt += 1) {
         const current = await read(requestJira, issueId);
@@ -678,13 +769,18 @@ export const createPanelResolvers = ({
         if (cleanSignals(current.signals).length === 0) throw panelError(ERROR.NOTHING_TO_DECIDE);
 
         if (attempt === 0) {
-          if (typeof payload.revision !== 'string' || payload.revision !== revisionOf(current)) {
+          if (typeof payload.revision !== 'string' || !expected(current).includes(payload.revision)) {
             return { ok: true, conflict: true, view: buildView(current, { settings }) };
           }
           if (undo ? !isMarkedSupport(current) : !canMarkSupport(current)) throw panelError(ERROR.NOT_ALLOWED);
           seenSignals = signalsKey(current);
           seenDecision = decisionKey(current);
-        } else if (signalsKey(current) !== seenSignals || decisionKey(current) !== seenDecision) {
+          seenComments = commentsKey(current);
+        } else if (
+          signalsKey(current) !== seenSignals ||
+          decisionKey(current) !== seenDecision ||
+          (!undo && commentsKey(current) !== seenComments)
+        ) {
           return { ok: true, conflict: true, view: buildView(current, { settings }) };
         }
 
@@ -694,9 +790,22 @@ export const createPanelResolvers = ({
           undo ? withoutSupportMark(current, accountId, at) : markedAsSupport(current, accountId, at)
         );
 
-        const after = await read(requestJira, issueId);
+        const ours = (p) => Boolean(p) && p.decidedBy === accountId && p.decidedAt === at && isMarkedSupport(p) === !undo;
+        let after = await read(requestJira, issueId);
         if (!after) throw panelError(ERROR.NO_PROPERTY);
-        if (after.decidedBy === accountId && after.decidedAt === at && isMarkedSupport(after) === !undo) {
+        if (ours(after)) {
+          // Round 4 (S4): a comment run that read the property just before
+          // our write can still write its copy just after our read-back.
+          // Its read-to-write gap is one GET and one PUT, far shorter than
+          // SETTLE_MS, so one more read after SETTLE_MS shows whether our
+          // change stayed. If not, the next attempt applies it again on the
+          // newer value, or returns a conflict when a comment, the signals
+          // or a decision changed.
+          await sleep(settleMs);
+          after = await read(requestJira, issueId);
+          if (!after) throw panelError(ERROR.NO_PROPERTY);
+        }
+        if (ours(after)) {
           // The audit log (issue #55), only after the write is confirmed.
           // `at` is the same on every attempt of this call, so the event
           // (its id is built from fixed fields) is written once.

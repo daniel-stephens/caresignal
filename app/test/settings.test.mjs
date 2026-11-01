@@ -939,10 +939,13 @@ describe('processComment respects each setting', () => {
     assert.equal(jira.state.notes.length, 1);
   });
 
-  test('monitorComments off: skipped with no Jira call at all', async () => {
+  test('monitorComments off: skipped after one property read, nothing detected or stored', async () => {
+    // PR #52 review round 4 (S1): the property is read to see whether an
+    // agent marked the ticket as a support need (a crisis comment still
+    // re-opens it, see outcome.test.mjs). This ticket is not marked.
     const { jira, result } = await runComment(settingsWith({ monitorComments: false }));
     assert.deepEqual(result, { outcome: 'skipped', reason: 'comments-off', errors: [] });
-    assert.deepEqual(jira.state.calls, []);
+    assert.deepEqual(jira.state.calls, ['GET /rest/api/3/issue/10001/properties/caresignal']);
   });
 
   test('addNote off: signals merged, priority raised, no note, and the record needs nothing more', async () => {
@@ -1183,13 +1186,15 @@ describe('triggers read the settings once per event', () => {
     assert.ok(logger.lines.some((l) => /reading settings failed; using defaults, with the AI check off/.test(l)));
   });
 
-  test('comment trigger: monitorComments off never calls processComment', async () => {
+  test('comment trigger: monitorComments off still calls processComment, with the settings (round 4, S1)', async () => {
     let called = 0;
+    let seen = null;
     const logger = quiet();
     const handler = createCommentHandler({
-      processComment: async () => {
+      processComment: async (issueId, commentId, options) => {
         called += 1;
-        return { outcome: 'stored', errors: [] };
+        seen = options.settings;
+        return { outcome: 'skipped', reason: 'comments-off', errors: [] };
       },
       requestJira: async () => ({}),
       logger,
@@ -1198,8 +1203,10 @@ describe('triggers read the settings once per event', () => {
     });
     const value = await handler({ issue: { id: '10001' }, comment: { id: '20001', jsdPublic: true } });
     assert.equal(value, undefined);
-    assert.equal(called, 0);
-    assert.ok(logger.lines.some((l) => /skipped \(comments-off\)/.test(l)));
+    // processComment skips it ('comments-off') unless the ticket is marked
+    // as a support need and the comment is a crisis.
+    assert.equal(called, 1);
+    assert.equal(seen.monitorComments, false);
   });
 
   test('comment trigger: our own events cost no settings read', async () => {

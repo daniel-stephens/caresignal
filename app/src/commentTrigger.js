@@ -51,12 +51,11 @@ export const createCommentHandler =
     }
     // Read only after the cheap event checks, so our own notes and internal
     // comments cost no storage read.
+    // With comment monitoring off on the settings page (issue #37),
+    // processComment still reads the property, so a crisis comment can
+    // re-open a ticket an agent marked as a support need (PR #52 review
+    // round 4, S1); every other comment is skipped there ('comments-off').
     const settings = await readSettingsSafely(loadSettings, logger);
-    if (!settings.monitorComments) {
-      // Comment monitoring is turned off on the settings page (issue #37).
-      logger.log('CareSignal: comment event skipped (comments-off)');
-      return undefined;
-    }
     const issueId = event.issue.id;
     const commentId = String(event.comment.id);
     const retryCount = (event.retryContext && event.retryContext.retryCount) || 0;

@@ -223,13 +223,34 @@ const GREETING = /^(?:hi|hiya|hello|hey|dear|morning|good (?:morning|afternoon|e
 // marks, slashes, bullets, and a dash with spaces round it. The pieces are
 // what the allowlist reports on.
 const BREAKS = /[.!?;:\n\r,()[\]{}"“”/\\|*•]+|\s[-–—]+\s|[–—]|^\s*-+|-+\s*$/;
-const EMAIL = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
+// Round 4 (B1): anchored on the left and bounded, so a long run of letters,
+// dots or digits is not rescanned from every start position (the unanchored
+// pattern was quadratic: 9 s on a 32 KB token). The limits are RFC 5321's
+// (64 before the @, 253 for the domain) and the longest real top-level
+// domain.
+const EMAIL = /(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,24}/gi;
 
 // Round 3 (B1): a symbol, emoji or flag anywhere, or a run of "!!" or "??"
 // (or "?!"), and the text is not allowed, even when it sits on a line of its
 // own (a piece with no letters used to be dropped). "+" and "&" read as
 // "and", and an email address is checked on its own (see emailWordsOk).
 const SYMBOLS = /[\p{S}\p{Extended_Pictographic}\p{Regional_Indicator}]|[!?]{2,}/u;
+
+// Round 4 (B1): the longest text and the longest token (a run with no
+// space) the allowlist reads. A calm adjustment request is a few sentences;
+// anything longer, or with a token as long as a pasted base64 image or a
+// long URL, is not a support need, and is refused before any other regex
+// runs, so no input can make the allowlist slow.
+export const MAX_ELIGIBLE_CHARS = 4000;
+export const MAX_TOKEN_CHARS = 200;
+const LONG_TOKEN = new RegExp(`\\S{${MAX_TOKEN_CHARS + 1}}`);
+
+/**
+ * True when `text` is a string of at most MAX_ELIGIBLE_CHARS characters
+ * with no token longer than MAX_TOKEN_CHARS. Linear: the length is checked
+ * first, and the token test stops at the first long run.
+ */
+export const withinLimits = (text) => typeof text === 'string' && text.length <= MAX_ELIGIBLE_CHARS && !LONG_TOKEN.test(text);
 
 // The mail providers an address may use; any other domain is checked like
 // the part before the @ (see emailWordsOk).
@@ -371,6 +392,10 @@ const REPEAT_LIMITED = /\b(please|pls|plz|plse|hello|hi|hey)\b/g;
  * Text that is not a string, or has no words, is not allowed.
  */
 export const checkAllowlist = (text, { names = [] } = {}) => {
+  // Round 4 (B1): too long, or a token too long, for a calm request.
+  if (!withinLimits(text)) {
+    return { allowed: false, pieces: [], rejected: ['(too long for an adjustment request)'], registration: false };
+  }
   const split = splitPieces(text);
   const pieces = split.map(({ raw, clean, question, exclaim }, index) => {
     let kind = classifySentence(clean);
@@ -422,4 +447,63 @@ export const checkAllowlist = (text, { names = [] } = {}) => {
  * It only ever affects the suggestion and whether a comment re-opens a
  * ticket an agent marked as a support need, never the escalation.
  */
-export const supportEligible = (text, { names = [] } = {}) => checkAllowlist(text, { names }).allowed && !harmNow(text);
+export const supportEligible = (text, { names = [] } = {}) =>
+  withinLimits(text) && checkAllowlist(text, { names }).allowed && !harmNow(text);
+
+// Round 4 (N1): a comment that only says thank you for something done, such
+// as "Thanks so much for sorting the braille bills." or "Lovely, thank you
+// very much.". The thanks itself is a fixed phrase; whatever it thanks us
+// for must still be on the allowlist ("the braille bills"), or be one of a
+// few safe objects ("that", "your help").
+const THANKS_FOR = new RegExp(
+  '^(?:(?:thanks|thank you|many thanks|cheers)(?: (?:so|very) much)?(?: again)?) for (?:(?:sorting|arranging|setting up|changing|updating|doing|sending|organising|organizing|getting)(?: (?:this|that|it|everything))?(?: out)?|(?:your|the|all your|all the) help|that|this|everything|helping)(?: (?:out|so quickly|so fast))?'
+);
+// Words of approval that close a thank-you on their own ("Lovely.",
+// "Brilliant, thanks."). Never with "!!", a question mark or anything else
+// in the same piece.
+const APPROVAL = /^(?:(?:that is|thats|that sounds|sounds) )?(?:lovely|brilliant|great|perfect|wonderful|fantastic|excellent|marvellous|smashing|super|fab|amazing)(?: (?:thanks|thank you(?: (?:so|very) much)?))?$/;
+
+/**
+ * Round 4 (N1): true when a comment only thanks us. Every piece is a
+ * pleasantry the allowlist recognises, a word of approval (APPROVAL), or a
+ * "thanks for ..." (THANKS_FOR) whose object is on the allowlist; at least
+ * one piece says thank you; the whole-text checks of checkAllowlist pass
+ * (no symbol, "!!" or "??", no piece twice); and harmNow finds nothing.
+ * Used only for whether a comment re-opens a marked ticket (see
+ * calmComment), never for the suggestion.
+ */
+export const thanksOnly = (text, { names = [] } = {}) => {
+  if (!withinLimits(text) || harmNow(text)) return false;
+  const pieces = splitPieces(text);
+  if (pieces.length === 0 || pieces.length > 4) return false;
+  let thanked = false;
+  for (const { clean, question } of pieces) {
+    if (question) return false;
+    if (/\b(thanks|thank|thankyou|thx|ty|ta|cheers)\b/.test(clean)) thanked = true;
+    if (APPROVAL.test(clean)) continue;
+    const match = clean.match(THANKS_FOR);
+    if (match) {
+      const rest = clean.slice(match[0].length).trim();
+      if (!rest || classifySentence(rest)) continue;
+      return false;
+    }
+    if (classifySentence(clean) !== 'pleasantry') return false;
+  }
+  if (!thanked) return false;
+  // The whole-text checks (symbols, a piece said twice, too many "please"),
+  // with every piece accepted, so only those checks can fail here.
+  const folded = foldText(text);
+  if (SYMBOLS.test(folded.replace(EMAIL, ' ').replace(/\+/g, ' '))) return false;
+  const cleans = pieces.map((p) => p.clean);
+  if (new Set(cleans).size !== cleans.length) return false;
+  return emailWordsOk(folded, names);
+};
+
+/**
+ * Is this comment calm enough to leave a ticket an agent marked as a support
+ * need alone (issue #39)? True when it is support-eligible (supportEligible)
+ * or only says thank you (thanksOnly, round 4 N1). Anything else is new
+ * information and re-opens the ticket (see bringsNewInformation in
+ * ../processing/processComment.js). Worked out once per comment run.
+ */
+export const calmComment = (text, { names = [] } = {}) => supportEligible(text, { names }) || thanksOnly(text, { names });

@@ -22,7 +22,7 @@ import { DEFAULT_SETTINGS } from '../src/shared/settings.js';
 import { retentionOptions, settingsFromForm, formDefaults as settingsFormDefaults, changeText } from '../src/frontend/settingsView.js';
 import { processIssue, PROPERTY_KEY } from '../src/processing/processIssue.js';
 import { processComment } from '../src/processing/processComment.js';
-import { createPanelResolvers, revisionOf } from '../src/resolvers/panel.js';
+import { createPanelResolvers, revisionOf, supportRevisionOf } from '../src/resolvers/panel.js';
 import { createSettingsResolvers } from '../src/resolvers/settings.js';
 import { createReportResolvers } from '../src/resolvers/report.js';
 import { readSettings as readStoredSettings, SETTINGS_KEY } from '../src/settings/store.js';
@@ -488,6 +488,7 @@ describe('decision events from the panel', () => {
     const jira = panelJira();
     let tick = 0;
     const panel = createPanelResolvers({
+      sleep: async () => {},
       requestJira: jira.requestJira,
       appRequestJira: jira.requestJira,
       logger: quiet(),
@@ -527,7 +528,7 @@ describe('decision events from the panel', () => {
       if ((init.method || 'GET') === 'PUT') failNextGet = true;
       return r;
     };
-    const panel = createPanelResolvers({ requestJira, appRequestJira: requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
+    const panel = createPanelResolvers({ sleep: async () => {}, requestJira, appRequestJira: requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
     const failed = await panel.decide(req('dismiss', revisionOf(jira.state.property)));
     assert.equal(failed.ok, false);
     assert.equal(jira.state.property.status, 'dismissed', 'the decision reached the ticket');
@@ -556,7 +557,7 @@ describe('decision events from the panel', () => {
         { status: 'dismissed', decidedBy: null, decidedAt: null, reopenedAt: 'x', commentId: '502' },
       ],
     };
-    const panel = createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
+    const panel = createPanelResolvers({ sleep: async () => {}, requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
     await panel.getPanel(req());
     const events = storedEvents(kvs);
     assert.deepEqual(events.map((e) => [e.decision, e.previous, e.by, e.at]), [['dismissed', 'unknown', 'agent-1', '2026-11-01T09:00:00.000Z']]);
@@ -568,7 +569,7 @@ describe('decision events from the panel', () => {
   test('a decision written normally is not logged a second time by the panel', async () => {
     const kvs = fakeKvs();
     const jira = panelJira();
-    const panel = createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
+    const panel = createPanelResolvers({ sleep: async () => {}, requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
     await panel.decide(req('confirm', revisionOf(jira.state.property)));
     await panel.getPanel(req());
     assert.deepEqual(storedEvents(kvs).map((e) => e.previous), ['pending']);
@@ -577,6 +578,7 @@ describe('decision events from the panel', () => {
   test('a failed audit write does not fail the decision', async () => {
     const jira = panelJira();
     const panel = createPanelResolvers({
+      sleep: async () => {},
       requestJira: jira.requestJira,
       appRequestJira: jira.requestJira,
       logger: quiet(),
@@ -623,14 +625,15 @@ describe('support events from the panel (issue #39)', () => {
     const jira = panelJira();
     let tick = 0;
     const panel = createPanelResolvers({
+      sleep: async () => {},
       requestJira: jira.requestJira,
       appRequestJira: jira.requestJira,
       logger: quiet(),
       now: () => new Date(Date.UTC(2026, 10, 1, 10, 0, tick++)),
       audit: createAuditWriter({ kvs, logger: quiet() }),
     });
-    assert.equal((await panel.markSupport(req({ revision: revisionOf(jira.state.property) }))).ok, true);
-    assert.equal((await panel.markSupport(req({ undo: true, revision: revisionOf(jira.state.property) }, 'agent-2'))).ok, true);
+    assert.equal((await panel.markSupport(req({ revision: supportRevisionOf(jira.state.property) }))).ok, true);
+    assert.equal((await panel.markSupport(req({ undo: true, revision: supportRevisionOf(jira.state.property) }, 'agent-2'))).ok, true);
     // A stale revision writes nothing and logs nothing.
     await panel.markSupport(req({ revision: 'stale' }));
     // Loading the panel afterwards does not log anything more.
@@ -663,25 +666,27 @@ describe('support events from the panel (issue #39)', () => {
   test('a mark whose event was lost is repaired when the panel loads, once, never as a Confirm', async () => {
     const kvs = fakeKvs();
     const jira = panelJira();
-    const panel = createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW });
-    await panel.markSupport(req({ revision: revisionOf(jira.state.property) }));
+    const panel = createPanelResolvers({ sleep: async () => {}, requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW });
+    await panel.markSupport(req({ revision: supportRevisionOf(jira.state.property) }));
     assert.equal(jira.state.property.status, 'confirmed');
-    const logged = createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
+    const logged = createPanelResolvers({ sleep: async () => {}, requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet(), now: NOW, audit: createAuditWriter({ kvs, logger: quiet() }) });
     await logged.getPanel(req({}));
     await logged.getPanel(req({}));
-    assert.deepEqual(storedEvents(kvs).map((e) => [e.type, e.decision, e.previous]), [['support', 'support-marked', 'unknown']]);
+    // Rebuilt from the mark's history entry, which knows the status before.
+    assert.deepEqual(storedEvents(kvs).map((e) => [e.type, e.decision, e.previous]), [['support', 'support-marked', 'pending']]);
   });
 
   test('a failed audit write does not fail the mark', async () => {
     const jira = panelJira();
     const panel = createPanelResolvers({
+      sleep: async () => {},
       requestJira: jira.requestJira,
       appRequestJira: jira.requestJira,
       logger: quiet(),
       now: NOW,
       audit: createAuditWriter({ kvs: fakeKvs({ failSet: new Error('down') }), logger: quiet() }),
     });
-    const result = await panel.markSupport(req({ revision: revisionOf(jira.state.property) }));
+    const result = await panel.markSupport(req({ revision: supportRevisionOf(jira.state.property) }));
     assert.equal(result.ok, true);
     assert.equal(jira.state.property.outcome, 'support');
   });

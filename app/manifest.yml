@@ -546,6 +546,12 @@ modules:
         - path: outcome
           type: string
           searchAlias: caresignalOutcome
+        # Issue #39 (PR #52 review round 4, N4): true only when an agent
+        # marked the ticket as a support need. Stored as a JSON boolean; the
+        # support count asks for it together with the outcome.
+        - path: supportMarked
+          type: string
+          searchAlias: caresignalSupportMarked
   # Forge LLMs: Atlassian-hosted Claude models, so ticket text stays inside
   # Atlassian. Adding this module is a major version upgrade, so site admins
   # must approve the update on existing installs.

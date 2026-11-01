@@ -19,9 +19,11 @@ export {
   crisisBanner,
   SUPPORT_TITLE,
   SUPPORT_TEXT,
+  SUPPORT_TEXT_COMMENTS_OFF,
   SUGGESTION_TITLE,
   SUGGESTION_TEXT,
   MARK_SUPPORT_CONFIRM_TEXT,
+  MARK_SUPPORT_CONFIRM_TEXT_COMMENTS_OFF,
   LOWER_PRIORITY_HINT,
 } from '../shared/status.js';
 import {
@@ -243,7 +245,9 @@ export const REPLY_HELP =
 /** The text for the "decided by" line, without the user's name. */
 export const decisionText = (view, locale) => {
   if (!view || (view.status !== 'confirmed' && view.status !== 'dismissed')) return '';
-  const verb = view.status === 'confirmed' ? 'Confirmed' : 'Dismissed';
+  // A ticket an agent marked as a support need (issue #39, round 4 N3): the
+  // decision is the mark, not a Confirm.
+  const verb = view.outcome === 'support' ? 'Marked as a support need' : view.status === 'confirmed' ? 'Confirmed' : 'Dismissed';
   const when = formatDateTime(view.decidedAt, locale);
   return when ? `${verb} on ${when} by` : `${verb} by`;
 };

@@ -2,7 +2,7 @@
 // components. All data comes from the resolvers in ../resolvers/panel.js,
 // and the customer history from ../resolvers/history.js.
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
@@ -294,6 +294,15 @@ const RegisterNote = ({ view }) => {
 // "Mark as support need" with its inline confirm.
 const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
   const [confirming, setConfirming] = useState(false);
+  // A successful mark swaps the view, and this control unmounts while the
+  // call is still awaited (round 4, N5): only reset it while mounted.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const busy = Boolean(deciding);
   if (!confirming) {
     return (
@@ -307,7 +316,6 @@ const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
   return (
     <Stack space="space.100">
       <Text>{view.markSupportConfirm}</Text>
-      {view.lowerPriorityHint ? <Text color="color.text.subtle">{view.lowerPriorityHint}</Text> : null}
       <Inline space="space.100" alignBlock="center">
         <LoadingButton
           appearance="primary"
@@ -315,7 +323,7 @@ const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
           isDisabled={busy}
           onClick={async () => {
             await onMarkSupport(false);
-            setConfirming(false);
+            if (mounted.current) setConfirming(false);
           }}
         >
           Yes, mark as support need
@@ -456,35 +464,40 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
         </Stack>
       ) : null}
 
-      <Stack space="space.100">
-        <Heading size="small">Your decision</Heading>
-        <Text color="color.text.subtle">{DECISION_HELP}</Text>
-        {/* An Inline keeps Confirm and Dismiss side by side. A ButtonGroup
-            inside this Stack spread the two buttons across the panel. */}
-        <Inline space="space.100" alignBlock="center">
-          <LoadingButton
-            appearance="primary"
-            isLoading={deciding === 'confirm'}
-            isDisabled={Boolean(deciding) || view.status === 'confirmed'}
-            onClick={() => onDecide('confirm')}
-          >
-            Confirm
-          </LoadingButton>
-          <LoadingButton
-            appearance="default"
-            isLoading={deciding === 'dismiss'}
-            isDisabled={Boolean(deciding) || view.status === 'dismissed'}
-            onClick={() => onDecide('dismiss')}
-          >
-            Dismiss
-          </LoadingButton>
-        </Inline>
-        {/* Without a suggestion an agent can still mark a Priority Care
-            ticket as a support need (issue #39). */}
-        {view.canMarkSupport && !view.suggestion ? (
-          <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
-        ) : null}
-      </Stack>
+      {/* On a marked ticket the decision is the mark: Confirm and Dismiss are
+          hidden, and "Move back to Priority Care" above undoes it (round 4,
+          N3). */}
+      {view.canDecide !== false ? (
+        <Stack space="space.100">
+          <Heading size="small">Your decision</Heading>
+          <Text color="color.text.subtle">{DECISION_HELP}</Text>
+          {/* An Inline keeps Confirm and Dismiss side by side. A ButtonGroup
+              inside this Stack spread the two buttons across the panel. */}
+          <Inline space="space.100" alignBlock="center">
+            <LoadingButton
+              appearance="primary"
+              isLoading={deciding === 'confirm'}
+              isDisabled={Boolean(deciding) || view.status === 'confirmed'}
+              onClick={() => onDecide('confirm')}
+            >
+              Confirm
+            </LoadingButton>
+            <LoadingButton
+              appearance="default"
+              isLoading={deciding === 'dismiss'}
+              isDisabled={Boolean(deciding) || view.status === 'dismissed'}
+              onClick={() => onDecide('dismiss')}
+            >
+              Dismiss
+            </LoadingButton>
+          </Inline>
+          {/* Without a suggestion an agent can still mark a Priority Care
+              ticket as a support need (issue #39). */}
+          {view.canMarkSupport && !view.suggestion ? (
+            <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
+          ) : null}
+        </Stack>
+      ) : null}
     </Stack>
   );
 };
@@ -535,7 +548,10 @@ const App = () => {
     const action = undo ? 'undoSupport' : 'markSupport';
     setDeciding(action);
     setNotice(null);
-    const result = await call('markSupport', { undo, revision: view && view.revision });
+    // The support revision (round 4, B2): it changes with every customer
+    // comment, quiet ones too, so a mark from a stale panel gets a conflict
+    // and the fresh view.
+    const result = await call('markSupport', { undo, revision: view && (view.supportRevision || view.revision) });
     if (result.ok) setView(result.view);
     setNotice(noticeFor(action, result));
     setDeciding(null);

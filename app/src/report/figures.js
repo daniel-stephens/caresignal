@@ -12,7 +12,7 @@
 
 import { CATEGORY_KEYS, median } from '../resolvers/dashboard.js';
 import { CATEGORIES, CONFIDENCE_LEVELS } from '../detection/rules.js';
-import { PROPERTY_KEY, FIRST_DETECTED_FROM_DETECTED_AT, isTrue } from '../processing/processIssue.js';
+import { PROPERTY_KEY, FIRST_DETECTED_FROM_DETECTED_AT, isTrue, isMarkedSupport } from '../processing/processIssue.js';
 import { isCustomerSide } from '../processing/processComment.js';
 import { cleanPsr } from '../detection/psr.js';
 
@@ -98,7 +98,12 @@ export const ticketFacts = (issue, { psrNeeds = null } = {}) => {
     created: isoOrNull(issue.fields && issue.fields.created),
     categories,
     highestConfidence: highest >= 0 ? CONFIDENCE_LEVELS[highest] : null,
-    escalated: isTrue(property.escalated),
+    // Escalated by CareSignal, even when an agent later marked it as a
+    // support need (PR #52 review round 4, S2): a mark leaves Priority Care
+    // but must not take the ticket out of the escalated first-response
+    // figures, so marking can never improve them.
+    escalated: isTrue(property.escalated) || isMarkedSupport(property),
+    supportMarked: isMarkedSupport(property),
     crisis: isTrue(property.crisis),
     status: STATUSES.includes(property.status) ? property.status : null,
     decidedAt: property.status === 'confirmed' || property.status === 'dismissed' ? isoOrNull(property.decidedAt) : null,

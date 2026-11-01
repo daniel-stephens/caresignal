@@ -19,7 +19,7 @@ import { detect } from '../src/detection/index.js';
 import { reporterNames } from '../src/detection/allowlist.js';
 import { processIssue, isMarkedSupport } from '../src/processing/processIssue.js';
 import { processComment, mergeCommentIntoProperty, bringsNewInformation } from '../src/processing/processComment.js';
-import { createPanelResolvers, revisionOf, markedAsSupport, withoutSupportMark, ERROR } from '../src/resolvers/panel.js';
+import { createPanelResolvers, revisionOf, supportRevisionOf, markedAsSupport, withoutSupportMark, ERROR } from '../src/resolvers/panel.js';
 import { supportEvent, decisionEvent, cleanEvent, commentEvents } from '../src/audit/events.js';
 
 const json = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'));
@@ -162,7 +162,7 @@ const baseProperty = (extra = {}) => ({
   ...extra,
 });
 const panelFor = (jira, { audit, now = NOW } = {}) =>
-  createPanelResolvers({ requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet, now, ...(audit ? { audit } : {}) });
+  createPanelResolvers({ sleep: async () => {}, requestJira: jira.requestJira, appRequestJira: jira.requestJira, logger: quiet, now, ...(audit ? { audit } : {}) });
 const reqFor = (payload, accountId = 'agent-1') => ({ payload, context: { ...(accountId ? { accountId } : {}), extension: { issue: { id: '10001' } } } });
 const recorder = () => {
   const events = [];
@@ -178,7 +178,7 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
     const { events, audit } = recorder();
     const panel = panelFor(jira, { audit });
     const before = jira.state.calls.length;
-    const result = await panel.markSupport(reqFor({ revision: revisionOf(jira.state.property) }));
+    const result = await panel.markSupport(reqFor({ revision: supportRevisionOf(jira.state.property) }));
     assert.equal(result.ok, true);
     assert.equal(result.conflict, undefined);
     const p = jira.state.property;
@@ -196,14 +196,14 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
     // The view: calm note, the hint, the undo.
     assert.equal(result.view.outcome, 'support');
     assert.equal(result.view.canUndoSupport, true);
-    assert.match(result.view.supportNote.hint, /lower it yourself/);
+    assert.match(result.view.supportNote.hint, /did not change the priority/);
     // One audit event, after the write.
     assert.deepEqual(events.map((e) => [e.type, e.decision, e.previous, e.status, e.by]), [['support', 'support-marked', 'pending', 'support', 'agent-1']]);
   });
 
   test('works without a suggestion, on a confirmed ticket too', async () => {
     const jira = snapshotJira({ property: baseProperty({ suggestedOutcome: undefined, status: 'confirmed', decidedBy: 'agent-2', decidedAt: '2026-11-01T08:30:00.000Z' }) });
-    const result = await panelFor(jira).markSupport(reqFor({ revision: revisionOf(jira.state.property) }));
+    const result = await panelFor(jira).markSupport(reqFor({ revision: supportRevisionOf(jira.state.property) }));
     assert.equal(result.ok, true);
     assert.equal(jira.state.property.outcome, 'support');
     assert.equal(jira.state.property.history[0].status, 'confirmed');
@@ -212,7 +212,7 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
 
   test('needs a signed-in agent', async () => {
     const jira = snapshotJira({ property: baseProperty() });
-    const result = await panelFor(jira).markSupport(reqFor({ revision: revisionOf(jira.state.property) }, null));
+    const result = await panelFor(jira).markSupport(reqFor({ revision: supportRevisionOf(jira.state.property) }, null));
     assert.deepEqual(result, { ok: false, error: { code: ERROR.NOT_SIGNED_IN } });
     assert.equal(jira.state.property.outcome, 'priority');
   });
@@ -238,7 +238,7 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
   ]) {
     test(`refuses ${name}`, async () => {
       const jira = snapshotJira({ property: baseProperty(extra) });
-      const result = await panelFor(jira).markSupport(reqFor({ revision: revisionOf(jira.state.property) }));
+      const result = await panelFor(jira).markSupport(reqFor({ revision: supportRevisionOf(jira.state.property) }));
       assert.deepEqual(result, { ok: false, error: { code: ERROR.NOT_ALLOWED } });
       assert.ok(!jira.state.calls.some((c) => c.startsWith('PUT')));
       assert.equal('canMarkSupport' in (await panelFor(jira).getPanel(reqFor({}))).view, false);
@@ -250,8 +250,8 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
     const { events, audit } = recorder();
     let tick = 0;
     const panel = panelFor(jira, { audit, now: () => new Date(Date.UTC(2026, 10, 1, 10, 0, tick++)) });
-    await panel.markSupport(reqFor({ revision: revisionOf(jira.state.property) }));
-    const undone = await panel.markSupport(reqFor({ undo: true, revision: revisionOf(jira.state.property) }, 'agent-2'));
+    await panel.markSupport(reqFor({ revision: supportRevisionOf(jira.state.property) }));
+    const undone = await panel.markSupport(reqFor({ undo: true, revision: supportRevisionOf(jira.state.property) }, 'agent-2'));
     assert.equal(undone.ok, true);
     const p = jira.state.property;
     assert.equal(p.outcome, 'priority');
@@ -273,7 +273,7 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
 
   test('undo on a ticket that is not marked is refused', async () => {
     const jira = snapshotJira({ property: baseProperty() });
-    const result = await panelFor(jira).markSupport(reqFor({ undo: true, revision: revisionOf(jira.state.property) }));
+    const result = await panelFor(jira).markSupport(reqFor({ undo: true, revision: supportRevisionOf(jira.state.property) }));
     assert.deepEqual(result, { ok: false, error: { code: ERROR.NOT_ALLOWED } });
   });
 
@@ -290,7 +290,7 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
       }
       return base(path, init);
     };
-    const result = await panelFor(jira).markSupport(reqFor({ revision: revisionOf(baseProperty()) }));
+    const result = await panelFor(jira).markSupport(reqFor({ revision: supportRevisionOf(baseProperty()) }));
     assert.equal(result.ok, true);
     assert.equal(result.conflict, undefined);
     assert.equal(jira.state.property.outcome, 'support');
@@ -305,7 +305,7 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
       }
       return otherBase(path, init);
     };
-    const conflict = await panelFor(other).markSupport(reqFor({ revision: revisionOf(baseProperty()) }));
+    const conflict = await panelFor(other).markSupport(reqFor({ revision: supportRevisionOf(baseProperty()) }));
     assert.equal(conflict.conflict, true);
     assert.equal(other.state.property.status, 'dismissed');
   });
@@ -332,8 +332,18 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
     assert.equal(undone.status, 'confirmed');
     const second = recorder();
     await panelFor(snapshotJira({ property: undone }), { audit: second.audit }).getPanel(reqFor({}));
-    assert.deepEqual(second.events.map((e) => [e.type, e.decision]), [['support', 'support-undone']]);
-    assert.notEqual(second.events[0].id, decisionEvent({ issueId: '10001', decision: 'confirmed', previous: 'unknown', by: 'agent-2', at: '2026-11-01T08:40:00.000Z' }).id);
+    // Round 4 (S3): each event under the agent who did it: agent-3's earlier
+    // Confirm (kept in the mark's history entry), agent-1's mark and
+    // agent-2's undo. Never a Confirm by agent-2.
+    assert.deepEqual(
+      second.events.map((e) => [e.type, e.decision, e.by]),
+      [
+        ['decision', 'confirmed', 'agent-3'],
+        ['support', 'support-marked', 'agent-1'],
+        ['support', 'support-undone', 'agent-2'],
+      ]
+    );
+    assert.equal(second.events.some((e) => e.id === decisionEvent({ issueId: '10001', decision: 'confirmed', previous: 'unknown', by: 'agent-2', at: '2026-11-01T08:40:00.000Z' }).id), false);
   });
 
   test('support events pass the audit allow-list with their fields, and a retry gives the same id', () => {
@@ -362,7 +372,7 @@ describe('a later customer comment re-opens a ticket an agent marked', () => {
     await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW, llm: { client: mockClient(['disability'], TEXT) } });
     assert.equal(jira.state.property.suggestedOutcome, 'support');
     assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
-    const marked = await panelFor(jira).markSupport(reqFor({ revision: revisionOf(jira.state.property) }));
+    const marked = await panelFor(jira).markSupport(reqFor({ revision: supportRevisionOf(jira.state.property) }));
     assert.equal(marked.ok, true);
     jira.state.priority = { id: '3', name: 'Medium' };
     return jira;

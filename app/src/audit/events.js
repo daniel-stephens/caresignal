@@ -60,9 +60,10 @@
 //   action               issue, what was done, and the ticket or comment
 //                        run that did it (and the note's own id for a note).
 //   decision             issue, decision, agent and the decision's time.
-//   support              the same fields as a decision ("support-marked"
-//                        or "support-undone"), so markSupport's own retries
-//                        write it once.
+//   support              issue, "support-marked" or "support-undone", and
+//                        the time; never the agent (see supportEvent), so
+//                        markSupport's own retries and a repair write it
+//                        once.
 //                        `decide` keeps one time across its own retries,
 //                        and the panel can rebuild a missing one from the
 //                        stored decidedBy/decidedAt (previous "unknown").
@@ -314,16 +315,21 @@ export const decisionEvent = ({ issueId, decision, previous, by, at }) => ({
 });
 
 /**
- * "Mark as support need" (`undo` false) or "Move back to Priority Care"
- * (`undo` true), issue #39. `previous` and `status` are the review status
- * before and after; for the mark, `status` is "support". The id is built
- * from fixed fields only (issue, decision, agent, time), so a retry of the
- * same call writes the same event.
+ * "Mark as support need" (`undo` false) or its undo (`undo` true: "Move
+ * back to Priority Care", or a Confirm or Dismiss on a marked ticket), issue
+ * #39. `previous` and `status` are the review status before and after; for
+ * the mark, `status` is "support". The id is built from the issue, the
+ * support status ("support-marked" or "support-undone") and the time only,
+ * never from `by` (PR #52 review round 4, following #62: an id built from
+ * an accountId could be checked against a guessed one). `by` is passed
+ * through to the audit writer, which stores the agent's pseudonym once #62
+ * lands. A retry of the same call, and a repair from the stored property,
+ * give the same id.
  */
 export const supportEvent = ({ issueId, undo = false, previous, status, by, at }) => {
   const decision = undo ? 'support-undone' : 'support-marked';
   return {
-    id: eventId(['support', String(issueId), decision, by, at]),
+    id: eventId(['support', String(issueId), decision, at]),
     type: 'support',
     at,
     issueId,

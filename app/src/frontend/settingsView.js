@@ -44,7 +44,7 @@ export const FIELD_TEXT = {
   },
   monitorComments: {
     label: 'Check later customer comments',
-    help: 'Public comments from the customer side are checked like a new ticket. If you turn this off, a crisis that a customer discloses in a later comment will not be detected.',
+    help: 'Public comments from the customer side are checked like a new ticket. If you turn this off, a crisis that a customer discloses in a later comment will not be detected, except on a ticket an agent marked as a support need: there a possible risk to life in a later comment still puts it back in Priority Care.',
   },
   showHistory: {
     label: 'Show earlier flagged tickets from the same reporter',

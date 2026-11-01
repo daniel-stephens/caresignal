@@ -189,9 +189,19 @@ const FLAGGED = 'caresignalFlagged = "true"';
 // here, so a later switch (for example to an `outcome` field, issue #39)
 // is one change.
 const ESCALATED = 'caresignalEscalated = "true"';
+// Escalated by CareSignal, including tickets an agent later marked as a
+// support need (PR #52 review round 4, S2). Marking takes a ticket out of
+// the Priority Care queue (`escalated` becomes "false"), but CareSignal did
+// escalate it, so every escalated count and the escalated first-response
+// figures keep it: a mark can never make those figures look better. Only a
+// ticket in Priority Care can be marked, so outcome "support" means it was
+// escalated. The queue itself ("waiting for review") still uses ESCALATED.
+const ESCALATED_EVER = `(${ESCALATED} OR caresignalOutcome = "support")`;
 const CRISIS = 'caresignalCrisis = "true"';
-// A support need (issue #39): recorded, not escalated.
-const SUPPORT = 'caresignalOutcome = "support"';
+// A support need (issue #39): recorded, not escalated. Only a mark an agent
+// made (`supportMarked`, round 4 N4), so a property from an earlier build
+// with outcome "support" and no mark is not counted.
+const SUPPORT = 'caresignalOutcome = "support" AND caresignalSupportMarked = "true"';
 const status = (value) => `caresignalStatus = "${value}"`;
 // One category. Only ever called with one of CATEGORY_KEYS, never with
 // text from the user.
@@ -203,7 +213,7 @@ const inCategory = (category) => `caresignalCategory = "${category}"`;
  * and `inCategory` must only be given our own values (a status name, one
  * of CATEGORY_KEYS), never user text.
  */
-export const CLAUSES = Object.freeze({ FLAGGED, ESCALATED, CRISIS, SUPPORT, status, inCategory });
+export const CLAUSES = Object.freeze({ FLAGGED, ESCALATED, ESCALATED_EVER, CRISIS, SUPPORT, status, inCategory });
 
 /**
  * The per-period figures for one scope (the period and project, as JQL),
@@ -214,7 +224,7 @@ export const CLAUSES = Object.freeze({ FLAGGED, ESCALATED, CRISIS, SUPPORT, stat
  */
 export const periodQueries = (scope) => ({
   flagged: `${scope} AND ${FLAGGED}`,
-  escalated: `${scope} AND ${ESCALATED}`,
+  escalated: `${scope} AND ${ESCALATED_EVER}`,
   // ANDed with FLAGGED like every other figure. Crisis implies flagged
   // today, but this keeps all counts on the same rule (review item 9).
   crisis: `${scope} AND ${FLAGGED} AND ${CRISIS}`,
@@ -240,11 +250,10 @@ export const countQueries = (config) => {
     pending,
     confirmed,
     dismissed,
-    // Support needs (issue #39): recorded, but not escalated. The alias is
-    // caresignalOutcome from the jira:entityProperty module. A ticket stored
-    // before #39 has no `outcome`, so it never counts here; none of those
-    // were support needs. Not in periodQueries, so the compliance report
-    // (issue #46) runs the same searches as before.
+    // Support needs (issue #39): marked by an agent. The aliases are
+    // caresignalOutcome and caresignalSupportMarked from the
+    // jira:entityProperty module. A ticket stored before #39 has no
+    // `outcome`, so it never counts here; none of those were support needs.
     support: `${scope} AND ${FLAGGED} AND ${SUPPORT}`,
     // The wide bound, not the period (see WAITING_DAYS).
     waiting: `${wide} AND ${ESCALATED} AND ${status('pending')}`,
