@@ -14,11 +14,11 @@
 //
 // `requestJira` must behave like Forge's `requestJira`: it receives a path
 // such as `/rest/api/3/issue/10001` plus fetch-style options, and resolves to
-// a fetch-style Response ({ ok, status, json(), text() }). Every path built
-// here encodes its dynamic parts with encodeURIComponent, which is why the
-// trigger adapter can safely wrap paths with `assumeTrustedRoute`.
+// a fetch-style Response ({ ok, status, headers, json(), text() }). Every path
+// built here encodes its dynamic parts with encodeURIComponent, which is why
+// the trigger adapter can safely wrap paths with `assumeTrustedRoute`.
 
-import { detectSignals, shouldEscalate } from '../detection/rules.js';
+import { detectSignals, shouldEscalate, hasCrisis } from '../detection/rules.js';
 import { adfToText } from './adf.js';
 
 // Issue property key. The `jira:entityProperty` module in manifest.yml indexes
@@ -26,7 +26,8 @@ import { adfToText } from './adf.js';
 export const PROPERTY_KEY = 'caresignal';
 
 // Bump when the stored shape changes so readers can migrate old values.
-export const PROPERTY_VERSION = 1;
+// v2 added `crisis`, `priorityChecked` and `noteError`.
+export const PROPERTY_VERSION = 2;
 
 // Statuses that mean a person has already made a decision. Re-processing must
 // never overwrite these.
@@ -35,9 +36,16 @@ export const DECIDED_STATUSES = ['confirmed', 'dismissed'];
 // Priority set on escalated tickets (only ever raised, never lowered).
 export const TARGET_PRIORITY = 'High';
 
-// Issue property on a comment that makes it internal in Jira Service
-// Management: agents see it, customers in the portal and on email do not.
-export const INTERNAL_COMMENT_PROPERTY = { key: 'sd.public.comment', value: { internal: true } };
+// Every note we post starts with this exact text. Before posting, we look for
+// it in the existing internal comments, so a crash or a retry can never
+// produce a second note. Plain words only, so Jira's wiki markup leaves it
+// unchanged.
+export const NOTE_MARKER = 'CareSignal internal note';
+
+// Error code used when Jira created our note as a PUBLIC comment. We delete it
+// straight away and remember the code in the property, so we never try again
+// on this ticket (trying again would risk another public comment).
+export const COMMENT_NOT_INTERNAL = 'comment-not-internal';
 
 // Booleans are stored as the strings "true" / "false".
 //
@@ -49,6 +57,7 @@ export const INTERNAL_COMMENT_PROPERTY = { key: 'sd.public.comment', value: { in
 //   caresignalEscalated = "true"                      (same, via searchAlias)
 //   caresignalFlagged = "true" AND caresignalStatus = "pending"
 //   caresignalCategory = "medical"                    (matches any array item)
+//   caresignalCrisis = "true"                         (possible risk to life)
 //
 // Readers should compare with `=== 'true'` (see `isTrue` below) rather than
 // relying on truthiness, because the string "false" is truthy in JavaScript.
@@ -59,7 +68,43 @@ const FIELDS = ['summary', 'description', 'priority', 'project', 'reporter'];
 
 const defaultLogger = console;
 
-// Small helper: throw a readable error for a failed REST call.
+// Default wait (seconds) when Jira asks us to slow down but gives no
+// Retry-After header.
+export const DEFAULT_RETRY_AFTER = 30;
+
+/**
+ * True for errors worth retrying later: rate limiting (429) and Jira-side
+ * failures (5xx). A 4xx such as 403 or 404 would fail the same way next time.
+ */
+export const isTransientStatus = (status) => status === 429 || (typeof status === 'number' && status >= 500);
+
+/**
+ * Read the Retry-After header as a number of seconds. Jira sends a number of
+ * seconds, but the HTTP standard also allows a date, so we accept both.
+ * Returns undefined when there is no usable header.
+ */
+export const retryAfterSeconds = (response, nowMs = Date.now()) => {
+  let raw = null;
+  try {
+    raw = response && response.headers && typeof response.headers.get === 'function' ? response.headers.get('Retry-After') : null;
+  } catch {
+    return undefined;
+  }
+  if (raw == null || raw === '') return undefined;
+  if (/^\d+$/.test(String(raw).trim())) {
+    const seconds = Number.parseInt(raw, 10);
+    return seconds > 0 ? seconds : undefined;
+  }
+  const date = Date.parse(raw);
+  if (Number.isNaN(date)) return undefined;
+  const seconds = Math.ceil((date - nowMs) / 1000);
+  return seconds > 0 ? seconds : undefined;
+};
+
+// Build a readable error for a failed REST call. The error carries `status`
+// (and `retryAfter` when Jira sent one) so callers can decide whether to
+// retry. The message may contain a short Jira error body; it is returned to
+// the caller but never written to the logs (see `errorSummary`).
 const failure = async (what, response) => {
   let detail = '';
   try {
@@ -69,8 +114,15 @@ const failure = async (what, response) => {
   }
   const error = new Error(`${what} failed with HTTP ${response.status}${detail ? `: ${detail.slice(0, 300)}` : ''}`);
   error.status = response.status;
+  const retryAfter = retryAfterSeconds(response);
+  if (retryAfter !== undefined) error.retryAfter = retryAfter;
   return error;
 };
+
+// Short, privacy-safe description of an error for logs: our own error code or
+// the HTTP status, never a response body.
+export const errorSummary = (error) =>
+  error && error.code ? error.code : error && error.status ? `HTTP ${error.status}` : 'unexpected error';
 
 const jsonInit = (method, body) => ({
   method,
@@ -79,6 +131,8 @@ const jsonInit = (method, body) => ({
 });
 
 const GET = { method: 'GET', headers: { Accept: 'application/json' } };
+
+const issuePath = (issueId) => `/rest/api/3/issue/${encodeURIComponent(issueId)}`;
 
 // ---------------------------------------------------------------------------
 // Priority helpers
@@ -100,11 +154,16 @@ export const priorityIndex = (priority, ordered) => {
 /**
  * Decide whether moving from `current` to `target` is a raise.
  *
- * `ordered` lists priorities highest first (index 0 = most urgent), which is
- * the order Jira's priority APIs return. Returns false when the target is not
- * configured on the site, or when the current priority is unknown (we would
- * rather leave it alone than risk lowering something). A ticket with no
- * priority at all is raised.
+ * `ordered` is the list of priorities this issue may use, taken from
+ * `GET /rest/api/3/issue/{id}/editmeta` (`fields.priority.allowedValues`).
+ *
+ * ASSUMPTION: Jira lists allowedValues in the priority scheme's order, most
+ * urgent first. Jira does not document this order. It matches what the Jira
+ * UI shows, but it must be checked on a live site (see the PR notes).
+ *
+ * Returns false when the target is not allowed for this issue, or when the
+ * current priority is not in the list (we would rather leave it alone than
+ * risk lowering it). A ticket with no priority at all is raised.
  */
 export const shouldRaisePriority = (current, target, ordered) => {
   const targetIndex = priorityIndex(target, ordered);
@@ -115,104 +174,146 @@ export const shouldRaisePriority = (current, target, ordered) => {
   return targetIndex < currentIndex;
 };
 
-// Fetch all priorities, highest first. `GET /rest/api/3/priority` returns the
-// full list in the site's priority order; if that (deprecated) endpoint is
-// ever unavailable we fall back to the paginated search endpoint.
-const fetchPriorities = async (requestJira) => {
-  const response = await requestJira('/rest/api/3/priority', GET);
-  if (response.ok) return response.json();
-
-  const fallback = await requestJira('/rest/api/3/priority/search?maxResults=100', GET);
-  if (!fallback.ok) throw await failure('Fetching priorities', fallback);
-  const page = await fallback.json();
-  return page.values || [];
+/**
+ * The priorities this issue can be set to, or null when the priority field is
+ * not editable on this issue (not on the edit screen, or no permission).
+ *
+ * `GET /rest/api/3/issue/{id}/editmeta` needs only `read:jira-work`, and it
+ * lists only the values valid in this issue's priority scheme, so the PUT
+ * that follows cannot be rejected for using a priority outside the scheme.
+ * (The old `GET /rest/api/3/priority` is deprecated, and its replacement
+ * `/priority/search` needs `manage:jira-configuration`.)
+ */
+export const fetchAllowedPriorities = async (requestJira, issueId) => {
+  const response = await requestJira(`${issuePath(issueId)}/editmeta`, GET);
+  if (!response.ok) throw await failure('Fetching edit metadata', response);
+  const meta = await response.json();
+  const priority = meta && meta.fields && meta.fields.priority;
+  return priority && Array.isArray(priority.allowedValues) ? priority.allowedValues : null;
 };
 
 const raisePriority = async (requestJira, issueId, current) => {
-  const ordered = await fetchPriorities(requestJira);
-  const target = ordered[priorityIndex(TARGET_PRIORITY, ordered)];
-  if (!target) {
-    return { raised: false, reason: `No "${TARGET_PRIORITY}" priority on this site` };
-  }
-  if (!shouldRaisePriority(current, target, ordered)) {
-    return { raised: false, reason: 'Current priority is already the same or higher' };
-  }
+  const allowed = await fetchAllowedPriorities(requestJira, issueId);
+  if (!allowed) return { raised: false, reason: 'priority-not-editable' };
 
-  const response = await requestJira(
-    `/rest/api/3/issue/${encodeURIComponent(issueId)}`,
-    jsonInit('PUT', { fields: { priority: { id: String(target.id) } } })
-  );
+  const target = allowed[priorityIndex(TARGET_PRIORITY, allowed)];
+  if (!target) return { raised: false, reason: 'target-not-allowed' };
+  if (!shouldRaisePriority(current, target, allowed)) return { raised: false, reason: 'already-same-or-higher' };
+
+  const response = await requestJira(issuePath(issueId), jsonInit('PUT', { fields: { priority: { id: String(target.id) } } }));
   if (!response.ok) throw await failure('Raising priority', response);
-  return { raised: true, from: current ? current.name : null, to: target.name };
+  return { raised: true };
 };
 
 // ---------------------------------------------------------------------------
 // Internal note
 // ---------------------------------------------------------------------------
 
-const textNode = (text, marks) => (marks ? { type: 'text', text, marks } : { type: 'text', text });
+const NOTE_INTRO = 'possible vulnerability signals in this ticket. This note is internal and not visible to the customer.';
+const NOTE_CRISIS =
+  'One or more signals suggest a possible risk to life. Please follow your crisis procedure first.';
+const NOTE_OUTRO =
+  'Please review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person.';
+
+// The JSM comment body is a plain string that Jira renders as wiki markup.
+// A few characters are special there: {macros}, [links], |tables| and
+// !images!. Evidence is customer text, so we put a backslash in front of
+// those characters to show them as typed.
+export const escapeWiki = (text) => String(text).replace(/[{}[\]|!\\]/g, (ch) => `\\${ch}`);
+
+const signalLine = (signal) => {
+  const evidence =
+    signal.evidence && signal.evidence.length ? `: ${signal.evidence.map((e) => `"${escapeWiki(e)}"`).join('; ')}` : '';
+  return `${signal.label || signal.category} (${signal.confidence} confidence)${evidence}`;
+};
 
 /**
- * Build the ADF body of the internal note: which categories were found, the
- * evidence phrases, and a pointer to the CareSignal panel. Evidence is quoted
- * exactly as detected (short snippets, never the full ticket).
+ * Plain-text body of the internal note: the categories found, the evidence
+ * phrases, a crisis line when any signal carries `crisis`, and a pointer to
+ * the CareSignal panel. Evidence is quoted exactly as detected (short
+ * snippets, never the full ticket).
  */
-export const buildNoteBody = (signals) => ({
-  type: 'doc',
-  version: 1,
-  content: [
-    {
-      type: 'paragraph',
-      content: [
-        textNode('CareSignal: ', [{ type: 'strong' }]),
-        textNode('possible vulnerability signals in this ticket. This note is internal and not visible to the customer.'),
-      ],
-    },
-    {
-      type: 'bulletList',
-      content: signals.map((signal) => ({
-        type: 'listItem',
-        content: [
-          {
-            type: 'paragraph',
-            content: [
-              textNode(signal.label || signal.category, [{ type: 'strong' }]),
-              textNode(` (${signal.confidence} confidence)`),
-              ...(signal.evidence && signal.evidence.length
-                ? [textNode(': '), textNode(signal.evidence.map((e) => `"${e}"`).join('; '), [{ type: 'em' }])]
-                : []),
-            ],
-          },
-        ],
-      })),
-    },
-    {
-      type: 'paragraph',
-      content: [
-        textNode(
-          'Please review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person.'
-        ),
-      ],
-    },
-  ],
-});
+export const buildNoteText = (signals) =>
+  [
+    `${NOTE_MARKER}: ${NOTE_INTRO}`,
+    ...(hasCrisis(signals) ? ['', NOTE_CRISIS] : []),
+    '',
+    ...signals.map((s) => `* ${signalLine(s)}`),
+    '',
+    NOTE_OUTRO,
+  ].join('\n');
 
-const addInternalNote = async (requestJira, issueId, signals) => {
+/**
+ * Look for a note we already posted (it starts with NOTE_MARKER) among the
+ * 100 newest comments. Only an internal comment (`jsdPublic === false`)
+ * counts. Returns its id, or null.
+ *
+ * This is the second guard against duplicate notes. The first is the
+ * `noteCommentId` in our issue property, but a crash or timeout between
+ * posting the comment and saving the property would lose that id.
+ * `GET /rest/api/3/issue/{id}/comment` needs only `read:jira-work`.
+ */
+export const findExistingNote = async (requestJira, issueId) => {
+  const response = await requestJira(`${issuePath(issueId)}/comment?orderBy=-created&maxResults=100`, GET);
+  if (!response.ok) throw await failure('Checking existing comments', response);
+  const page = await response.json();
+  const match = ((page && page.comments) || []).find(
+    (c) => c && c.jsdPublic === false && adfToText(c.body).includes(NOTE_MARKER)
+  );
+  return match && match.id != null ? String(match.id) : null;
+};
+
+// Delete a comment that came back public. Returns true when it was deleted.
+// `DELETE /rest/api/3/issue/{id}/comment/{commentId}` needs `write:jira-work`.
+const deleteComment = async (requestJira, issueId, commentId) => {
+  try {
+    const response = await requestJira(`${issuePath(issueId)}/comment/${encodeURIComponent(commentId)}`, {
+      method: 'DELETE',
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Post the internal note and return its comment id.
+ *
+ * We use the documented Jira Service Management endpoint
+ * `POST /rest/servicedeskapi/request/{issueIdOrKey}/comment` with
+ * `{ body, public: false }` (scope `write:servicedesk-request`). The Jira
+ * platform docs say this is the way to create a comment that is not visible
+ * to the customer. The other route (platform comment API plus the
+ * `sd.public.comment` property) is not documented, so we do not use it.
+ *
+ * Customer privacy comes first: the note quotes health, money or abuse
+ * evidence. So we still check the response. If it does not say
+ * `public: false`, we delete the comment at once and throw an error with
+ * code `comment-not-internal`. The caller stores that code so we never try
+ * again on this ticket.
+ */
+export const addInternalNote = async (requestJira, issueId, signals) => {
   const response = await requestJira(
-    `/rest/api/3/issue/${encodeURIComponent(issueId)}/comment`,
-    jsonInit('POST', { body: buildNoteBody(signals), properties: [INTERNAL_COMMENT_PROPERTY] })
+    `/rest/servicedeskapi/request/${encodeURIComponent(issueId)}/comment`,
+    jsonInit('POST', { body: buildNoteText(signals), public: false })
   );
   if (!response.ok) throw await failure('Adding internal note', response);
-  const comment = await response.json();
-  return comment && comment.id != null ? String(comment.id) : 'unknown';
+
+  const comment = (await response.json()) || {};
+  if (comment.public === false && comment.id != null) return String(comment.id);
+
+  const deleted = comment.id != null && (await deleteComment(requestJira, issueId, String(comment.id)));
+  const error = new Error(`Internal note was not internal; ${deleted ? 'it was deleted' : 'DELETE FAILED, check the ticket'}`);
+  error.code = COMMENT_NOT_INTERNAL;
+  error.deleted = deleted;
+  throw error;
 };
 
 // ---------------------------------------------------------------------------
 // Issue property
 // ---------------------------------------------------------------------------
 
-const propertyPath = (issueId) =>
-  `/rest/api/3/issue/${encodeURIComponent(issueId)}/properties/${encodeURIComponent(PROPERTY_KEY)}`;
+const propertyPath = (issueId) => `${issuePath(issueId)}/properties/${encodeURIComponent(PROPERTY_KEY)}`;
 
 // Read the existing property, or null when it has never been set.
 export const readProperty = async (requestJira, issueId) => {
@@ -243,26 +344,37 @@ const writeProperty = async (requestJira, issueId, value) => {
  * @param {Function} [options.now]        Returns a Date; injectable for tests.
  *
  * @returns {Promise<object>} { outcome, reason?, property?, errors[] } where
- *   outcome is 'stored' or 'skipped'.
+ *   outcome is 'stored' or 'skipped'. Each error is
+ *   { action, code?, message, status?, retryAfter?, transient }.
  *
  * Stored property shape (issue property `caresignal`):
  *   {
- *     version: 1,
+ *     version: 2,
  *     flagged: "true" | "false",        // any signal at all
  *     escalated: "true" | "false",      // any medium/high signal
+ *     crisis: "true" | "false",         // any signal marks a risk to life
  *     categories: ["medical", ...],
  *     signals: [...],                   // exactly as detectSignals returned
  *                                       // them (evidence snippets only)
  *     status: "pending" | "clear" | "confirmed" | "dismissed",
  *     detectedAt: ISO timestamp,
- *     priorityRaised: boolean,          // not indexed, so a real boolean
- *     noteCommentId: string | null      // id of our internal note, if added
+ *     priorityChecked: boolean,         // we made our one priority decision;
+ *                                       // never evaluated again, so a later
+ *                                       // manual lowering is respected
+ *     priorityRaised: boolean,          // we changed the priority
+ *     noteCommentId: string | null,     // id of our internal note, if added
+ *     noteError: "comment-not-internal" | null  // never post again if set
  *   }
  *
- * Idempotency: if a person already confirmed or dismissed the signals, the
- * property is left untouched. When re-run on a pending ticket, the internal
- * note is not added again (we remember its id) and the priority is not
- * raised again if we already raised it once.
+ * Order of work, chosen so a crash, timeout or retry at any point is safe:
+ *   1. Write the property (status pending/clear) BEFORE any action, so the
+ *      ticket shows up in JQL even if an action later times out.
+ *   2. Raise the priority, at most once per ticket (`priorityChecked`).
+ *   3. Post the note, unless we already have its id, or a note with our
+ *      marker already exists, or a note once came back public.
+ *   4. Write the property again with the results.
+ *
+ * If a person already confirmed or dismissed the signals, nothing is changed.
  */
 export const processIssue = async (issueId, options = {}) => {
   const { requestJira, logger = defaultLogger, now = () => new Date() } = options;
@@ -270,10 +382,7 @@ export const processIssue = async (issueId, options = {}) => {
   if (issueId == null || issueId === '') throw new TypeError('processIssue needs an issue id');
 
   // 1. Fetch only the fields we need.
-  const issueResponse = await requestJira(
-    `/rest/api/3/issue/${encodeURIComponent(issueId)}?fields=${FIELDS.join(',')}`,
-    GET
-  );
+  const issueResponse = await requestJira(`${issuePath(issueId)}?fields=${FIELDS.join(',')}`, GET);
   if (!issueResponse.ok) throw await failure(`Fetching issue ${issueId}`, issueResponse);
   const issue = await issueResponse.json();
   const fields = issue.fields || {};
@@ -295,44 +404,70 @@ export const processIssue = async (issueId, options = {}) => {
   const flagged = signals.length > 0;
   const escalated = shouldEscalate(signals);
 
+  // A v1 property has no priorityChecked. If we raised the priority then, we
+  // clearly checked it then.
+  const prior = existing || {};
   const property = {
     version: PROPERTY_VERSION,
     flagged: bool(flagged),
     escalated: bool(escalated),
+    crisis: bool(hasCrisis(signals)),
     categories: signals.map((s) => s.category),
     signals,
     status: flagged ? 'pending' : 'clear',
     detectedAt: now().toISOString(),
-    priorityRaised: Boolean(existing && existing.priorityRaised === true),
-    noteCommentId: (existing && existing.noteCommentId) || null,
+    priorityChecked: prior.priorityChecked === true || prior.priorityRaised === true,
+    priorityRaised: prior.priorityRaised === true,
+    noteCommentId: prior.noteCommentId || null,
+    noteError: prior.noteError || null,
   };
 
-  // 5. Quiet actions for escalated tickets. Each is independent: a failure is
-  //    logged and recorded, and we still store the property afterwards.
-  const errors = [];
-  if (escalated) {
-    if (!property.priorityRaised) {
-      try {
-        const result = await raisePriority(requestJira, issueId, fields.priority);
-        property.priorityRaised = result.raised;
-        if (!result.raised) logger.info(`CareSignal: priority unchanged on ${issueId}: ${result.reason}`);
-      } catch (error) {
-        errors.push({ action: 'priority', message: error.message });
-        logger.error(`CareSignal: could not raise priority on ${issueId}: ${error.message}`);
-      }
-    }
+  // 5. Store the result BEFORE acting. A failure here throws (the trigger
+  //    retries on 429/5xx).
+  await writeProperty(requestJira, issueId, property);
+  if (!escalated) return { outcome: 'stored', property, errors: [] };
 
-    if (!property.noteCommentId) {
-      try {
-        property.noteCommentId = await addInternalNote(requestJira, issueId, signals);
-      } catch (error) {
-        errors.push({ action: 'comment', message: error.message });
-        logger.error(`CareSignal: could not add internal note on ${issueId}: ${error.message}`);
-      }
+  // 6. Quiet actions for escalated tickets. Each is independent: a failure is
+  //    logged and recorded, and we still store the final property.
+  const errors = [];
+  const record = (action, error) => {
+    errors.push({
+      action,
+      code: error.code,
+      message: error.message,
+      status: error.status,
+      retryAfter: error.retryAfter,
+      transient: isTransientStatus(error.status),
+    });
+    // Log only the code or HTTP status, never a response body.
+    logger.error(`CareSignal: ${action} failed on ${issueId}: ${errorSummary(error)}`);
+  };
+
+  if (!property.priorityChecked) {
+    try {
+      const result = await raisePriority(requestJira, issueId, fields.priority);
+      property.priorityRaised = result.raised;
+      property.priorityChecked = true;
+      if (!result.raised) logger.info(`CareSignal: priority unchanged on ${issueId} (${result.reason})`);
+    } catch (error) {
+      record('priority', error);
+      // A rate limit or outage decided nothing, so let a retry try again.
+      // Any other failure (for example 400 or 403) counts as our one try.
+      property.priorityChecked = !isTransientStatus(error.status);
     }
   }
 
-  // 6. Store the result. A failure here is a real failure, so let it throw.
+  if (!property.noteCommentId && !property.noteError) {
+    try {
+      property.noteCommentId =
+        (await findExistingNote(requestJira, issueId)) || (await addInternalNote(requestJira, issueId, signals));
+    } catch (error) {
+      record('comment', error);
+      if (error.code === COMMENT_NOT_INTERNAL) property.noteError = COMMENT_NOT_INTERNAL;
+    }
+  }
+
+  // 7. Store the final result. A failure here is a real failure, so throw.
   await writeProperty(requestJira, issueId, property);
   return { outcome: 'stored', property, errors };
 };

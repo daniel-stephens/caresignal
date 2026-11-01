@@ -6,7 +6,12 @@
 // it later with an `asUser()` requester.
 
 import api, { assumeTrustedRoute } from '@forge/api';
-import { processIssue } from './processing/processIssue';
+import { InvocationError, InvocationErrorCode } from '@forge/events';
+import {
+  processIssue as defaultProcessIssue,
+  isTransientStatus,
+  DEFAULT_RETRY_AFTER,
+} from './processing/processIssue.js';
 
 // Adapter from the plain `(path, init)` requester that processIssue expects to
 // Forge's `requestJira`, which only accepts Route objects. processIssue builds
@@ -14,27 +19,77 @@ import { processIssue } from './processing/processIssue';
 // marking the path as trusted is safe here.
 export const appRequester = (path, init) => api.asApp().requestJira(assumeTrustedRoute(path), init);
 
-export const handler = async (event) => {
-  const issueId = event && event.issue && event.issue.id;
-  if (!issueId) {
-    console.warn('CareSignal: issue-created event without an issue id; ignoring');
-    return;
-  }
+// Forge caps `retryAfter` at 900 seconds (15 minutes).
+export const MAX_RETRY_AFTER = 900;
 
-  try {
-    const result = await processIssue(issueId, { requestJira: appRequester });
-    // Log only the outcome and categories, never ticket text or evidence.
-    console.log(
-      `CareSignal: issue ${issueId} ${result.outcome}` +
+/**
+ * Ask Forge to deliver this event again later.
+ *
+ * Forge docs (Atlassian app events, "Retry request"): a product-event trigger
+ * requests a retry by RETURNING (not throwing) an InvocationError from
+ * `@forge/events`. Forge retries an event at most four times, and
+ * `retryAfter` is in seconds with a maximum of 900.
+ *
+ * Re-running is safe: processIssue never raises the priority twice and never
+ * posts a second note (see its comments).
+ *
+ * Note: the InvocationError constructor returns a plain object
+ * ({ _retry: true, retryOptions }), so `instanceof InvocationError` is false
+ * for the value it gives back. That plain object is what Forge reads.
+ */
+export const retryLater = (retryAfter) =>
+  new InvocationError({
+    retryReason: InvocationErrorCode.FUNCTION_RETRY_REQUEST,
+    retryAfter: Math.min(Math.max(Number(retryAfter) || DEFAULT_RETRY_AFTER, 1), MAX_RETRY_AFTER),
+  });
+
+/**
+ * Build the trigger handler. Dependencies can be swapped so tests can check
+ * the event handling without Forge or Jira.
+ */
+export const createHandler =
+  ({ processIssue = defaultProcessIssue, requestJira = appRequester, logger = console } = {}) =>
+  async (event) => {
+    const issueId = event && event.issue && event.issue.id;
+    if (!issueId) {
+      logger.warn('CareSignal: issue-created event without an issue id; ignoring');
+      return undefined;
+    }
+    // On a retry, Forge adds `retryContext` with the attempt number.
+    const attempt = event.retryContext && event.retryContext.retryCount ? ` retry=${event.retryContext.retryCount}` : '';
+
+    let result;
+    try {
+      result = await processIssue(issueId, { requestJira, logger });
+    } catch (error) {
+      // Rate limits (429) and Jira outages (5xx) are worth a retry. Anything
+      // else (403, 404, bad data) would fail the same way again, so log it
+      // and stop; the agent panel can re-run processing later.
+      if (isTransientStatus(error.status)) {
+        logger.warn(`CareSignal: issue ${issueId} hit HTTP ${error.status}${attempt}; asking Forge to retry`);
+        return retryLater(error.retryAfter);
+      }
+      logger.error(`CareSignal: failed to process issue ${issueId}${attempt}: HTTP ${error.status || 'n/a'}`);
+      return undefined;
+    }
+
+    // Log only yes/no flags and counts. Never categories, evidence or ticket
+    // text: Forge logs leave the customer's site and the developer can read
+    // them.
+    const property = result.outcome === 'stored' ? result.property : null;
+    const errors = result.errors || [];
+    logger.log(
+      `CareSignal: issue ${issueId} ${result.outcome}${attempt}` +
         (result.reason ? ` (${result.reason})` : '') +
-        (result.property && result.outcome === 'stored'
-          ? ` categories=[${result.property.categories.join(',')}] escalated=${result.property.escalated}`
-          : '') +
-        (result.errors && result.errors.length ? ` errors=${result.errors.map((e) => e.action).join(',')}` : '')
+        (property ? ` flagged=${property.flagged} escalated=${property.escalated} signals=${property.signals.length}` : '') +
+        (errors.length ? ` errors=${errors.length}` : '')
     );
-  } catch (error) {
-    // Log and swallow: a retry cannot fix a permissions or data problem, and
-    // the panel can re-run processing later.
-    console.error(`CareSignal: failed to process issue ${issueId}: ${error.message}`);
-  }
-};
+
+    // An action (priority or note) hit a rate limit or outage. The property is
+    // already stored, and a retry finishes only what is still undone.
+    const transient = errors.find((e) => e.transient);
+    if (transient) return retryLater(transient.retryAfter);
+    return undefined;
+  };
+
+export const handler = createHandler();

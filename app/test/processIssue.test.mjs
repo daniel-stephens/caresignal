@@ -2,18 +2,24 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { detectSignals, shouldEscalate } from '../src/detection/rules.js';
+import { detectSignals, shouldEscalate, hasCrisis } from '../src/detection/rules.js';
 import {
   processIssue,
   priorityIndex,
   shouldRaisePriority,
-  buildNoteBody,
+  buildNoteText,
+  escapeWiki,
   isTrue,
+  isTransientStatus,
+  retryAfterSeconds,
+  NOTE_MARKER,
+  COMMENT_NOT_INTERNAL,
   PROPERTY_KEY,
 } from '../src/processing/processIssue.js';
 
 // --- Fake Jira --------------------------------------------------------------
 
+// The priorities a JSM issue may use, as editmeta lists them (highest first).
 const PRIORITIES = [
   { id: '1', name: 'Highest' },
   { id: '2', name: 'High' },
@@ -22,9 +28,10 @@ const PRIORITIES = [
   { id: '5', name: 'Lowest' },
 ];
 
-const response = (status, body) => ({
+const response = (status, body, headers = {}) => ({
   ok: status >= 200 && status < 300,
   status,
+  headers: { get: (name) => headers[name] ?? headers[name.toLowerCase()] ?? null },
   json: async () => body,
   text: async () => (body == null ? '' : typeof body === 'string' ? body : JSON.stringify(body)),
 });
@@ -32,8 +39,13 @@ const response = (status, body) => ({
 const adf = (text) => ({ type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] });
 
 /**
- * A tiny in-memory Jira. Records every call; individual endpoints can be
- * overridden with `fail` (status code per action) to simulate API errors.
+ * A tiny in-memory Jira. Records every call. `fail` maps an action name to a
+ * status code (or { status, headers }) to simulate API errors.
+ *
+ * Options:
+ *   priorities      allowedValues returned by editmeta; null = field not editable
+ *   commentPublic   what the JSM comment endpoint reports in `public`
+ *   comments        comments already on the issue (platform API shape)
  */
 const fakeJira = ({
   summary = 'Help with my bill',
@@ -42,9 +54,16 @@ const fakeJira = ({
   projectTypeKey = 'service_desk',
   property = undefined,
   priorities = PRIORITIES,
+  commentPublic = false,
+  comments = [],
   fail = {},
 } = {}) => {
-  const state = { property, priority, comments: [], calls: [] };
+  const state = { property, priority, comments: [...comments], deleted: [], calls: [], propertyWrites: [] };
+  const failWith = (action) => {
+    const f = fail[action];
+    if (!f) return null;
+    return typeof f === 'number' ? response(f, 'nope') : response(f.status, 'nope', f.headers);
+  };
 
   const requestJira = async (path, init = {}) => {
     const method = init.method || 'GET';
@@ -52,41 +71,55 @@ const fakeJira = ({
     state.calls.push({ method, path, body });
 
     if (method === 'GET' && /^\/rest\/api\/3\/issue\/[^/?]+\?fields=/.test(path)) {
-      if (fail.issue) return response(fail.issue, 'nope');
-      return response(200, {
-        id: '10001',
-        fields: { summary, description, priority: state.priority, project: { key: 'ES', projectTypeKey }, reporter: { accountId: 'r1' } },
-      });
+      return (
+        failWith('issue') ||
+        response(200, {
+          id: '10001',
+          fields: { summary, description, priority: state.priority, project: { key: 'ES', projectTypeKey }, reporter: { accountId: 'r1' } },
+        })
+      );
     }
     if (path === `/rest/api/3/issue/10001/properties/${PROPERTY_KEY}`) {
       if (method === 'GET') {
-        if (fail.readProperty) return response(fail.readProperty, 'nope');
-        return state.property === undefined ? response(404, 'not found') : response(200, { key: PROPERTY_KEY, value: state.property });
+        return (
+          failWith('readProperty') ||
+          (state.property === undefined ? response(404, 'not found') : response(200, { key: PROPERTY_KEY, value: state.property }))
+        );
       }
       if (method === 'PUT') {
-        if (fail.writeProperty) return response(fail.writeProperty, 'nope');
+        const failed = failWith('writeProperty');
+        if (failed) return failed;
         state.property = body;
+        state.propertyWrites.push(body);
         return response(200, {});
       }
     }
-    if (method === 'GET' && path === '/rest/api/3/priority') {
-      if (fail.priorities) return response(fail.priorities, 'nope');
-      return response(200, priorities);
-    }
-    if (method === 'GET' && path.startsWith('/rest/api/3/priority/search')) {
-      if (fail.prioritySearch) return response(fail.prioritySearch, 'nope');
-      return response(200, { values: priorities });
+    if (method === 'GET' && path === '/rest/api/3/issue/10001/editmeta') {
+      return failWith('editmeta') || response(200, { fields: priorities ? { priority: { allowedValues: priorities } } : {} });
     }
     if (method === 'PUT' && path === '/rest/api/3/issue/10001') {
       if (fail.editIssue) return response(fail.editIssue, 'Field priority cannot be set');
-      state.priority = priorities.find((p) => p.id === body.fields.priority.id);
+      state.priority = PRIORITIES.find((p) => p.id === body.fields.priority.id) || { id: body.fields.priority.id };
       return response(204, null);
     }
-    if (method === 'POST' && path === '/rest/api/3/issue/10001/comment') {
-      if (fail.comment) return response(fail.comment, 'nope');
-      const id = String(20000 + state.comments.length);
-      state.comments.push({ id, ...body });
-      return response(201, { id });
+    if (method === 'GET' && path.startsWith('/rest/api/3/issue/10001/comment?')) {
+      return failWith('listComments') || response(200, { comments: state.comments });
+    }
+    if (method === 'POST' && path === '/rest/servicedeskapi/request/10001/comment') {
+      const failed = failWith('comment');
+      if (failed) return failed;
+      const id = String(20000 + state.comments.length + state.deleted.length);
+      // Store it the way the platform API would show it later.
+      state.comments.push({ id, jsdPublic: commentPublic, body: adf(body.body), requested: body });
+      return response(201, { id, body: body.body, public: commentPublic });
+    }
+    const del = method === 'DELETE' && path.match(/^\/rest\/api\/3\/issue\/10001\/comment\/(\d+)$/);
+    if (del) {
+      const failed = failWith('deleteComment');
+      if (failed) return failed;
+      state.deleted.push(del[1]);
+      state.comments = state.comments.filter((c) => c.id !== del[1]);
+      return response(204, null);
     }
     return response(404, `unexpected ${method} ${path}`);
   };
@@ -135,14 +168,43 @@ describe('priority comparison', () => {
   });
 });
 
-describe('internal note body', () => {
-  test('names categories and evidence and points to the panel', () => {
-    const body = buildNoteBody([{ category: 'bereavement', label: 'Bereavement', confidence: 'high', evidence: ['my mum passed away'] }]);
-    const flat = JSON.stringify(body);
-    assert.equal(body.type, 'doc');
-    assert.match(flat, /Bereavement/);
-    assert.match(flat, /my mum passed away/);
-    assert.match(flat, /CareSignal panel/);
+describe('internal note text', () => {
+  const signal = { category: 'bereavement', label: 'Bereavement', confidence: 'high', crisis: false, evidence: ['my mum passed away'] };
+
+  test('starts with the marker, names categories and evidence, points to the panel', () => {
+    const text = buildNoteText([signal]);
+    assert.ok(text.startsWith(`${NOTE_MARKER}:`));
+    assert.match(text, /\* Bereavement \(high confidence\): "my mum passed away"/);
+    assert.match(text, /CareSignal panel/);
+    assert.doesNotMatch(text, /risk to life/);
+  });
+
+  test('adds a crisis line when any signal carries crisis', () => {
+    const text = buildNoteText([signal, { category: 'medical', label: 'Medical', confidence: 'high', crisis: true, evidence: ['x'] }]);
+    assert.match(text, /possible risk to life/);
+  });
+
+  test('escapes wiki markup characters in customer evidence', () => {
+    assert.equal(escapeWiki('[link|http://x] {color} !img! a\\b'), '\\[link\\|http://x\\] \\{color\\} \\!img\\! a\\\\b');
+    const text = buildNoteText([{ ...signal, evidence: ['see [here]'] }]);
+    assert.match(text, /"see \\\[here\\\]"/);
+  });
+});
+
+describe('retry helpers', () => {
+  test('isTransientStatus is true only for 429 and 5xx', () => {
+    for (const s of [429, 500, 502, 503, 504]) assert.equal(isTransientStatus(s), true, String(s));
+    for (const s of [400, 401, 403, 404, 409, undefined, null]) assert.equal(isTransientStatus(s), false, String(s));
+  });
+
+  test('retryAfterSeconds reads seconds or an HTTP date, and ignores junk', () => {
+    assert.equal(retryAfterSeconds(response(429, '', { 'Retry-After': '12' })), 12);
+    const now = Date.parse('2026-11-01T09:00:00Z');
+    assert.equal(retryAfterSeconds(response(429, '', { 'Retry-After': 'Sun, 01 Nov 2026 09:01:00 GMT' }), now), 60);
+    assert.equal(retryAfterSeconds(response(429, '', { 'Retry-After': 'soon' })), undefined);
+    assert.equal(retryAfterSeconds(response(429, '', { 'Retry-After': '0' })), undefined);
+    assert.equal(retryAfterSeconds(response(429, '')), undefined);
+    assert.equal(retryAfterSeconds({}), undefined);
   });
 });
 
@@ -157,32 +219,58 @@ describe('processIssue', () => {
     assert.deepEqual(result.errors, []);
 
     const prop = jira.state.property;
-    assert.equal(prop.version, 1);
+    assert.equal(prop.version, 2);
     assert.equal(prop.flagged, 'true');
     assert.equal(prop.escalated, 'true');
+    assert.equal(prop.crisis, 'false');
     assert.equal(prop.status, 'pending');
     assert.ok(prop.categories.includes('bereavement'));
     assert.equal(prop.detectedAt, '2026-11-01T09:00:00.000Z');
+    assert.equal(prop.priorityChecked, true);
     assert.equal(prop.priorityRaised, true);
     assert.equal(prop.noteCommentId, '20000');
+    assert.equal(prop.noteError, null);
 
-    // Signals are stored exactly as the detector returned them, so any extra
-    // fields the detector adds later (e.g. `crisis: true`) pass through.
+    // Signals are stored exactly as the detector returned them.
     const text = 'Help with my bill\nMy husband passed away last week and I cannot pay the bill.';
     assert.deepEqual(prop.signals, detectSignals(text));
 
-    // Priority raised to High.
+    // Priority comes from editmeta, then is raised to High.
+    assert.equal(callsTo(jira, 'GET', /\/editmeta$/).length, 1);
     assert.equal(jira.state.priority.name, 'High');
     const edit = callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/)[0];
     assert.deepEqual(edit.body, { fields: { priority: { id: '2' } } });
 
-    // Comment is internal, in ADF, and mentions the evidence.
-    assert.equal(jira.state.comments.length, 1);
-    const comment = jira.state.comments[0];
-    assert.deepEqual(comment.properties, [{ key: 'sd.public.comment', value: { internal: true } }]);
-    assert.equal(comment.body.type, 'doc');
-    assert.match(JSON.stringify(comment.body), /passed away/);
-    assert.match(JSON.stringify(comment.body), /CareSignal panel/);
+    // The note goes through the JSM endpoint with public: false.
+    const posts = callsTo(jira, 'POST', /comment/);
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].path, '/rest/servicedeskapi/request/10001/comment');
+    assert.equal(posts[0].body.public, false);
+    assert.equal(typeof posts[0].body.body, 'string');
+    assert.match(posts[0].body.body, /passed away/);
+    assert.match(posts[0].body.body, /CareSignal panel/);
+    assert.equal(callsTo(jira, 'POST', /^\/rest\/api\/3\//).length, 0, 'never uses the platform comment API');
+  });
+
+  test('the property is written before any action, and again after', async () => {
+    const jira = fakeJira();
+    await run(jira);
+    const order = jira.state.calls.map((c) => `${c.method} ${c.path.split('?')[0]}`);
+    const firstWrite = order.indexOf(`PUT /rest/api/3/issue/10001/properties/${PROPERTY_KEY}`);
+    assert.ok(firstWrite < order.indexOf('GET /rest/api/3/issue/10001/editmeta'));
+    assert.ok(firstWrite < order.indexOf('POST /rest/servicedeskapi/request/10001/comment'));
+    assert.equal(jira.state.propertyWrites.length, 2);
+    assert.equal(jira.state.propertyWrites[0].status, 'pending');
+    assert.equal(jira.state.propertyWrites[0].noteCommentId, null);
+  });
+
+  test('crisis signal is stored as crisis "true" and named in the note', async () => {
+    const description = adf('I want to end my life, I cannot go on.');
+    assert.ok(hasCrisis(detectSignals(description.content[0].content[0].text)));
+    const jira = fakeJira({ summary: 'Account', description });
+    await run(jira);
+    assert.equal(jira.state.property.crisis, 'true');
+    assert.match(jira.state.comments[0].requested.body, /possible risk to life/);
   });
 
   test('never stores the full ticket text', async () => {
@@ -191,10 +279,9 @@ describe('processIssue', () => {
     await run(jira);
     const stored = JSON.stringify(jira.state.property);
     assert.ok(!stored.includes('unrelated filler'), 'filler text must not be stored');
-    assert.ok(!stored.includes(filler.trim()));
   });
 
-  test('ticket with no signals: stored as clear, no priority or comment calls', async () => {
+  test('ticket with no signals: stored once as clear, no priority or comment calls', async () => {
     const jira = fakeJira({ summary: 'Printer jammed', description: adf('The printer in the office is jammed again.') });
     const result = await run(jira);
 
@@ -202,17 +289,17 @@ describe('processIssue', () => {
     assert.deepEqual(jira.state.property.signals, []);
     assert.equal(jira.state.property.flagged, 'false');
     assert.equal(jira.state.property.escalated, 'false');
+    assert.equal(jira.state.property.crisis, 'false');
     assert.equal(jira.state.property.status, 'clear');
-    assert.equal(jira.state.property.priorityRaised, false);
+    assert.equal(jira.state.property.priorityChecked, false);
     assert.equal(jira.state.property.noteCommentId, null);
-    assert.equal(callsTo(jira, 'GET', /\/priority/).length, 0);
+    assert.equal(jira.state.propertyWrites.length, 1);
+    assert.equal(callsTo(jira, 'GET', /editmeta|comment/).length, 0);
     assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 0);
     assert.equal(jira.state.comments.length, 0);
   });
 
   test('flagged but not escalated (low confidence only): no priority or comment', async () => {
-    // Find a low-only text with the current rules; skip if rules change so
-    // that none of these candidates is low-only.
     const candidates = ['There was a death in the street.', 'Someone died on the news.', 'death'];
     const text = candidates.find((c) => {
       const s = detectSignals(c);
@@ -258,10 +345,150 @@ describe('processIssue', () => {
     });
   }
 
+  // --- Priority (review item 1 and 5) ---
+
+  test('does not lower an existing higher priority, and marks it checked', async () => {
+    const jira = fakeJira({ priority: { id: '1', name: 'Highest' } });
+    const result = await run(jira);
+    assert.deepEqual(result.errors, []);
+    assert.equal(jira.state.priority.name, 'Highest');
+    assert.equal(jira.state.property.priorityRaised, false);
+    assert.equal(jira.state.property.priorityChecked, true);
+    assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 0);
+    assert.equal(jira.state.comments.length, 1, 'still adds the note');
+  });
+
+  test('"High" not allowed for this issue: priority left alone, note still added', async () => {
+    const jira = fakeJira({ priorities: [{ id: '10', name: 'P1' }, { id: '3', name: 'Medium' }] });
+    const logger = quietLogger();
+    const result = await run(jira, logger);
+    assert.deepEqual(result.errors, []);
+    assert.equal(jira.state.property.priorityRaised, false);
+    assert.equal(jira.state.property.priorityChecked, true);
+    assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 0);
+    assert.equal(jira.state.comments.length, 1);
+    assert.ok(logger.lines.info.some((l) => /target-not-allowed/.test(l)));
+  });
+
+  test('priority not editable (missing from editmeta): no PUT, no error', async () => {
+    const jira = fakeJira({ priorities: null });
+    const logger = quietLogger();
+    const result = await run(jira, logger);
+    assert.deepEqual(result.errors, []);
+    assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 0);
+    assert.ok(logger.lines.info.some((l) => /priority-not-editable/.test(l)));
+  });
+
+  test('current priority not in the allowed list is left alone', async () => {
+    const jira = fakeJira({ priority: { id: '99', name: 'Custom urgent' } });
+    await run(jira);
+    assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 0);
+    assert.equal(jira.state.property.priorityChecked, true);
+  });
+
+  test('no deprecated /priority endpoints are called', async () => {
+    const jira = fakeJira();
+    await run(jira);
+    assert.equal(callsTo(jira, 'GET', /^\/rest\/api\/3\/priority/).length, 0);
+  });
+
+  test('after the first run, a manual lowering is respected on re-run', async () => {
+    // First run: Highest, so nothing changes but priorityChecked is stored.
+    const jira = fakeJira({ priority: { id: '1', name: 'Highest' } });
+    await run(jira);
+    // An agent lowers it on purpose; the panel re-runs processing.
+    jira.state.priority = { id: '4', name: 'Low' };
+    await run(jira);
+    assert.equal(jira.state.priority.name, 'Low');
+    assert.equal(callsTo(jira, 'GET', /\/editmeta$/).length, 1, 'priority evaluated only once');
+    assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 0);
+  });
+
+  test('a v1 property with priorityRaised true counts as already checked', async () => {
+    const v1 = { version: 1, status: 'pending', priorityRaised: true, noteCommentId: '5' };
+    const jira = fakeJira({ property: v1, priority: { id: '4', name: 'Low' } });
+    await run(jira);
+    assert.equal(callsTo(jira, 'GET', /\/editmeta$/).length, 0);
+    assert.equal(jira.state.property.priorityChecked, true);
+    assert.equal(jira.state.property.version, 2);
+  });
+
+  test('a transient priority failure leaves priorityChecked false so a retry tries again', async () => {
+    const jira = fakeJira({ fail: { editmeta: { status: 429, headers: { 'Retry-After': '7' } } } });
+    const result = await run(jira);
+    assert.equal(result.outcome, 'stored');
+    assert.deepEqual(result.errors.map((e) => [e.action, e.status, e.retryAfter, e.transient]), [['priority', 429, 7, true]]);
+    assert.equal(jira.state.property.priorityChecked, false);
+    assert.equal(jira.state.comments.length, 1, 'the note still goes out');
+  });
+
+  test('a non-transient priority failure counts as our one try', async () => {
+    const jira = fakeJira({ fail: { editIssue: 400 } });
+    const result = await run(jira);
+    assert.equal(result.errors[0].transient, false);
+    assert.equal(jira.state.property.priorityChecked, true);
+    assert.equal(jira.state.property.priorityRaised, false);
+  });
+
+  // --- Internal note (review items 2 and 4) ---
+
+  test('note returned as public is deleted, logged as comment-not-internal, never retried', async () => {
+    const jira = fakeJira({ commentPublic: true });
+    const logger = quietLogger();
+    const result = await run(jira, logger);
+
+    assert.equal(result.outcome, 'stored');
+    assert.equal(result.errors.length, 1);
+    assert.equal(result.errors[0].action, 'comment');
+    assert.equal(result.errors[0].code, COMMENT_NOT_INTERNAL);
+    assert.equal(result.errors[0].transient, false);
+    assert.deepEqual(jira.state.deleted, ['20000']);
+    assert.equal(jira.state.comments.length, 0);
+    assert.equal(jira.state.property.noteCommentId, null);
+    assert.equal(jira.state.property.noteError, COMMENT_NOT_INTERNAL);
+    assert.ok(logger.lines.error.some((l) => l.includes(COMMENT_NOT_INTERNAL)));
+
+    // A later run must not try again (it could make another public comment).
+    await run(jira);
+    assert.equal(callsTo(jira, 'POST', /comment/).length, 1);
+  });
+
+  test('a response without `public: false` is treated as public', async () => {
+    const jira = fakeJira({ commentPublic: null });
+    const result = await run(jira);
+    assert.equal(result.errors[0].code, COMMENT_NOT_INTERNAL);
+    assert.deepEqual(jira.state.deleted, ['20000']);
+  });
+
+  test('a failed delete of a public note is still reported as comment-not-internal', async () => {
+    const jira = fakeJira({ commentPublic: true, fail: { deleteComment: 403 } });
+    const result = await run(jira);
+    assert.equal(result.errors[0].code, COMMENT_NOT_INTERNAL);
+    assert.match(result.errors[0].message, /DELETE FAILED/);
+    assert.equal(jira.state.property.noteError, COMMENT_NOT_INTERNAL);
+  });
+
+  test('an existing internal note with our marker is reused, not duplicated', async () => {
+    // The comment was posted, but the final property write was lost.
+    const existing = { id: '777', jsdPublic: false, body: adf(`${NOTE_MARKER}: possible vulnerability signals`) };
+    const jira = fakeJira({ comments: [existing], property: { version: 2, status: 'pending', priorityChecked: true } });
+    const result = await run(jira);
+    assert.deepEqual(result.errors, []);
+    assert.equal(callsTo(jira, 'POST', /comment/).length, 0);
+    assert.equal(jira.state.property.noteCommentId, '777');
+  });
+
+  test('a public comment that quotes our marker does not count as our note', async () => {
+    const quoted = { id: '778', jsdPublic: true, body: adf(`Customer pasted: ${NOTE_MARKER}`) };
+    const jira = fakeJira({ comments: [quoted] });
+    await run(jira);
+    assert.equal(callsTo(jira, 'POST', /comment/).length, 1);
+    assert.equal(jira.state.property.noteCommentId, '20001');
+  });
+
   test('re-running a pending escalated ticket does not add a second note or re-raise', async () => {
     const jira = fakeJira();
     await run(jira);
-    // Someone lowers the priority by hand after our first run.
     jira.state.priority = { id: '4', name: 'Low' };
     const second = await run(jira);
 
@@ -270,36 +497,38 @@ describe('processIssue', () => {
     assert.equal(jira.state.property.noteCommentId, '20000');
     assert.equal(jira.state.priority.name, 'Low', 'we respect a manual change after our raise');
     assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 1);
+    assert.equal(callsTo(jira, 'GET', /\/comment\?/).length, 1, 'stored id skips the comment search');
   });
 
-  test('does not lower an existing higher priority', async () => {
-    const jira = fakeJira({ priority: { id: '1', name: 'Highest' } });
+  test('a failed comment search is recorded and no note is posted blind', async () => {
+    const jira = fakeJira({ fail: { listComments: 503 } });
     const result = await run(jira);
-    assert.deepEqual(result.errors, []);
-    assert.equal(jira.state.priority.name, 'Highest');
-    assert.equal(jira.state.property.priorityRaised, false);
-    assert.equal(callsTo(jira, 'PUT', /^\/rest\/api\/3\/issue\/10001$/).length, 0);
-    assert.equal(jira.state.comments.length, 1, 'still adds the note');
+    assert.deepEqual(result.errors.map((e) => [e.action, e.transient]), [['comment', true]]);
+    assert.equal(callsTo(jira, 'POST', /comment/).length, 0);
   });
 
-  test('site without a "High" priority: priority left alone, note still added', async () => {
-    const jira = fakeJira({ priorities: [{ id: '10', name: 'P1' }, { id: '3', name: 'Medium' }] });
-    const logger = quietLogger();
-    const result = await run(jira, logger);
-    assert.deepEqual(result.errors, []);
-    assert.equal(jira.state.property.priorityRaised, false);
-    assert.equal(jira.state.comments.length, 1);
-    assert.ok(logger.lines.info.some((l) => /No "High" priority/.test(l)));
+  test('JSM comment refusal (e.g. app is not an agent) is recorded, property still stored', async () => {
+    const jira = fakeJira({ fail: { comment: 403 } });
+    const result = await run(jira);
+    assert.equal(result.outcome, 'stored');
+    assert.deepEqual(result.errors.map((e) => [e.action, e.status, e.transient]), [['comment', 403, false]]);
+    assert.equal(jira.state.property.noteCommentId, null);
+    assert.equal(jira.state.property.noteError, null, 'a refusal is not a public comment, so a later run may try again');
   });
 
-  test('falls back to priority search when the priority list endpoint fails', async () => {
-    const jira = fakeJira({ fail: { priorities: 404 } });
+  test('a comment failure on the first run is retried on the next run', async () => {
+    const jira = fakeJira({ fail: { comment: 500 } });
     await run(jira);
-    assert.equal(jira.state.priority.name, 'High');
-    assert.equal(callsTo(jira, 'GET', /\/priority\/search/).length, 1);
+    assert.equal(jira.state.comments.length, 0);
+    const healthy = fakeJira({ property: jira.state.property, priority: jira.state.priority });
+    await run(healthy);
+    assert.equal(healthy.state.comments.length, 1);
+    assert.equal(healthy.state.property.noteCommentId, '20000');
   });
 
-  test('priority and comment failures are logged and the property is still stored', async () => {
+  // --- Errors and logs (review items 3 and 6) ---
+
+  test('priority and comment failures are logged without response bodies', async () => {
     const jira = fakeJira({ fail: { editIssue: 400, comment: 403 } });
     const logger = quietLogger();
     const result = await run(jira, logger);
@@ -307,34 +536,29 @@ describe('processIssue', () => {
     assert.equal(result.outcome, 'stored');
     assert.deepEqual(result.errors.map((e) => e.action), ['priority', 'comment']);
     assert.equal(logger.lines.error.length, 2);
-    assert.equal(jira.state.property.escalated, 'true');
-    assert.equal(jira.state.property.priorityRaised, false);
-    assert.equal(jira.state.property.noteCommentId, null);
+    for (const line of logger.lines.error) {
+      assert.match(line, /HTTP \d{3}$/);
+      assert.doesNotMatch(line, /nope|cannot be set/);
+    }
   });
 
-  test('a comment failure on the first run is retried on the next run', async () => {
-    const jira = fakeJira({ fail: { comment: 500 } });
-    await run(jira);
-    assert.equal(jira.state.comments.length, 0);
-    // Comment endpoint recovers.
-    const healthy = fakeJira({ property: jira.state.property, priority: jira.state.priority });
-    await run(healthy);
-    assert.equal(healthy.state.comments.length, 1);
-    assert.equal(healthy.state.property.noteCommentId, '20000');
+  test('no log line contains categories, labels or evidence', async () => {
+    const jira = fakeJira({ fail: { editIssue: 400, comment: 403 } });
+    const logger = quietLogger();
+    await run(jira, logger);
+    const all = [...logger.lines.info, ...logger.lines.warn, ...logger.lines.error].join('\n');
+    assert.doesNotMatch(all, /bereavement|passed away|husband/i);
   });
 
-  test('a failed priority lookup is caught like other action errors', async () => {
-    const jira = fakeJira({ fail: { priorities: 500, prioritySearch: 500 } });
-    const result = await run(jira);
-    assert.equal(result.outcome, 'stored');
-    assert.deepEqual(result.errors.map((e) => e.action), ['priority']);
-    assert.equal(jira.state.comments.length, 1);
-  });
-
-  test('issue fetch, property read and property write failures throw', async () => {
+  test('issue fetch, property read and property write failures throw with status and retryAfter', async () => {
     await assert.rejects(run(fakeJira({ fail: { issue: 404 } })), /Fetching issue 10001 failed with HTTP 404/);
     await assert.rejects(run(fakeJira({ fail: { readProperty: 500 } })), /Reading CareSignal property failed/);
     await assert.rejects(run(fakeJira({ fail: { writeProperty: 403 } })), /Storing CareSignal property failed/);
+    await assert.rejects(run(fakeJira({ fail: { issue: { status: 429, headers: { 'Retry-After': '20' } } } })), (error) => {
+      assert.equal(error.status, 429);
+      assert.equal(error.retryAfter, 20);
+      return true;
+    });
   });
 
   test('rejects a missing requester or issue id', async () => {
