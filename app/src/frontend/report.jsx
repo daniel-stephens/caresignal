@@ -1,0 +1,382 @@
+// CareSignal compliance evidence report (jira:projectPage, UI Kit, issue #46).
+// Uses only @forge/react components.
+//
+// A team lead or compliance lead opens it from the service project's
+// sidebar, chooses a period (a calendar month, by default the last full
+// one, or a custom range of up to 12 months) and a project (by default the
+// current one), and gets six sections: Identified, Response, Review,
+// Actions taken, How this supports the Consumer Duty, and About this data.
+// The figures come from the getReport resolver, then the unflagged baseline
+// from getReportBaseline (../resolvers/report.js), both as the viewer.
+//
+// Export: two CSV files (summary and tickets), each offered as a UI Kit
+// FileCard (Preview). Its `onDownload` may return a Promise<Blob>, and
+// FileCard then "will automatically trigger a browser download using the
+// fileName" (Forge FileCard docs, checked 1 Nov 2026). UI Kit has no other
+// documented way to start a download. The same CSV text can also be shown
+// in a read-only text area to copy, in case a browser blocks the download.
+//
+// The form follows the gadget's pattern (issue #35): Form + useForm with
+// uncontrolled fields, so typing is never overwritten by a re-render.
+
+import React, { useEffect, useMemo, useState } from 'react';
+import ForgeReconciler, {
+  Box,
+  Button,
+  DatePicker,
+  DynamicTable,
+  ErrorMessage,
+  FileCard,
+  Form,
+  Heading,
+  HelperMessage,
+  Inline,
+  Label,
+  List,
+  ListItem,
+  RadioGroup,
+  SectionMessage,
+  Select,
+  Spinner,
+  Stack,
+  Strong,
+  Text,
+  TextArea,
+  Textfield,
+  useForm,
+  useProductContext,
+} from '@forge/react';
+import { invoke } from '@forge/bridge';
+import { todayIn } from '../shared/report.js';
+import {
+  PAGE_TITLE,
+  RUNS_AS_TEXT,
+  NOT_COMPLIANCE_TEXT,
+  FIELDS,
+  PERIOD_TYPES,
+  formDefaults,
+  monthOptions,
+  requestFromForm,
+  reportDisplay,
+  baselineDisplay,
+  summaryRows,
+} from './reportView.js';
+import { summaryCsv, ticketsCsv, csvFileName } from './reportCsv.js';
+
+// RadioGroup takes no `id`; the Label points at it with aria-labelledby
+// (the same approach as the gadget).
+const PERIOD_TYPE_LABEL_ID = 'caresignal-report-period-type';
+const withoutId = (field) => {
+  const rest = { ...field };
+  delete rest.id;
+  return rest;
+};
+
+const Controls = ({ defaults, months, onRun }) => {
+  const { handleSubmit, register, getFieldId } = useForm({ defaultValues: defaults });
+  const [error, setError] = useState(null);
+
+  const run = (data) => {
+    const result = requestFromForm(data);
+    if (result.error) {
+      setError(result.error);
+      return;
+    }
+    setError(null);
+    onRun(result.request);
+  };
+
+  return (
+    <Form onSubmit={handleSubmit(run)}>
+      <Stack space="space.150">
+        <Inline space="space.200" shouldWrap alignBlock="end">
+          <Stack space="space.050">
+            <Label labelFor={getFieldId(FIELDS.projectKey)}>Project key</Label>
+            <Textfield {...register(FIELDS.projectKey)} />
+          </Stack>
+          <Stack space="space.050">
+            <Label id={PERIOD_TYPE_LABEL_ID} labelFor={FIELDS.periodType}>
+              Period
+            </Label>
+            <RadioGroup {...withoutId(register(FIELDS.periodType))} aria-labelledby={PERIOD_TYPE_LABEL_ID} options={PERIOD_TYPES} />
+          </Stack>
+        </Inline>
+        <Inline space="space.200" shouldWrap alignBlock="end">
+          <Stack space="space.050">
+            <Label labelFor={getFieldId(FIELDS.month)}>Calendar month</Label>
+            <Select {...register(FIELDS.month)} inputId={getFieldId(FIELDS.month)} options={months} />
+          </Stack>
+          <Stack space="space.050">
+            <Label labelFor={getFieldId(FIELDS.from)}>Custom range: from</Label>
+            <DatePicker {...register(FIELDS.from)} />
+          </Stack>
+          <Stack space="space.050">
+            <Label labelFor={getFieldId(FIELDS.to)}>to (inclusive)</Label>
+            <DatePicker {...register(FIELDS.to)} />
+          </Stack>
+        </Inline>
+        {error ? <ErrorMessage>{error}</ErrorMessage> : <HelperMessage>{RUNS_AS_TEXT}</HelperMessage>}
+        <Inline>
+          <Button appearance="primary" type="submit">
+            Run report
+          </Button>
+        </Inline>
+      </Stack>
+    </Form>
+  );
+};
+
+const Covers = ({ children }) => (
+  <Text size="small" color="color.text.subtle">
+    {children}
+  </Text>
+);
+
+const Tile = ({ tile }) => (
+  <Box padding="space.100" backgroundColor={tile.crisis ? 'color.background.danger' : 'color.background.neutral'}>
+    <Stack space="space.050">
+      <Text size="small" color="color.text.subtle">
+        {tile.label}
+      </Text>
+      <Heading size="medium">{tile.value}</Heading>
+    </Stack>
+  </Box>
+);
+
+const table = (columns, rows) => ({
+  head: { cells: columns.map(([key, content]) => ({ key, content })) },
+  rows: rows.map((row) => ({ key: row.key, cells: columns.map(([key]) => ({ key, content: row[key] })) })),
+});
+
+const RESPONSE_COLUMNS = [
+  ['label', 'Group'],
+  ['tickets', 'Tickets'],
+  ['responded', 'With a reply'],
+  ['median', 'Median'],
+  ['p90', '90th percentile'],
+  ['noResponse', 'No reply yet'],
+  ['notChecked', 'Not checked'],
+];
+
+const Export = ({ result, display, baseline }) => {
+  const [showText, setShowText] = useState(false);
+  const summary = summaryCsv(summaryRows(display, baseline, result));
+  const tickets = ticketsCsv(result.rows);
+  const file = (text) => async () => new Blob([text], { type: 'text/csv;charset=utf-8' });
+  return (
+    <Stack space="space.100">
+      <Heading size="small">Export</Heading>
+      <Covers>
+        Two CSV files: the summary figures, and one row per flagged ticket read (key, created, categories, highest
+        confidence, crisis, review status, decided at, minutes to first response, priority raised, note added, PSR
+        needs). No ticket text, names, account ids or comments.
+      </Covers>
+      <FileCard fileName={csvFileName(result.scope, 'summary')} fileType="text/csv" onDownload={file(summary)} />
+      {result.rows ? (
+        <FileCard fileName={csvFileName(result.scope, 'tickets')} fileType="text/csv" onDownload={file(tickets)} />
+      ) : (
+        <Text>The flagged tickets could not be read, so there is no tickets file.</Text>
+      )}
+      <Inline>
+        <Button appearance="subtle" onClick={() => setShowText(!showText)}>
+          {showText ? 'Hide CSV text' : 'Show CSV text to copy'}
+        </Button>
+      </Inline>
+      {showText ? (
+        <Stack space="space.100">
+          <Covers>If the download does not start, copy the text below into a text editor and save it as a .csv file.</Covers>
+          <TextArea isReadOnly isMonospaced value={summary} minimumRows={6} />
+          {result.rows ? <TextArea isReadOnly isMonospaced value={tickets} minimumRows={6} /> : null}
+        </Stack>
+      ) : null}
+    </Stack>
+  );
+};
+
+const Report = ({ request }) => {
+  const [result, setResult] = useState(null);
+  const [baselineResult, setBaselineResult] = useState(undefined);
+
+  useEffect(() => {
+    let active = true;
+    setResult(null);
+    setBaselineResult(undefined);
+    (async () => {
+      let main;
+      try {
+        main = await invoke('getReport', request);
+      } catch {
+        main = false;
+      }
+      if (!active) return;
+      setResult(main);
+      if (!main || !main.ok) return;
+      // Only once the main figures are on screen (its own time limit).
+      let base;
+      try {
+        base = await invoke('getReportBaseline', request);
+      } catch {
+        base = null;
+      }
+      if (active) setBaselineResult(base);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [request]);
+
+  if (result === null) return <Spinner label="Running the report" />;
+  const display = reportDisplay(result);
+  if (display.state !== 'ready') {
+    return (
+      <SectionMessage appearance={display.state === 'error' ? 'error' : 'warning'} title={PAGE_TITLE}>
+        <Text>{display.text}</Text>
+      </SectionMessage>
+    );
+  }
+  const baseline = baselineDisplay(baselineResult);
+  const responseRows = [...display.response.rows, ...(baseline.row ? [baseline.row] : [])];
+
+  return (
+    <Stack space="space.300">
+      <Text color="color.text.subtle">{display.scope}</Text>
+
+      <Stack space="space.100">
+        <Heading size="small">1. Identified</Heading>
+        <Covers>{display.identified.covers}</Covers>
+        <Inline space="space.100" shouldWrap>
+          {display.identified.tiles.map((tile) => (
+            <Tile key={tile.label} tile={tile} />
+          ))}
+        </Inline>
+        <DynamicTable
+          {...table(
+            [
+              ['label', 'Category'],
+              ['flagged', 'Flagged'],
+              ['escalated', 'Escalated'],
+              ['crisis', 'Crisis'],
+            ],
+            display.identified.categories
+          )}
+        />
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">2. Response</Heading>
+        <Covers>{display.response.covers}</Covers>
+        <DynamicTable {...table(RESPONSE_COLUMNS, responseRows)} />
+        {baseline.state === 'loading' ? <Covers>Working out the unflagged baseline…</Covers> : null}
+        {baseline.state === 'failed' ? <Covers>The baseline could not be loaded, so its row shows —.</Covers> : null}
+        {baseline.state === 'ready' ? <Covers>{`Baseline: ${baseline.covers}`}</Covers> : null}
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">3. Review</Heading>
+        <Covers>{display.review.covers}</Covers>
+        {display.review.items.map((item) => (
+          <Inline key={item.label} space="space.100" alignBlock="center" shouldWrap>
+            <Text>{`${item.label}:`}</Text>
+            <Strong>{item.value}</Strong>
+            {item.note ? <Text color="color.text.subtle">{`(${item.note})`}</Text> : null}
+          </Inline>
+        ))}
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">4. Actions taken</Heading>
+        <Covers>{display.actions.covers}</Covers>
+        {display.actions.items.map((item) => (
+          <Inline key={item.label} space="space.100" alignBlock="center" shouldWrap>
+            <Text>{`${item.label}:`}</Text>
+            <Strong>{item.value}</Strong>
+          </Inline>
+        ))}
+        {display.actions.psr ? (
+          <Stack space="space.050">
+            <Text>
+              {'Priority Services Register needs suggested: '}
+              <Strong>{`${display.actions.psr.tickets} tickets`}</Strong>
+            </Text>
+            {display.actions.psr.needs.length ? (
+              <List type="unordered">
+                {display.actions.psr.needs.map((n) => (
+                  <ListItem key={n.need}>{`${n.need}: ${n.count}`}</ListItem>
+                ))}
+              </List>
+            ) : null}
+          </Stack>
+        ) : null}
+        {display.actions.psrMissing ? <Text>Priority Services Register needs suggested: —</Text> : null}
+        {display.actions.settingsNotes.map((note) => (
+          <Covers key={note}>{note}</Covers>
+        ))}
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">5. How this supports the Consumer Duty</Heading>
+        <SectionMessage appearance="information">
+          <Text>{NOT_COMPLIANCE_TEXT}</Text>
+        </SectionMessage>
+        {display.duty.map((p) => (
+          <Stack key={p.title} space="space.050">
+            <Strong>{p.title}</Strong>
+            <Text>{p.text}</Text>
+          </Stack>
+        ))}
+      </Stack>
+
+      <Stack space="space.100">
+        <Heading size="small">6. About this data</Heading>
+        <List type="unordered">
+          {display.about.map((line) => (
+            <ListItem key={line}>{line}</ListItem>
+          ))}
+        </List>
+      </Stack>
+
+      {baseline.state === 'loading' ? (
+        <Spinner label="Preparing the export" />
+      ) : (
+        <Export result={result} display={display} baseline={baseline} />
+      )}
+    </Stack>
+  );
+};
+
+const App = () => {
+  const context = useProductContext();
+  // null until the viewer runs the report; then the request object. A new
+  // object on every Run, so running the same period again reloads it.
+  const [request, setRequest] = useState(null);
+  const projectKey = context && context.extension && context.extension.project ? context.extension.project.key : '';
+  const timeZone = context ? context.timezone : null;
+  // The default report (the current project, last full month) runs as soon
+  // as the page opens. Memoised, so the Report effect does not run again on
+  // every render.
+  // Only strings in the dependencies, so a new context object with the same
+  // values never starts the report again.
+  const ready = Boolean(context);
+  const today = todayIn(timeZone);
+  const defaults = useMemo(() => (ready ? formDefaults(projectKey, today) : null), [ready, projectKey, today]);
+  const defaultRequest = useMemo(() => {
+    const r = defaults ? requestFromForm(defaults) : null;
+    return r && r.request ? { ...r.request, timeZone } : null;
+  }, [defaults, timeZone]);
+
+  if (!context) return <Spinner label="Loading the report" />;
+  const shown = request || defaultRequest;
+  return (
+    <Stack space="space.300">
+      <Heading size="large">{PAGE_TITLE}</Heading>
+      <Controls defaults={defaults} months={monthOptions(today)} onRun={(r) => setRequest({ ...r, timeZone })} />
+      {shown ? <Report request={shown} /> : <Text color="color.text.subtle">Choose a project and a period, then run the report.</Text>}
+    </Stack>
+  );
+};
+
+ForgeReconciler.render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>
+);

@@ -90,6 +90,20 @@ const fixedNow = () => new Date('2026-11-01T09:00:00.000Z');
 // A fixed clock, so processComment's claim times never run out.
 const fixedClock = () => Date.parse('2026-11-01T09:00:00.000Z');
 
+// Property fields added AFTER #37 by changes that are not about settings.
+// The code before #37 never wrote them, so they are left out of the record
+// on both sides; everything else is still compared byte for byte.
+//   firstDetectedAt  when the first signal was found, set once (issue #46,
+//                    firstDetectedAtFor in src/processing/processIssue.js).
+export const LATER_PROPERTY_FIELDS = ['firstDetectedAt'];
+
+const withoutLaterFields = (property) => {
+  if (!property || typeof property !== 'object') return property ?? null;
+  const out = { ...property };
+  for (const field of LATER_PROPERTY_FIELDS) delete out[field];
+  return out;
+};
+
 /**
  * Build the snapshot.
  *
@@ -135,7 +149,7 @@ export const buildSnapshot = async ({ processIssue, processComment, buildView, b
       issue: {
         outcome: result.outcome,
         errors: (result.errors || []).length,
-        property,
+        property: withoutLaterFields(property),
         notes: issue.state.notes,
         calls: issue.state.calls,
         priority: issue.state.priority,
@@ -145,7 +159,7 @@ export const buildSnapshot = async ({ processIssue, processComment, buildView, b
       comment: {
         outcome: commentResult.outcome,
         errors: (commentResult.errors || []).length,
-        property: clean.state.property ?? null,
+        property: withoutLaterFields(clean.state.property),
         notes: clean.state.notes,
         calls: clean.state.calls,
         priority: clean.state.priority,

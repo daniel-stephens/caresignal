@@ -63,6 +63,8 @@ export const PROPERTY_KEY = 'caresignal';
 //   - on a PSR suggestion, `comment: true` when its quote is from a comment;
 //   - `history`: earlier decisions, kept when a comment re-opens a dismissed
 //     ticket.
+// Issue #46 (compliance report) added `firstDetectedAt`, when the first
+// signal was found, set once (see firstDetectedAtFor). No new version.
 // Every write goes through fitProperty (./propertySize.js), which keeps the
 // value well under Jira's 32 KB limit.
 export const PROPERTY_VERSION = 3;
@@ -559,6 +561,29 @@ export const writeProperty = async (requestJira, issueId, value) => {
 // ---------------------------------------------------------------------------
 
 /**
+ * The `firstDetectedAt` field for a property this run writes (issue #46), as
+ * an object to spread: { firstDetectedAt }, or {} for a ticket with no
+ * signal yet.
+ *
+ * Why: `detectedAt` is rewritten every time processIssue runs (a trigger
+ * retry, the panel's "Check this ticket"), so a time measured from it would
+ * shift after a re-run. `firstDetectedAt` is set once and never moved:
+ *   - already set: kept as it is;
+ *   - not set, but the stored property is already flagged (written before
+ *     #46): its `detectedAt`, the earliest time we still know;
+ *   - not set, and this run finds the first signal: this run's time.
+ * A later customer comment that brings the first signal sets it too (see
+ * mergeCommentIntoProperty in ./processComment.js).
+ */
+export const firstDetectedAtFor = (prior, flagged, detectedAt) => {
+  const isTime = (value) => typeof value === 'string' && value !== '';
+  if (prior && isTime(prior.firstDetectedAt)) return { firstDetectedAt: prior.firstDetectedAt };
+  if (!flagged) return {};
+  const earlier = prior && isTrue(prior.flagged) && isTime(prior.detectedAt) ? prior.detectedAt : null;
+  return { firstDetectedAt: earlier || detectedAt };
+};
+
+/**
  * Detect, store and act on one issue.
  *
  * @param {string|number} issueId  Issue id or key.
@@ -608,7 +633,9 @@ export const writeProperty = async (requestJira, issueId, value) => {
  *     llmStatus: "off" | "ok" | "failed" | "skipped",  // skipped: no time left
  *     llmError: string | null,          // short code when llmStatus is failed
  *     status: "pending" | "clear" | "confirmed" | "dismissed",
- *     detectedAt: ISO timestamp,
+ *     detectedAt: ISO timestamp,        // this run; rewritten on every run
+ *     firstDetectedAt?: ISO timestamp,  // first signal found; set once
+ *                                       // (issue #46, firstDetectedAtFor)
  *     priorityChecked: boolean,         // we made our one priority decision;
  *                                       // never evaluated again, so a later
  *                                       // manual lowering is respected
@@ -704,6 +731,7 @@ export const processIssue = async (issueId, options = {}) => {
   const flagged = signals.length > 0;
   const escalated = shouldEscalate(signals);
 
+  const detectedAt = now().toISOString();
   // A v1 property has no priorityChecked. If we raised the priority then, we
   // clearly checked it then.
   const property = {
@@ -737,7 +765,9 @@ export const processIssue = async (issueId, options = {}) => {
     llmStatus,
     llmError: detection.llmError || null,
     status: flagged ? 'pending' : 'clear',
-    detectedAt: now().toISOString(),
+    detectedAt,
+    // Set once, when the first signal is found (issue #46).
+    ...firstDetectedAtFor(prior, flagged, detectedAt),
     priorityChecked: prior.priorityChecked === true || prior.priorityRaised === true,
     priorityRaised: prior.priorityRaised === true,
     ...(prior.crisisPriorityChecked === true ? { crisisPriorityChecked: true } : {}),

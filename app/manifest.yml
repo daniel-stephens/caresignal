@@ -82,6 +82,30 @@ modules:
       edit:
         resource: dashboard
         render: native
+  # Compliance evidence report (issue #46): a period report for one project
+  # that a team lead can export as CSV for a regulator. Counts, durations
+  # and ticket keys only; see src/resolvers/report.js.
+  #
+  # Why jira:projectPage (Forge docs checked 1 Nov 2026): it adds a page to
+  # a project's navigation, and "For Jira Service Management, you can access
+  # the app within the Jira Service Management project in the left
+  # navigation". It supports UI Kit (`render: native`) and gives the page
+  # the project's key in its context, which is the report's default
+  # project. `projectType: service_desk` shows it in service projects only,
+  # the same display condition as the issue panel.
+  #
+  # Scopes: none added. The resolvers search, count and read comments as the
+  # viewer (`asUser()`) with read:jira-work. Runs on Atlassian: a UI Kit
+  # module with a Forge function resolver (no `remote`, no egress).
+  jira:projectPage:
+    - key: caresignal-compliance-report
+      title: CareSignal report
+      resource: report
+      render: native
+      resolver:
+        function: resolver
+      displayConditions:
+        projectType: service_desk
   # "CareSignal settings" (issue #37): the industry preset and the on/off
   # switches, for Jira admins. Jira lists admin pages under Jira settings >
   # Apps, which only Jira admins can open; the getSettings and saveSettings
@@ -356,6 +380,8 @@ resources:
     path: src/frontend/dashboard.jsx
   - key: admin
     path: src/frontend/admin.jsx
+  - key: report
+    path: src/frontend/report.jsx
   - key: preferences
     path: src/frontend/preferences.jsx
   - key: nudge

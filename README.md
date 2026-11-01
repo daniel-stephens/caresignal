@@ -88,6 +88,33 @@ It shows counts and ticket keys only: no quotes, no summaries, no customer names
 
 Note: Atlassian plans to deprecate `jira:dashboardGadget` by 17 May 2027 in favour of the new `dashboards:widget` module; the gadget will need to move to it before then.
 
+## Compliance evidence report
+
+The overview gadget answers "what needs attention now?". The **CareSignal report** answers "what can we show for last month?": a period report for one service project that a team lead or compliance lead can export as CSV and hand to a regulator, instead of sampling tickets by hand.
+
+**Opening and exporting it**
+
+1. Open the service project in Jira. In the project's left navigation, under **Apps**, click **CareSignal report** (a `jira:projectPage`, shown in service projects only).
+2. The report runs straight away for the current project and the **last full calendar month**. To change it, enter another **Project key**, choose **Calendar month** (the last 24 months) or **Custom range** (up to 12 months, both days included), and click **Run report**.
+3. Under **Export**, click the download button on each file: `caresignal-ES-2026-10-01-to-2026-10-31-summary.csv` (every figure, with what it covers) and `…-tickets.csv` (one row per flagged ticket read). If a browser blocks the download, **Show CSV text to copy** shows the same text to paste into a file.
+
+**What each figure means.** Every figure says what it covers. If a query fails, the figure shows "—" and the reason, never 0, and the rest still show.
+
+1. **Identified**: tickets created in the period, how many CareSignal checked, and how many it flagged (with the share of all tickets created), escalated (a medium or high signal) and crisis, in total and per category. A ticket with signals in two categories counts in both. These are Jira's approximate counts with the same JQL clauses as the gadget, so for the same tickets the two agree.
+2. **Response**: time from the ticket being created to its **first response**, meaning the first public comment by someone who is not the reporter, not a portal customer and not an app account (the comment author rules from "Later customer comments", the other way round). Internal notes, including CareSignal's own, never count. The median and the 90th percentile (nearest rank) are given for all escalated tickets and for escalated tickets in each category, next to a **baseline**: tickets in the same project and period that CareSignal checked and did not flag (`caresignalFlagged = "false"`). Tickets with no reply yet, and tickets whose comments could not be read, are counted in their own columns, never dropped.
+3. **Review**: pending, confirmed and dismissed counts, the dismiss rate, the median time from detection to the agent's decision, and how many decisions a later customer comment re-opened (from `history`). Detection is `firstDetectedAt` (below), or the latest re-open for a re-opened ticket.
+4. **Actions taken**: tickets whose priority CareSignal raised, internal notes added (the ticket's note and any comment notes), and Priority Services Register needs suggested, per need. PSR needs are shown only for presets with a register (energy, water). If an admin turned off *Raise the priority* or *Add an internal note*, the page says that only crisis tickets got that action.
+5. **How this supports the Consumer Duty**: short text tying each section to the FCA consumer support outcome (PRIN 2A.6), outcome monitoring (PRIN 2A.9), FG21/1's advice to compare outcomes for vulnerable customers with other customers (paragraphs 5.2 and 5.9), and, for the energy preset, Ofgem's Priority Services Register. It says the figures are evidence to support your own assessment; it never says "compliant". Sources are cited in `app/src/frontend/reportView.js`.
+6. **About this data**: who and what the report covers, the caps, what is not covered, and when it ran.
+
+**Data rules.** The report runs as the viewer (`asUser()`), so it covers only tickets they can browse, and says so. It reads CareSignal's `caresignal` issue property and the tickets' comments, and shows counts, durations, dates, ticket keys and CareSignal's own words only: no quotes, summaries, names, account ids or comment text, in the page or the CSV. The code copies allow-listed fields only (`app/src/report/figures.js`), and a test checks that none of that text can reach the page or the files. Periods are whole days in the viewer's Jira time zone (Jira reads JQL dates such as `created >= "2026-10-01" AND created < "2026-11-01"` in the user's profile time zone); the page names the zone. Tickets are counted by the day they were created. All data access is in one module (`app/src/report/source.js`), so the planned audit trail can replace it.
+
+**First detection time.** `detectedAt` in the property is rewritten every time CareSignal checks a ticket again (a trigger retry, **Check this ticket**). The report needs a time that does not move, so CareSignal now also stores `firstDetectedAt`: when the first signal was found, by the ticket or by a later comment, set once and never changed. Tickets flagged before this change use their stored `detectedAt` (the last check), so their time to decision may be too short; the report counts them and says so.
+
+**Limits.** A Forge function stops after 25 seconds, so the report reads at most **200 flagged tickets** and **200 baseline tickets** (oldest first), up to 300 comments per ticket, 8 tickets at a time, and starts no new ticket after 12 seconds. The main figures and the baseline are two separate resolver calls. When a cap or the time limit is reached, the page and the summary CSV say so; tickets not reached count as "not checked". A 429 is retried once, like the gadget. Not covered: tickets created before CareSignal was installed (compare *Tickets created* with *Checked by CareSignal*), deleted tickets, and deleted comments (if the first reply was deleted, the next one counts). An edited reply counts from when it was first posted.
+
+**Scopes.** None added. Counts, searches and `GET /rest/api/3/issue/{key}/comment` all need only `read:jira-work`. The page is UI Kit with a Forge function resolver, so the app stays eligible for Runs on Atlassian.
+
 ## Settings and industry presets
 
 A Jira admin controls CareSignal from **Jira settings > Apps > CareSignal settings**. No developer is needed. Only Jira admins see the page. Its resolvers also check the **Administer Jira** permission as the signed-in user (`GET /rest/api/3/mypermissions?permissions=ADMINISTER`) before they read or write anything.

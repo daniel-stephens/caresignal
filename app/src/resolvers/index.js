@@ -16,6 +16,7 @@ import { createHistoryResolver } from './history.js';
 import { createDashboardResolver, createDashboardMedianResolver } from './dashboard.js';
 import { kvs as forgeKvs } from '@forge/kvs';
 import { createSettingsResolvers } from './settings.js';
+import { createReportResolvers } from './report.js';
 import { loadSettings as loadStoredSettings } from '../settings/store.js';
 import { createPortalResolvers, createCustomerPreferencesResolver } from './preferences.js';
 
@@ -86,6 +87,15 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
     'getDashboardMedian',
     createDashboardMedianResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console })
   );
+  // The compliance evidence report page (issue #46): as the signed-in user,
+  // like the gadget; the settings are read as the app. See ./report.js.
+  const report = createReportResolvers({
+    requestJira: deps.requestJira || userRequester(),
+    loadSettings,
+    logger: deps.logger || console,
+  });
+  resolver.define('getReport', report.getReport);
+  resolver.define('getReportBaseline', report.getReportBaseline);
   // The "CareSignal settings" admin page (issue #37). Both check, as the
   // signed-in user, that they are a Jira admin; see ./settings.js.
   const settings = createSettingsResolvers({
