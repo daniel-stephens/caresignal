@@ -318,10 +318,14 @@ const APOSTROPHES = /[‘’‚‛′ʼ`´]/g;
 const normalise = (text) => text.replace(APOSTROPHES, "'");
 
 // Every quote of one signal, description quotes first, each with a flag
-// saying whether it came from the ticket summary.
+// saying whether it came from the ticket summary or from a later customer
+// comment (issue #27; `commentEvidence` is [{ commentId, text }]).
 const quotesOf = (signal) => [
   ...(Array.isArray(signal.evidence) ? signal.evidence : []).map((text) => ({ text, summary: false })),
   ...(Array.isArray(signal.subjectEvidence) ? signal.subjectEvidence : []).map((text) => ({ text, summary: true })),
+  ...(Array.isArray(signal.commentEvidence) ? signal.commentEvidence : [])
+    .filter((e) => e && typeof e === 'object')
+    .map((e) => ({ text: e.text, summary: false, comment: true })),
 ];
 
 // Does this quote suggest this need?
@@ -335,11 +339,12 @@ const matches = (need, quote) => {
  * Suggest PSR needs from detected signals.
  *
  * @param {Array} signals  Signals as stored on the issue (rules, LLM or both).
- * @returns {Array} [{ id, need, why, summary? }] in the order of PSR_NEEDS,
- *   at most MAX_PSR, one per need. `why` is the quote (from the signal's
- *   evidence) that suggested it. `summary: true` marks a quote from the
- *   ticket summary, shown as Summary: "...". No `code` is set (see the top of
- *   this file).
+ * @returns {Array} [{ id, need, why, summary?, comment? }] in the order of
+ *   PSR_NEEDS, at most MAX_PSR, one per need. `why` is the quote (from the
+ *   signal's evidence) that suggested it. `summary: true` marks a quote from
+ *   the ticket summary, shown as Summary: "...". `comment: true` marks a quote
+ *   from a later customer comment. No `code` is set (see the top of this
+ *   file).
  *
  * Signals without evidence (such as a blocked AI check on its own) add
  * nothing, and unknown input gives an empty list.
@@ -360,7 +365,13 @@ export const suggestPsr = (signals) => {
       if (found) break;
     }
     if (found) {
-      suggestions.push({ id: need.id, need: need.need, why: found.text, ...(found.summary ? { summary: true } : {}) });
+      suggestions.push({
+        id: need.id,
+        need: need.need,
+        why: found.text,
+        ...(found.summary ? { summary: true } : {}),
+        ...(found.comment ? { comment: true } : {}),
+      });
     }
     if (suggestions.length >= MAX_PSR) break;
   }
@@ -397,6 +408,7 @@ export const cleanPsr = (psr) => {
       ...(typeof p.code === 'string' && p.code ? { code: p.code } : {}),
       why: capWhy(p.why),
       ...(p.summary === true ? { summary: true } : {}),
+      ...(p.comment === true ? { comment: true } : {}),
     }));
 };
 
@@ -429,7 +441,7 @@ export const psrSummaryText = (psr) => {
     'Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):',
     ...list.map(
       (p) =>
-        `- ${oneLine(p.need)}${p.code ? ` (${oneLine(p.code)})` : ''}: customer wrote ${p.summary ? 'in the summary ' : ''}"${innerQuote(p.why)}"`
+        `- ${oneLine(p.need)}${p.code ? ` (${oneLine(p.code)})` : ''}: customer wrote ${p.summary ? 'in the summary ' : p.comment ? 'in a later comment ' : ''}"${innerQuote(p.why)}"`
     ),
     'Consent: confirm with the customer before registering. Only register the needs they agree to.',
   ].join('\n');

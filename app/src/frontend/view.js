@@ -18,7 +18,22 @@ export {
   MODERATED_LABEL,
   crisisBanner,
 } from '../shared/status.js';
-import { MODERATED_TEXT, MODERATED_LABEL, SUBJECT_PREFIX, isModerated, isModerationOnly, isRealCrisis, signalTitle } from '../shared/status.js';
+import {
+  MODERATED_TEXT,
+  MODERATED_LABEL,
+  SUBJECT_PREFIX,
+  COMMENT_PREFIX,
+  FROM_COMMENT_TEXT,
+  RAISED_BY_COMMENT_TEXT,
+  isFromComment,
+  isRaisedByComment,
+  isModerated,
+  isModerationOnly,
+  isRealCrisis,
+  signalTitle,
+} from '../shared/status.js';
+
+export { COMMENT_PREFIX, FROM_COMMENT_TEXT, RAISED_BY_COMMENT_TEXT };
 
 export const FOOTER_TEXT =
   'CareSignal highlights signals for a trained person to review; it does not make decisions about customers.';
@@ -47,6 +62,13 @@ export const NO_EVIDENCE_TEXT = 'No quoted text was stored for this signal.';
  *   evidence         the description quotes to show;
  *   subjectEvidence  quotes found only in the ticket summary, shown after the
  *                    others as `Summary: "..."` (subjectPrefix is "Summary");
+ *   commentEvidence  quotes from later customer comments (issue #27), shown
+ *                    as `From a comment: "..."` (commentPrefix);
+ *   fromComment      true to show a "from a comment" tag: a later comment
+ *                    added this category or its crisis flag;
+ *   raisedByComment  true to show a "raised by a comment" tag instead: the
+ *                    category was in the ticket and a comment only raised
+ *                    its confidence;
  *   note             an extra line (MODERATED_TEXT for a blocked AI check), or null;
  *   emptyText        shown when there are no quotes and no note, or null.
  *
@@ -59,6 +81,11 @@ export const NO_EVIDENCE_TEXT = 'No quoted text was stored for this signal.';
 export const signalDisplay = (signal) => {
   const evidence = Array.isArray(signal && signal.evidence) ? signal.evidence : [];
   const subjectEvidence = Array.isArray(signal && signal.subjectEvidence) ? signal.subjectEvidence : [];
+  const commentEvidence = (Array.isArray(signal && signal.commentEvidence) ? signal.commentEvidence : [])
+    .map((e) => (e && typeof e.text === 'string' ? e.text : ''))
+    .filter(Boolean);
+  const fromComment = isFromComment(signal);
+  const raisedByComment = isRaisedByComment(signal);
   if (isModerationOnly(signal)) {
     return {
       title: MODERATED_LABEL,
@@ -67,6 +94,10 @@ export const signalDisplay = (signal) => {
       evidence: [],
       subjectEvidence: [],
       subjectPrefix: SUBJECT_PREFIX,
+      commentEvidence: [],
+      commentPrefix: COMMENT_PREFIX,
+      fromComment,
+      raisedByComment,
       note: MODERATED_TEXT,
       emptyText: null,
     };
@@ -81,8 +112,15 @@ export const signalDisplay = (signal) => {
     evidence,
     subjectEvidence,
     subjectPrefix: SUBJECT_PREFIX,
+    commentEvidence,
+    commentPrefix: COMMENT_PREFIX,
+    fromComment,
+    raisedByComment,
     note,
-    emptyText: evidence.length === 0 && subjectEvidence.length === 0 && !note ? NO_EVIDENCE_TEXT : null,
+    emptyText:
+      evidence.length === 0 && subjectEvidence.length === 0 && commentEvidence.length === 0 && !note
+        ? NO_EVIDENCE_TEXT
+        : null,
   };
 };
 
@@ -172,7 +210,8 @@ export const PSR_COPY_HELP =
 
 /**
  * The PSR suggestions to show, from a panel view: [{ key, need, why, prefix }]
- * where `prefix` is "Summary" for a quote from the ticket summary, or null.
+ * where `prefix` is "Summary" for a quote from the ticket summary, "From a
+ * comment" for a quote from a later customer comment, or null.
  * Returns [] when there are none (older views have no `psr` at all), and
  * when the ticket was dismissed (the resolver already sends none then; this
  * is a second guard).
@@ -184,7 +223,7 @@ export const psrDisplay = (view) =>
       key: `${p.id || 'psr'}-${i}`,
       need: p.need,
       why: typeof p.why === 'string' ? p.why : '',
-      prefix: p.summary === true ? SUBJECT_PREFIX : null,
+      prefix: p.summary === true ? SUBJECT_PREFIX : p.comment === true ? COMMENT_PREFIX : null,
     }));
 
 export const REPLY_HELP =

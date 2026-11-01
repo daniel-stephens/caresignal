@@ -43,6 +43,16 @@ When the evidence quotes match a Priority Services Register (PSR) need (for exam
 
 Matching is deterministic (keyword patterns in `app/src/detection/psr.js`, no LLM call). CareSignal never registers anyone. Needs are shown by description only. Industry code numbers are left out because we could not confirm them from two published sources that agree.
 
+## Later customer comments
+
+Customers often explain their situation in a reply, not in the first message. CareSignal also checks **public comments from the customer side**: the reporter, or a portal customer. Internal comments, agent replies (any licensed account that is not the reporter), app comments and CareSignal's own notes are skipped. Each comment goes through the same detection as a new ticket. What it finds is merged into the `caresignal` property by category: the higher confidence wins, and a crisis from any source stays on. Each comment quote is stored once, with its comment id. The panel marks a signal "from a comment" when a comment added the category or its crisis flag, and "raised by a comment" when the category was already in the ticket and a comment only raised its confidence. The status lozenge counts only the first kind, and says "Crisis · from a comment" only when every crisis flag came from a comment.
+
+A comment raises the priority and adds an internal note (which quotes the comment) only when it adds a new category, takes the ticket over the escalation threshold, or adds a crisis. A dismissed ticket goes back to pending when a comment brings a new or raised medium or high signal, or a crisis; the earlier decision is kept in `history`, and an internal note says the ticket was re-opened by a later comment and quotes it. A confirmed ticket stays confirmed. If the note cannot be posted for a reason that would not change on a retry (for example HTTP 400 or 403), CareSignal does not try again for that comment.
+
+Limits: at most 20 comments **with signals** are recorded per ticket. A comment with no signals ("thanks", "any update?") only has its id remembered (up to 100), does not count toward the 20, and does not make an agent's open panel go stale. Only the first 10,000 characters of a comment are read, and an edited comment is not checked again. The stored property is trimmed before every write (oldest no-signal ids, older history, finished comment records, then comment quotes) so it stays well under Jira's 32 KB limit; the ticket's own signals, quotes and decision are never trimmed.
+
+**Automation rules that comment as the customer.** An Automation for Jira rule whose actor is "User who triggered the event" posts its comments as that user. When the customer triggered the rule, CareSignal sees a public comment from the customer side and checks it. If the rule repeats the customer's words (for example `{{comment.body}}`), the same text is checked twice. This is harmless, because the merge is idempotent and nothing is counted twice, but it uses a detection call. To avoid it, set the rule's actor to "Automation for Jira" (an app account, which CareSignal skips) or make the comment internal.
+
 ## LLM settings
 
 Detection uses the phrase rules plus a Forge LLM (Atlassian-hosted Claude). Two Forge environment variables control it:

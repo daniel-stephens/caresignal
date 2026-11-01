@@ -1,0 +1,80 @@
+// Forge trigger handler for `avi:jira:commented:issue` (see manifest.yml):
+// checks later customer comments for vulnerability signals (issue #27).
+//
+// Like the issue-created trigger (./trigger.js), it runs without a user, so
+// every Jira call goes through `asApp()`. The work lives in
+// processing/processComment.js; this file only reads the event, filters out
+// what is clearly not a customer comment, and turns the result into a log
+// line and, when needed, a retry request.
+//
+// Forge docs (checked Nov 1, 2026): the event is sent when a comment is
+// created OR edited, needs read:jira-work, and carries `selfGenerated`
+// (true when this app caused it). The manifest also sets
+// `filter.ignoreSelf: true`, so Forge drops our own events before the
+// function runs; the handler checks `selfGenerated` as well, in case the
+// filter is not applied.
+
+import { processComment as defaultProcessComment, preFilterEvent } from './processing/processComment.js';
+import { isTransientStatus } from './processing/processIssue.js';
+import { appRequester, llmEnabled, retryLater } from './trigger.js';
+
+// How long to wait when the ticket has no CareSignal property yet (the
+// issue-created trigger is still running), and how many times. Forge allows
+// at most four retries of one event.
+export const NOT_CHECKED_RETRY_AFTER = 60;
+export const MAX_NOT_CHECKED_RETRIES = 3;
+
+/**
+ * Build the handler. Dependencies can be swapped in tests.
+ */
+export const createCommentHandler =
+  ({ processComment = defaultProcessComment, requestJira = appRequester, logger = console, llm = llmEnabled() } = {}) =>
+  async (event) => {
+    const skip = preFilterEvent(event);
+    if (skip) {
+      // Only our own short reason code, never comment text.
+      logger.log(`CareSignal: comment event skipped (${skip})`);
+      return undefined;
+    }
+    const issueId = event.issue.id;
+    const commentId = String(event.comment.id);
+    const retryCount = (event.retryContext && event.retryContext.retryCount) || 0;
+    const attempt = retryCount ? ` retry=${retryCount}` : '';
+
+    let result;
+    try {
+      result = await processComment(issueId, commentId, { requestJira, logger, llm });
+    } catch (error) {
+      if (isTransientStatus(error.status)) {
+        logger.warn(`CareSignal: comment ${commentId} on ${issueId} hit HTTP ${error.status}${attempt}; asking Forge to retry`);
+        return retryLater(error.retryAfter);
+      }
+      logger.error(`CareSignal: failed to check comment ${commentId} on ${issueId}${attempt}: HTTP ${error.status || 'n/a'}`);
+      return undefined;
+    }
+
+    // Yes/no flags and counts only: never categories, evidence or text.
+    const errors = result.errors || [];
+    logger.log(
+      `CareSignal: comment ${commentId} on ${issueId} ${result.outcome}${attempt}` +
+        (result.reason ? ` (${result.reason})` : '') +
+        (result.outcome === 'stored'
+          ? ` changes=${(result.changes || []).length} escalated=${result.escalated === true} reopened=${result.reopened === true}`
+          : '') +
+        (errors.length ? ` errors=${errors.length}` : '')
+    );
+
+    if (result.outcome === 'deferred') {
+      // A ticket created before CareSignal was installed never gets a
+      // property from the trigger; after a few tries we stop. The agent can
+      // use "Check this ticket" in the panel.
+      return retryCount < MAX_NOT_CHECKED_RETRIES ? retryLater(NOT_CHECKED_RETRY_AFTER) : undefined;
+    }
+    if (result.outcome === 'busy') return retryLater(result.retryAfter);
+    const transient = errors.find((e) => e.transient);
+    if (transient) return retryLater(transient.retryAfter);
+    return undefined;
+  };
+
+// The LLM flag is read on each event, like the issue-created trigger.
+export const handler = (event) => createCommentHandler({ llm: llmEnabled() })(event);

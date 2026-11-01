@@ -43,6 +43,8 @@ import {
   PSR_COPY_TITLE,
   PSR_COPY_HELP,
   psrDisplay,
+  FROM_COMMENT_TEXT,
+  RAISED_BY_COMMENT_TEXT,
 } from './view.js';
 
 // Links the "Suggested reply" heading to the text area, so a screen reader
@@ -77,6 +79,10 @@ const SignalItem = ({ signal }) => {
         <Strong>{shown.title}</Strong>
         {shown.confidence ? <Lozenge appearance={shown.confidence.appearance}>{shown.confidence.text}</Lozenge> : null}
         {shown.crisis ? <Lozenge appearance="removed" isBold>{CRISIS_TITLE}</Lozenge> : null}
+        {/* A later customer comment added this signal or its crisis flag
+            (issue #27), or only raised the confidence of a ticket signal. */}
+        {shown.fromComment ? <Lozenge appearance="new">{FROM_COMMENT_TEXT}</Lozenge> : null}
+        {shown.raisedByComment ? <Lozenge appearance="default">{RAISED_BY_COMMENT_TEXT}</Lozenge> : null}
       </Inline>
       {shown.evidence.map((quote, i) => (
         <Text key={i}>
@@ -87,6 +93,12 @@ const SignalItem = ({ signal }) => {
       {shown.subjectEvidence.map((quote, i) => (
         <Text key={`subject-${i}`}>
           {shown.subjectPrefix}: <Em>“{quote}”</Em>
+        </Text>
+      ))}
+      {/* A quote from a later customer comment. */}
+      {shown.commentEvidence.map((quote, i) => (
+        <Text key={`comment-${i}`}>
+          {shown.commentPrefix}: <Em>“{quote}”</Em>
         </Text>
       ))}
       {shown.note ? <Text>{shown.note}</Text> : null}

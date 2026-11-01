@@ -32,7 +32,9 @@ const tag = (signal, source) => ({
 // The merged signal keeps `reason: "moderated"` only when its crisis flag
 // comes from the blocked AI check alone. If the other side found a crisis in
 // the ticket text itself, that real crisis wins and the reason is dropped.
-const mergedReason = (rule, llm) => {
+// Exported for the comment merge (./commentMerge.js), which applies the same
+// rule when a comment signal meets a stored one.
+export const mergedReason = (rule, llm) => {
   const moderated = [rule, llm].find(isModerated);
   if (!moderated) return {};
   const other = moderated === rule ? llm : rule;
@@ -73,8 +75,16 @@ export const combineSignals = (ruleSignals, llmSignals) => {
     merged[signal.category] = merged[signal.category] ? mergePair(merged[signal.category], llm) : llm;
   }
 
+  return sortSignals(Object.values(merged));
+};
+
+/**
+ * Highest confidence first, then in the order of CATEGORIES. Returns a new
+ * list. Also used by the comment merge, so a merged list has the same order.
+ */
+export const sortSignals = (signals) => {
   const categoryOrder = Object.keys(CATEGORIES);
-  return Object.values(merged).sort(
+  return [...signals].sort(
     (a, b) => rank(b.confidence) - rank(a.confidence) || categoryOrder.indexOf(a.category) - categoryOrder.indexOf(b.category)
   );
 };
