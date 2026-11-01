@@ -200,6 +200,38 @@ describe('settings schema', () => {
     assert.equal(JSON.stringify(entry).includes('Highest'), false);
   });
 
+  test('changedFields: the unset default and the same site priority by id are no change (issue #48)', () => {
+    const resolved = settingsWith({ targetPriority: { id: '2', name: 'High' } });
+    assert.deepEqual(changedFields(DEFAULT_SETTINGS, resolved), []);
+    assert.deepEqual(changedFields(resolved, DEFAULT_SETTINGS), []);
+    assert.deepEqual(changedFields(DEFAULT_SETTINGS, settingsWith({ targetPriority: { id: null, name: 'high' } })), []);
+    // Still a change: a different name, or a different id.
+    assert.deepEqual(changedFields(DEFAULT_SETTINGS, settingsWith({ targetPriority: { id: '1', name: 'Highest' } })), ['targetPriority']);
+    assert.deepEqual(changedFields(resolved, settingsWith({ targetPriority: { id: '7', name: 'High' } })), ['targetPriority']);
+  });
+
+  test('first save from the form: only the preset is logged (issue #48)', async () => {
+    const kvs = fakeKvs();
+    const priorities = [
+      { id: '1', name: 'Highest' },
+      { id: '2', name: 'High' },
+      { id: '3', name: 'Medium' },
+    ];
+    // What the admin page does: load the defaults, change only the preset.
+    const values = { ...formDefaults(DEFAULT_SETTINGS, priorities), preset: { value: 'water', label: 'Water (UK)' } };
+    const input = settingsFromForm(values, DEFAULT_SETTINGS, priorities);
+    assert.deepEqual(input.targetPriority, { id: '2', name: 'High' });
+    const result = await saveSettings({ kvs, logger: quiet(), input, revision: 0, accountId: 'acc-1', now: NOW });
+    assert.equal(result.ok, true);
+    assert.deepEqual(kvs.data[AUDIT_KEY][0].fields, ['preset']);
+    assert.deepEqual(kvs.data[AUDIT_KEY][0].changes, [{ field: 'preset', from: 'energy', to: 'water' }]);
+    // Saving the untouched form on a fresh site is no change at all.
+    const fresh = fakeKvs();
+    const same = settingsFromForm(formDefaults(DEFAULT_SETTINGS, priorities), DEFAULT_SETTINGS, priorities);
+    const none = await saveSettings({ kvs: fresh, logger: quiet(), input: same, revision: 0, accountId: 'acc-1', now: NOW });
+    assert.equal(none.unchanged, true);
+  });
+
   test('the log keeps the newest MAX_AUDIT entries and drops values of text fields', () => {
     let log = [];
     for (let i = 0; i < 25; i += 1) log = appendAudit(log, { at: `t${i}`, by: 'a', fields: ['addNote'], changes: [] });
