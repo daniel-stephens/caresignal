@@ -133,8 +133,17 @@ export const runPool = async (items, limit, work, { stop = () => false, skipped 
  * @param {number} [deps.deadline]  Clock time (ms) after which no new Jira
  *   call is started; the resolver sets it from its own start. No deadline
  *   by default.
+ * @param {string} [deps.source]  The caller's name in log lines: "report"
+ *   by default; the response-times action (issue #54) passes "Rovo" or "MCP".
  */
-export const createReportSource = ({ requestJira, logger = console, sleep, clock = defaultClock, deadline = Infinity } = {}) => {
+export const createReportSource = ({
+  requestJira,
+  logger = console,
+  sleep,
+  clock = defaultClock,
+  deadline = Infinity,
+  source = 'report',
+} = {}) => {
   const passed = () => clock() >= deadline;
   // Set once anything was cut short by the deadline, so the page can say so.
   let reached = false;
@@ -145,7 +154,7 @@ export const createReportSource = ({ requestJira, logger = console, sleep, clock
     requestJira,
     logger,
     ...(sleep ? { sleep } : {}),
-    source: 'report',
+    source,
     // A skipped retry (a count, a search page or a comment page) is cut
     // short by the deadline too; a count then shows "—".
     retryAllowed: (waitMs) => {

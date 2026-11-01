@@ -160,13 +160,16 @@ Team leads and vulnerability champions can ask the **CareSignal Insights** Rovo 
 - "How many escalated tickets are waiting for review, and which is the oldest?"
 - "What is the dismiss rate in ES this quarter?"
 
-**What it answers.** The agent has three actions and answers only from them:
+**What it answers.** The agent has four actions and answers only from them:
 
 | Action | Gives |
 |---|---|
 | `get-overview` | flagged, escalated and crisis counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate |
 | `get-category-stats` | for one category (`medical`, `bereavement`, `financial`, `disability`, `abuse`, `scams`): flagged tickets and the median time to decision |
 | `get-review-backlog` | escalated tickets still pending review, and the oldest one's key and age (tickets created in the last 12 months, like the gadget) |
+| `get-response-times` | time to first response, median and 90th percentile, for escalated tickets (all, or one category) against the baseline of unflagged tickets on the same dates, with the tickets with no reply yet and not checked |
+
+For the demo question, "How many bereavement cases did we receive this month, and how fast did we respond?", the agent calls `get-category-stats` for the count and `get-response-times` for the response, and answers both. The time to decision is a separate figure and is never given as the response time.
 
 Each answer says which project and period the figures cover. With no project, the figures cover every service desk project you can see. A figure whose query failed comes back as "couldn't get this figure", never as a number, and the agent says so.
 
@@ -180,11 +183,15 @@ Each answer says which project and period the figures cover. With no project, th
 
 So "last month" is the last 30 days, not the previous calendar month, and the answer says so. Other periods ("today", "this year", a date range) are refused with the periods CareSignal can count, never guessed. The full list of phrases is `PERIOD_PHRASES` in `app/src/rovo/insights.js`.
 
-**What it can't answer.** The agent has no time to first response or any reply time; asked "how fast did we respond", it gives the median time to decision (ticket created to the agent's Confirm or Dismiss, decided tickets only) and points to the compliance evidence report, which has time to first response against a baseline of unflagged tickets. It has no outcomes, resolution times or per-agent figures, and no audit trail of decisions over time (planned for later).
+**Time to first response.** `get-response-times` gives the compliance evidence report's figures, from the report's own code (`app/src/report/`): the same first-response rules (the first public comment by someone who is not the reporter, a portal customer or an app), the same sample (the oldest 200 flagged tickets of the period, then the escalated ones among them), and the same baseline (up to 200 tickets CareSignal checked and did not flag, created on the dates the escalated tickets read cover, widened by a day each side in UTC because Jira reads dates in your time zone). Durations use the report page's words ("2 h 0 min"). Two differences, because it is one action: the period is the last 7, 30 or 90 days, not calendar dates, and the project is optional. So for the same tickets the figures match the report page; for the same range, run the report on dates that match the last 30 days. The answer lists in `limits` anything that was capped or cut short.
+
+Time limit: the Forge invocation limits give `action` modules (Rovo actions and MCP tools) 55 seconds, but nothing documents how long Rovo chat waits, so the action stops starting new Jira calls 11 seconds after it starts for the escalated tickets and 20 seconds after it starts for the baseline, inside the 25 seconds the report's resolvers have. Tickets not reached count as "not checked", and the answer says so.
+
+**What it can't answer.** No outcomes, resolution times or per-agent figures, and no audit trail of decisions over time (planned for later).
 
 **Data rules.** The same as the gadget. The actions run as the person asking (`asUser()`), so Jira only counts tickets they can browse, and a project they can't see gets "not found, or you can't see it" and no figures. Answers hold counts, ticket keys and durations only: no quotes, summaries, customer names or comment text. Asked about a specific customer or what a ticket says, the agent declines and points to the CareSignal panel on the ticket.
 
-**How it works.** The `rovo:agent` module and three `action` modules are in `app/manifest.yml`; each action has its own Forge function in `app/src/rovo/`, because the Forge docs do not say whether a function is told which action called it. The actions reuse the gadget's code: `get-overview` calls the gadget's `getDashboard` resolver, and the other two use its query builders and query functions (`createDashboardQueries` in `app/src/resolvers/dashboard.js`), with the same retry on HTTP 429. The category median adds the category's clause to the gadget's decided-ticket JQL. The actions are read-only (`actionVerb: GET`), need only `read:jira-work`, and add no scope; they run on Forge functions, so the app stays eligible for Runs on Atlassian. Rovo must be enabled on the site.
+**How it works.** The `rovo:agent` module and four `action` modules are in `app/manifest.yml`; each action has its own Forge function in `app/src/rovo/`, because the Forge docs do not say whether a function is told which action called it. The actions reuse the gadget's code: `get-overview` calls the gadget's `getDashboard` resolver, and `get-category-stats` and `get-review-backlog` use its query builders and query functions (`createDashboardQueries` in `app/src/resolvers/dashboard.js`), with the same retry on HTTP 429. The category median adds the category's clause to the gadget's decided-ticket JQL. `get-response-times` reuses the compliance report's data source and figures (`app/src/report/source.js`, `figures.js` and `responses.js`, which the report's resolvers also use), and reads comments with `GET /rest/api/3/issue/{key}/comment`, like the report. The actions are read-only (`actionVerb: GET`), need only `read:jira-work`, and add no scope; they run on Forge functions, so the app stays eligible for Runs on Atlassian. Rovo must be enabled on the site.
 
 ## MCP tools
 
@@ -195,8 +202,9 @@ The same figures are also available as **MCP tools**, so a team lead can ask fro
 | `caresignal_overview` | `period` (7, 30 or 90; default 30), `projectKey` (optional) | flagged, escalated and crisis counts, flagged per category, review status and dismiss rate (`get-overview`) |
 | `caresignal_category_stats` | `category` (required: `medical`, `bereavement`, `financial`, `disability`, `abuse` or `scams`), `period`, `projectKey` | flagged count and median time to decision for one category (`get-category-stats`) |
 | `caresignal_review_backlog` | `projectKey` (optional) | escalated tickets waiting for review, and the oldest one's key and age; tickets created in the last 12 months (`get-review-backlog`) |
+| `caresignal_response_times` | `category` (optional, one of the six), `period`, `projectKey` | time to first response, median and p90, for escalated tickets against the unflagged baseline on the same dates, with counts of no reply yet and not checked, and any caps or time-outs in `limits` (`get-response-times`) |
 
-`period` is a number of days counted back from now (tickets **created** in that period): 7, 30 or 90 (as a number), default 30. `projectKey` is a Jira project key such as `ES` (an uppercase letter, then uppercase letters, digits or `_`), not a project name; leave it out for every service desk project you can see. Each tool returns JSON text: `{ ok, scope, figures, notes }`, or `{ ok: false, error, message }` for a bad input or a project you can't see. All three are read-only; no tool changes a ticket.
+`period` is a number of days counted back from now (tickets **created** in that period): 7, 30 or 90 (as a number), default 30. `projectKey` is a Jira project key such as `ES` (an uppercase letter, then uppercase letters, digits or `_`), not a project name; leave it out for every service desk project you can see. Each tool returns JSON text: `{ ok, scope, figures, notes }` (`caresignal_response_times` adds `sample` and `limits`), or `{ ok: false, error, message }` for a bad input or a project you can't see. All four are read-only; no tool changes a ticket.
 
 **Connecting a client** (as the Forge docs describe it; third-party clients are Preview):
 
@@ -210,7 +218,7 @@ Atlassian notes a known issue: from a third-party client, a tool that runs as th
 
 **Data rules.** The same as the gadget and the Rovo agent. Each tool runs as the person calling it (`asUser()`), so Jira only counts tickets they can browse, and a project they can't see gets "not found, or you can't see it" and no figures. Outputs hold counts, ticket keys and durations only: no quotes, summaries, customer names or comment text. A figure whose query failed is "couldn't get this figure", never 0, and every answer has a `scope` saying which project and period it covers.
 
-**How it works.** The `rovo:mcp` module in `app/manifest.yml` lists three `action` modules (`caresignal_*`), each with its own Forge function. `app/src/rovo/mcp.js` wraps the Rovo agent's code in `app/src/rovo/insights.js`, so a tool and the matching agent action give the same answer for the same input (checked in `app/test/mcp.test.mjs`); the only difference is that a tool returns the answer as JSON text. The tools have their own actions, with descriptions and inputs written for any client's model, so the CareSignal Insights agent and its actions are unchanged. They need only `read:jira-work` and add no scope, and run on Forge functions, so the app stays eligible for Runs on Atlassian.
+**How it works.** The `rovo:mcp` module in `app/manifest.yml` lists four `action` modules (`caresignal_*`), each with its own Forge function. `app/src/rovo/mcp.js` wraps the Rovo agent's code in `app/src/rovo/insights.js`, so a tool and the matching agent action give the same answer for the same input (checked in `app/test/mcp.test.mjs`); the only difference is that a tool returns the answer as JSON text. The tools have their own actions, with descriptions and inputs written for any client's model, so the CareSignal Insights agent and its actions are unchanged. They need only `read:jira-work` and add no scope, and run on Forge functions, so the app stays eligible for Runs on Atlassian.
 
 ## My support preferences (customer portal)
 

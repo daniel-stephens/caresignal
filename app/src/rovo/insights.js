@@ -12,7 +12,13 @@
 //                       from ticket created to the agent's decision;
 //   get-review-backlog  escalated tickets still pending review, and the
 //                       oldest one's key and age (tickets created in the last
-//                       12 months, the same window as the gadget).
+//                       12 months, the same window as the gadget);
+//   get-response-times  time to first response (median and 90th percentile)
+//                       for escalated tickets, optionally in one category,
+//                       against the baseline of unflagged tickets on the
+//                       same dates (issue #54). Same rules and code as the
+//                       compliance evidence report; see "Response times"
+//                       below.
 //
 // Same figures as the gadget. Nothing here builds JQL or talks to Jira on
 // its own: get-overview calls the gadget's own getDashboard resolver, and the
@@ -36,8 +42,13 @@
 // UNAVAILABLE ("couldn't get this figure"), so the agent cannot mistake it
 // for 0. Every other figure is still returned.
 
-import { createDashboardResolver, createDashboardQueries, countQueries, CATEGORY_KEYS } from '../resolvers/dashboard.js';
+import { createDashboardResolver, createDashboardQueries, countQueries, scopeJql, CATEGORY_KEYS } from '../resolvers/dashboard.js';
 import { CATEGORIES } from '../detection/rules.js';
+import { createReportSource, FLAGGED_CAP, BASELINE_CAP } from '../report/source.js';
+import { escalatedResponseFigures } from '../report/figures.js';
+import { readFlaggedFacts, readBaselineFigures } from '../report/responses.js';
+import { escalatedSpan } from '../resolvers/report.js';
+import { addDays, checkPeriod, dateSpan, minutesWords, periodJql, subPeriod, todayIn } from '../shared/report.js';
 import {
   PERIODS,
   DEFAULT_PERIOD,
@@ -56,6 +67,10 @@ export const COUNTS_NOTE =
   'Counts are approximate and include only tickets the person asking can see. A ticket counts in a period when it was created in that period.';
 export const MEDIAN_NOTE =
   "The median time to decision runs from the ticket being created to an agent's Confirm or Dismiss in CareSignal, for decided tickets only (at most the 200 most recent). Tickets still pending are not in it. CareSignal does not track time to first response.";
+export const RESPONSE_NOTE =
+  "Time to first response runs from the ticket being created to the first public comment by someone who is not the reporter, not a portal customer and not an app. Internal notes, including CareSignal's own, never count. The median and the 90th percentile cover tickets with a response only; tickets with no reply yet and tickets not checked are counted apart. These are the rules of the CareSignal report page. The time to decision (Confirm or Dismiss) is a different figure.";
+export const BASELINE_NOTE =
+  'The baseline is tickets CareSignal checked and did not flag, in the same project or projects, created on the dates the escalated tickets read were created (all escalated tickets, whatever the category; the whole period when none were read), so the two can be compared. Dates are UTC days, widened by one day on each side within the period, because Jira reads dates in the time zone of the person asking.';
 export const BACKLOG_NOTE =
   'Escalated tickets still pending review, created in the last 12 months, whatever the period. The age is the time since the ticket was created; CareSignal does not record when a ticket was escalated.';
 
@@ -208,6 +223,8 @@ const shownKey = (value) =>
 
 const refuse = (code, value) => ({ ok: false, error: code, message: ERROR_TEXT[code](value) });
 
+const blank = (value) => value === undefined || value === null || (typeof value === 'string' && value.trim() === '');
+
 /** A count, or UNAVAILABLE when its query failed. */
 export const figure = (value) => (Number.isInteger(value) && value >= 0 ? value : UNAVAILABLE);
 
@@ -230,8 +247,108 @@ const readScope = (payload, { withPeriod = true } = {}) => {
   return { config: { projectKey, days: period.days }, period };
 };
 
+// ---------------------------------------------------------------------------
+// Response times (issue #54)
+// ---------------------------------------------------------------------------
+//
+// get-response-times reads exactly what the compliance evidence report reads
+// (../report/responses.js, ../report/source.js) and works the figures out
+// with the report's own functions (../report/figures.js): the same flagged
+// sample (the oldest FLAGGED_CAP flagged tickets of the period), the same
+// first-response author rules, the same baseline on the same dates, and the
+// same caps. Two things differ, both because it is one Rovo action, not a
+// page:
+//   - the period is the last 7, 30 or 90 days counted back from now (the
+//     other actions' periods), not calendar dates, and the project is
+//     optional;
+//   - the escalated tickets and the baseline are read in one call, so the
+//     time is shared: the escalated tickets until RESPONSE_ESCALATED_MS
+//     after the start, the baseline until RESPONSE_DEADLINE_MS. After each
+//     deadline no new Jira call is started, so the answer comes back about
+//     RESPONSE_DEADLINE_MS after the start, plus one request in flight.
+//
+// Time limits (Forge docs checked 1 Nov 2026): the "Invocation limits" page
+// gives 55 s for "web trigger, action and rovo:agentConnector modules" and
+// 25 s for other functions. Rovo actions and MCP tools are both `action`
+// modules, so they get 55 s; the rovo:action and rovo:mcp references give no
+// limit of their own. Nothing documents how long Rovo chat or an MCP client
+// waits for an answer, so the deadline stays inside 25 s, the same margin as
+// the report's (one deadline of 18 s per resolver call), with the work of
+// two report calls in one. Anything capped or cut short is said plainly in
+// `limits`, and counted as "not checked", never dropped.
+export const RESPONSE_ESCALATED_MS = 11000;
+export const RESPONSE_DEADLINE_MS = 20000;
+const RESPONSE_DEADLINE_SECONDS = RESPONSE_DEADLINE_MS / 1000;
+
 /**
- * Build the three action handlers. Each takes the action payload (the
+ * The calendar dates (UTC) that "the last N days" covers, as a checked
+ * period (../shared/report.js): from the day N days ago to today. Used only
+ * to keep the baseline's dates inside the period; the searches themselves
+ * use the relative `created >= -Nd` (scopeJql).
+ */
+export const lastDaysPeriod = (days, nowMs) => {
+  const to = todayIn('UTC', new Date(nowMs));
+  return checkPeriod({ from: addDays(to, -days), to }).period;
+};
+
+// One group's figures (from responseFigures) for an answer. The durations
+// use the report page's words ("3 h 5 min"); `medianMinutes` and
+// `p90Minutes` are the same values as numbers. With nothing to measure the
+// duration says why, never 0.
+const groupAnswer = (figures) => {
+  let why = null;
+  if (figures.tickets === 0) why = 'no tickets in this sample';
+  else if (figures.responded === 0) why = 'no ticket in this sample has a first response yet';
+  const words = (minutes) => why || minutesWords(minutes) || UNAVAILABLE;
+  return {
+    tickets: figures.tickets,
+    responded: figures.responded,
+    noReplyYet: figures.noResponse,
+    notChecked: figures.notChecked,
+    medianTimeToFirstResponse: words(figures.medianMinutes),
+    p90TimeToFirstResponse: words(figures.p90Minutes),
+    medianMinutes: why ? null : figures.medianMinutes,
+    p90Minutes: why ? null : figures.p90Minutes,
+  };
+};
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const datesText = (span) => (span ? `${span.from} to ${span.to}` : null);
+
+// Plain sentences for every cap and cut-off, so the agent can pass them on.
+const limitsOf = ({ flagged, escalatedTimedOut, baseline, readCount }) => {
+  const limits = [];
+  if (flagged && flagged.timedOut) {
+    limits.push(
+      `CareSignal reached its time limit (${RESPONSE_DEADLINE_SECONDS} seconds) before it had read every flagged ticket in the period, so the escalated figures come only from the ${plural(readCount, 'flagged ticket', 'flagged tickets')} it read, the oldest first.`
+    );
+  } else if (flagged && flagged.capped) {
+    limits.push(
+      `The escalated figures come from the oldest ${FLAGGED_CAP} flagged tickets in the period. There were more, so tickets created later in the period are not in them.`
+    );
+  }
+  if (escalatedTimedOut > 0) {
+    limits.push(
+      `${plural(escalatedTimedOut, 'escalated ticket was', 'escalated tickets were')} not checked because CareSignal reached its time limit (${RESPONSE_DEADLINE_SECONDS} seconds); they are counted as not checked.`
+    );
+  }
+  if (baseline && baseline.searchTimedOut) {
+    limits.push(
+      `CareSignal reached its time limit (${RESPONSE_DEADLINE_SECONDS} seconds) before it had read every baseline ticket, so the baseline comes only from the tickets it read, the oldest first.`
+    );
+  } else if (baseline && baseline.capped) {
+    limits.push(`The baseline comes from the oldest ${BASELINE_CAP} unflagged tickets on its dates. There were more.`);
+  }
+  if (baseline && baseline.timedOut > 0) {
+    limits.push(
+      `${plural(baseline.timedOut, 'baseline ticket was', 'baseline tickets were')} not checked because CareSignal reached its time limit (${RESPONSE_DEADLINE_SECONDS} seconds); they are counted as not checked.`
+    );
+  }
+  return limits;
+};
+
+/**
+ * Build the action handlers. Each takes the action payload (the
  * inputs Rovo filled in) and resolves to a plain object for the agent:
  *   { ok: true, scope, figures, notes }  or  { ok: false, error, message }.
  * Only the consent error is thrown, so Forge can ask the person for access.
@@ -240,7 +357,8 @@ const readScope = (payload, { withPeriod = true } = {}) => {
  * @param {Function} deps.requestJira  (path, init) => Response, as the USER.
  * @param {object} [deps.logger]
  * @param {Function} [deps.sleep]  (ms) => Promise, for the 429 retry (tests).
- * @param {Function} [deps.now]  () => ms, for the backlog age (tests).
+ * @param {Function} [deps.now]  () => ms, for the backlog age and the
+ *   response-times deadlines (tests).
  * @param {string} [deps.source]  The caller's name in log lines: "Rovo", or
  *   "MCP" for the MCP tools (./mcp.js).
  */
@@ -358,5 +476,85 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
     };
   };
 
-  return { getOverview, getCategoryStats, getReviewBacklog };
+  const getResponseTimes = async (payload) => {
+    // The category is optional here: without one, all escalated tickets.
+    const raw = payload && typeof payload === 'object' ? payload : {};
+    let category = null;
+    if (!blank(raw.category)) {
+      category = actionCategory(raw.category);
+      if (!category) return refuse('bad-category');
+    }
+    const { config, period, error } = readScope(payload);
+    if (error) return error;
+    const started = now();
+    const found = await lookUpProject(config.projectKey);
+    if (found === false) return refuse('unknown-project', config.projectKey);
+    const scope = scopeJql(config);
+    const reportSource = (deadline) => createReportSource({ requestJira, logger, sleep, clock: now, deadline, source });
+
+    // 1. The flagged tickets of the period, as the report reads them, and
+    // the first responses of the escalated ones (in the category, if any).
+    // Only those tickets' comments are read: the others are not needed.
+    const escalatedSource = reportSource(started + RESPONSE_ESCALATED_MS);
+    const sample = await readFlaggedFacts(escalatedSource, scope);
+    let escalated = UNAVAILABLE;
+    let escalatedTimedOut = 0;
+    if (sample) {
+      const wanted = sample.facts
+        .map((fact, i) => ({ fact, issue: sample.read[i] }))
+        .filter(({ fact }) => fact.escalated && (!category || fact.categories.includes(category)));
+      const { responses, timedOut } = await escalatedSource.firstResponses(wanted.map((w) => w.issue));
+      escalatedTimedOut = timedOut;
+      // The report's own grouping: all escalated tickets, or one category.
+      const groups = escalatedResponseFigures(sample.facts, responses);
+      escalated = groupAnswer(category ? groups.categories.find((c) => c.key === category) : groups.all);
+    }
+
+    // 2. The baseline, on the dates of the escalated tickets read (the
+    // report's escalatedSpan, in UTC), or the whole period when there are
+    // none or the search failed.
+    const dates = lastDaysPeriod(config.days, started);
+    const span = sample ? escalatedSpan(sample.facts, dates, null) : null;
+    const searched = span ? subPeriod(dates, span) : dates;
+    const sameDates = searched !== dates;
+    const baselineSource = reportSource(started + RESPONSE_DEADLINE_MS);
+    const baseline = await readBaselineFigures(baselineSource, sameDates ? `${scope} AND ${periodJql(searched)}` : scope);
+
+    const escalatedDates = sample
+      ? dateSpan(
+          sample.facts.filter((f) => f.escalated).map((f) => f.created),
+          'UTC'
+        )
+      : null;
+    return {
+      ok: true,
+      scope: {
+        ...scopeOf(config.projectKey, period),
+        tickets: category
+          ? `escalated tickets in the ${category} category (${CATEGORIES[category]}), against the baseline`
+          : 'escalated tickets, against the baseline',
+      },
+      figures: {
+        ...(category ? { category, label: CATEGORIES[category] } : {}),
+        escalated,
+        baseline: baseline ? groupAnswer(baseline.figures) : UNAVAILABLE,
+      },
+      sample: {
+        flaggedTicketsRead: sample ? sample.facts.length : UNAVAILABLE,
+        flaggedCap: FLAGGED_CAP,
+        escalatedCreated: datesText(escalatedDates) || 'no escalated tickets read',
+        baselineSearched: sameDates ? `${datesText(searched)} (UTC days, the escalated tickets' dates)` : 'the whole period',
+        baselineCap: BASELINE_CAP,
+      },
+      limits: limitsOf({
+        flagged: sample && sample.flagged,
+        escalatedTimedOut,
+        baseline: baseline && baseline.figures,
+        readCount: sample ? sample.facts.length : 0,
+      }),
+      notes: [COUNTS_NOTE, RESPONSE_NOTE, BASELINE_NOTE],
+    };
+  };
+
+  return { getOverview, getCategoryStats, getReviewBacklog, getResponseTimes };
 };

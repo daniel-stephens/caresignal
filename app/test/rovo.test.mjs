@@ -561,8 +561,8 @@ describe('manifest', () => {
     assert.match(prompt, /CareSignal panel/);
   });
 
-  test('three read-only actions, each wired to an exported handler', () => {
-    assert.deepEqual(agent.actions, ['get-overview', 'get-category-stats', 'get-review-backlog']);
+  test('four read-only actions, each wired to an exported handler', () => {
+    assert.deepEqual(agent.actions, ['get-overview', 'get-category-stats', 'get-review-backlog', 'get-response-times']);
     assert.deepEqual(actions.map((a) => a.key), agent.actions);
     const functions = Object.fromEntries(manifest.modules.function.map((f) => [f.key, f.handler]));
     for (const action of actions) {
@@ -584,6 +584,7 @@ describe('manifest', () => {
     }
     assert.deepEqual(Object.keys(actions.find((a) => a.key === 'get-category-stats').inputs).sort(), ['category', 'period', 'projectKey']);
     assert.deepEqual(Object.keys(actions.find((a) => a.key === 'get-review-backlog').inputs), ['projectKey']);
+    assert.deepEqual(Object.keys(actions.find((a) => a.key === 'get-response-times').inputs).sort(), ['category', 'period', 'projectKey']);
   });
 
   test('no new scope, and nothing remote', () => {

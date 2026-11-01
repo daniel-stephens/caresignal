@@ -24,6 +24,8 @@ const actions = createInsightsActions({ requestJira: userRequester() });
 export const overviewAction = (payload) => actions.getOverview(payload);
 export const categoryStatsAction = (payload) => actions.getCategoryStats(payload);
 export const reviewBacklogAction = (payload) => actions.getReviewBacklog(payload);
+// Time to first response against the baseline (issue #54).
+export const responseTimesAction = (payload) => actions.getResponseTimes(payload);
 
 // The same insights as MCP tools (issue #47; see the `rovo:mcp` module in
 // manifest.yml and ./mcp.js), also as the person calling the tool. The
@@ -35,3 +37,4 @@ const tools = createMcpTools({ requestJira: userRequester() });
 export const overviewTool = (payload) => tools.caresignal_overview(payload);
 export const categoryStatsTool = (payload) => tools.caresignal_category_stats(payload);
 export const reviewBacklogTool = (payload) => tools.caresignal_review_backlog(payload);
+export const responseTimesTool = (payload) => tools.caresignal_response_times(payload);
