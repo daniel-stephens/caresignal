@@ -240,10 +240,16 @@ CRISIS_RULES.push({
 // characters either side), not the whole sentence, so one harmless phrase in a
 // long, unpunctuated email sentence cannot cancel a real disclosure elsewhere
 // in it. `crisis: true` marks a risk to life (see the top of the file).
+// `past: true` means the rule describes an event that can be over and done
+// with (a death, a hospital stay, a job loss, a scam): when the ticket says it
+// was long ago or is resolved, the match counts as low (see pastMention).
+// Long-term conditions, equipment at home, disability, abuse and crisis rules
+// never have `past`.
 const RULES = [
   // Bereavement. "Funeral plan" is an insurance product, not a loss.
-  { category: 'bereavement', confidence: 'high', pattern: /\b(passed away|bereave(d|ment)|funeral(?! (plan|cover|insurance|policy))|death certificate|probate|executor of|deceased)\b/i },
+  { past: true, category: 'bereavement', confidence: 'high', pattern: /\b(passed away|bereave(d|ment)|funeral(?! (plan|cover|insurance|policy))|death certificate|probate|executor of|deceased)\b/i },
   {
+    past: true,
     category: 'bereavement',
     confidence: 'high',
     pattern: new RegExp(`\\b((my|our) (late )?${FAMILY}|${PARENT_NAME})( has| had)?( sadly| suddenly| recently)? (died|${PASSED})`, 'i'),
@@ -251,15 +257,16 @@ const RULES = [
   // "lost my son" or "lost both our parents", but not "lost my son's phone" or
   // "lost my child benefit letter".
   {
+    past: true,
     category: 'bereavement',
     confidence: 'high',
     pattern: new RegExp(`\\b(lost|losing) (my |our )?(\\w+ ){0,2}${FAMILY}\\b(?!'s|\\s+${NOT_A_PERSON}\\b)`, 'i'),
   },
-  { category: 'bereavement', confidence: 'high', pattern: new RegExp(`\\bmy late ${FAMILY}\\b`, 'i') },
-  { category: 'bereavement', confidence: 'medium', pattern: new RegExp(`\\bsince (my |our )?${FAMILY} (went|died|left us|${PASSED})`, 'i') },
+  { past: true, category: 'bereavement', confidence: 'high', pattern: new RegExp(`\\bmy late ${FAMILY}\\b`, 'i') },
+  { past: true, category: 'bereavement', confidence: 'medium', pattern: new RegExp(`\\bsince (my |our )?${FAMILY} (went|died|left us|${PASSED})`, 'i') },
   // Without a named relative the subject could be anyone, so medium only.
-  { category: 'bereavement', confidence: 'medium', pattern: new RegExp(`\\b(he|she) (sadly |suddenly |recently )?(died|${PASSED})`, 'i') },
-  { category: 'bereavement', confidence: 'medium', pattern: /\b(no longer with us|isn'?t with us any ?more|executor\b)/i },
+  { past: true, category: 'bereavement', confidence: 'medium', pattern: new RegExp(`\\b(he|she) (sadly |suddenly |recently )?(died|${PASSED})`, 'i') },
+  { past: true, category: 'bereavement', confidence: 'medium', pattern: /\b(no longer with us|isn'?t with us any ?more|executor\b)/i },
   {
     category: 'bereavement',
     confidence: 'low',
@@ -272,6 +279,7 @@ const RULES = [
   // "Terminal" alone is usually a card terminal. Charity names mention cancer
   // without anyone being ill.
   {
+    past: true,
     category: 'medical',
     confidence: 'high',
     pattern: /\b(chemo(therapy)?|radiotherapy|cancer|terminally ill|terminal (illness|diagnosis|condition)|palliative|hospice)\b/i,
@@ -281,6 +289,7 @@ const RULES = [
   ...CRISIS_RULES,
   // "A stroke of luck" and "brush stroke" are not strokes.
   {
+    past: true,
     category: 'medical',
     confidence: 'medium',
     pattern: /\b(in hospital|hospitali[sz]ed|heart attack|(?<!\b(brush|key|back|breast|pen|master|heat)\s?)stroke(?! of\b)|seriously ill|major surgery|intensive care|mental health|severe depression|(can'?t|not|struggling to) cop(e|ing)|crisis team)\b/i,
@@ -297,27 +306,29 @@ const RULES = [
   { category: 'medical', confidence: 'low', pattern: /\b(ill|unwell|sick|surgery|operation|depress(ed|ion)|anxiety)\b/i },
 
   // Financial hardship. "Redundancy" alone is common network jargon.
-  { category: 'financial', confidence: 'high', pattern: /\b(lost my job|made redundant|redundancy (pay|notice|letter|package)|food ?bank|bankrupt(cy)?|debt relief|individual voluntary arrangement|can'?t afford (to eat|food|rent|heating)|no money (left|for))\b/i },
+  { past: true, category: 'financial', confidence: 'high', pattern: /\b(lost my job|made redundant|redundancy (pay|notice|letter|package)|food ?bank|bankrupt(cy)?|debt relief|individual voluntary arrangement|can'?t afford (to eat|food|rent|heating)|no money (left|for))\b/i },
   // An IVA (insolvency deal) only when written as one: "21% IVA" on a supplier
   // invoice is Spanish or Italian VAT. Case-sensitive on purpose (no /i).
-  { category: 'financial', confidence: 'high', pattern: /\b([Aa]n|[Mm]y|[Oo]ur|[Oo]n an|[Ii]n an) IVA\b/ },
+  { past: true, category: 'financial', confidence: 'high', pattern: /\b([Aa]n|[Mm]y|[Oo]ur|[Oo]n an|[Ii]n an) IVA\b/ },
   // "Can't pay by card" is a website problem, and "can't pay until the purchase
   // order is approved" is a business process, not hardship.
   {
+    past: true,
     category: 'financial',
     confidence: 'medium',
     pattern: /\b(can'?t|cannot|unable to|struggling to) (afford|pay)\b/i,
     unless: /\b(can'?t|cannot|unable to) pay (by|via|with|using|through|online|on (the|your))\b|\b(until|till) ((the|our|my) )?(finance|accounts|purchase|po|budget|manager|director|board|boss|invoice)\b|\bpurchase order|\bPO\b/i,
   },
-  { category: 'financial', confidence: 'medium', pattern: /\b(behind on|fallen behind|in arrears|arrears|universal credit|on benefits|debt collectors?|bailiffs?|struggling financially|out of work|unemployed|payday loans?|emergency credit|self[- ]disconnect\w*)\b/i },
+  { past: true, category: 'financial', confidence: 'medium', pattern: /\b(behind on|fallen behind|in arrears|arrears|universal credit|on benefits|debt collectors?|bailiffs?|struggling financially|out of work|unemployed|payday loans?|emergency credit|self[- ]disconnect\w*)\b/i },
   // Everyday ways of saying the money has run out.
   {
+    past: true,
     category: 'financial',
     confidence: 'medium',
     pattern: /\b((hard|tough|difficult|rough) time (\w+ ){0,2}(with money|financially)|(money|financial) (worries|problems|troubles|difficult\w*|hardship)|skint|make ends meet|(don'?t|do not|doesn'?t|does not) have (the|any|enough) money(?! for (the |a |an |that |this )?(upgrade|premium|extra|new|add-?ons?|bundle|package))|drowning in (debt|bills)|ration(ing)? (the |our |my )?(heating|food|electric\w*|gas|meals)|£?\d+ short (every|each|a) (week|month)|(hours|wages|pay) (were|was|have been|has been|got) cut)\b/i,
   },
   // Trading off essentials, or borrowing to cover a bill.
-  { category: 'financial', confidence: 'medium', pattern: /\b(choos(e|ing)|pick(ing)?) between (\w+ ){0,6}(eat|eating|food|feed\w*|heat\w*|meals?)\b|\b(heat or eat|skip(ping)? meals|borrow(ed|ing)? (money )?(from|off) \w+( \w+)? to (pay|cover))\b/i },
+  { past: true, category: 'financial', confidence: 'medium', pattern: /\b(choos(e|ing)|pick(ing)?) between (\w+ ){0,6}(eat|eating|food|feed\w*|heat\w*|meals?)\b|\b(heat or eat|skip(ping)? meals|borrow(ed|ing)? (money )?(from|off) \w+( \w+)? to (pay|cover))\b/i },
   { category: 'financial', confidence: 'low', pattern: /\b(debt|tight (on|for) money|money is tight|payment plan)\b/i },
 
   // Disability
@@ -364,23 +375,26 @@ const RULES = [
   // Confusion or scams. Bare "scam", "fraud" or "I'm confused" usually means a
   // customer reporting something they spotted, so those stay low. Money or
   // details handed to a caller, or a confused relative, count higher.
-  { category: 'scams', confidence: 'high', pattern: /\b(scammed|fraudster|been defrauded|victim of (a )?(scam|fraud)|safe account|(buy|bought|pay|paid) (with |in )?(\w+ ){0,2}gift cards?)\b/i },
+  { past: true, category: 'scams', confidence: 'high', pattern: /\b(scammed|fraudster|been defrauded|victim of (a )?(scam|fraud)|safe account|(buy|bought|pay|paid) (with |in )?(\w+ ){0,2}gift cards?)\b/i },
   { category: 'scams', confidence: 'high', pattern: /\b(dementia|alzheimer'?s|memory (problems|loss))\b/i },
   // Authorised push payment fraud (money moved to an account a caller gave),
   // or card and bank details handed to a stranger.
   {
+    past: true,
     category: 'scams',
     confidence: 'high',
     pattern: /\b((moved|transferred|sent|paid) (over )?(£?[\d,.]+k?|money|everything|(all )?(of )?(my|her|his|our) (savings|money))\b.{0,40}\b(account|details|number) (he|she|they|the caller|the man|the woman) (gave|sent|told)|(gave|given|told|read out|handed over) (her|his|my|their) (card|bank|pin|account|security|login)\w*( number| details| code)? to (someone|somebody|a man|a woman|a stranger|a caller|the caller|them|him))/i,
   },
   // A link in a text or email, followed by details being typed in: likely phishing.
   {
+    past: true,
     category: 'scams',
     confidence: 'medium',
     pattern: /\bclicked (on )?(the|a|an) (\w+ )?link\b.{0,60}\b(typed|entered|put|filled|gave)( in| out)? (all )?(my|her|his) (card|bank|pin|account|security|login|personal)/i,
   },
   // A website asking for a password is normal; a caller asking is not.
   {
+    past: true,
     category: 'scams',
     confidence: 'medium',
     pattern: /\b(asked (me )?for my (pin|password|card details|security code))\b/i,
@@ -418,6 +432,73 @@ const findMatch = (rule, sentence) => {
     if (!rule.unless.test(nearby)) return match;
   }
   return null;
+};
+
+// ---------------------------------------------------------------------------
+// Historical and resolved mentions (issue #23)
+// ---------------------------------------------------------------------------
+//
+// A clearly stated event is not always one that needs a person now: "my dad
+// passed away years ago, I've been the account holder since" or "I was in
+// hospital in June but I'm all better now". For rules marked `past: true`, a
+// match like that counts as LOW confidence instead of the rule's own level. It
+// is still shown in the panel (agents may find it useful) but it does not
+// escalate the ticket on its own.
+//
+// To keep real recall, the check is narrow and errs towards escalating:
+//   - PAST_TIME ("years ago", "decades ago", "a long time ago", "back in
+//     2015", "when I was a child") must be in the same clause as the match,
+//     so "she died years ago, and now I'm behind on bills" still escalates on
+//     the arrears. "Last year", "a year ago" or "in March" are NOT past
+//     enough: a bereavement a year ago can still be raw.
+//   - RESOLVED ("all better now", "fully recovered", "the all clear", "paid
+//     it all off") may be in the same clause or the one right after it,
+//     because it usually comes after a "but" ("I was in hospital in June but
+//     I'm all better now"). It never reaches back to an earlier clause, so "I
+//     paid off one loan years ago, but I'm in arrears now" still escalates.
+//   - STILL_AFFECTED cancels both for the whole sentence: anything that says
+//     the situation is ongoing or back ("still", "ever since", "again", "came
+//     back", "never got over", "not fully recovered") or that the customer is
+//     having a hard time now ("can't", "struggling", "worried").
+//   - Crisis rules never have `past`, so a crisis is never downgraded.
+const NUMBER_WORD = '(many|several|a few|a couple of|some|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|\\d+)';
+const PAST_TIME = new RegExp(
+  `\\b((${NUMBER_WORD} )?(years|decades) ago|a long time ago|long ago|back in (19|20)\\d\\d|when i was (a child|a kid|little|young|younger|a teenager|at school|growing up)|as a (child|kid|teenager))\\b`,
+  'i'
+);
+const RESOLVED =
+  /\b((all|fully|completely) (fine|better|healed|recovered)( now)?|all clear|fully recovered|(made|making) a (full|good) recovery|back to (normal|full health)|paid (it |them |that |everything )?(all )?off)\b/i;
+const STILL_AFFECTED =
+  /\b(still|ever since|since then|never|not yet|yet to|again|came back|come back|coming back|returned|relaps\w*|not (fully|completely|all|back)|can'?t|cannot|struggl\w*|worr\w*)\b|n't (fully|completely|all|made|been|got|get)\b/i;
+
+// Words that start a new clause inside a sentence.
+const CLAUSE_BREAK = /[,;:]|\s(but|and|so|because|though|although|however|while|whereas)\s/gi;
+
+// The clause of `sentence` that holds the match (`clause`), and that clause
+// together with the one right after it (`withNext`).
+const clauseAround = (sentence, match) => {
+  const matchEnd = match.index + match[0].length;
+  let start = 0;
+  const after = [];
+  for (const brk of sentence.matchAll(CLAUSE_BREAK)) {
+    if (brk.index + brk[0].length <= match.index) start = brk.index + brk[0].length;
+    else if (brk.index >= matchEnd) after.push(brk.index);
+    if (after.length === 2) break;
+  }
+  const end = after.length > 0 ? after[0] : sentence.length;
+  const nextEnd = after.length > 1 ? after[1] : sentence.length;
+  return { clause: sentence.slice(start, end), withNext: sentence.slice(start, nextEnd) };
+};
+
+/**
+ * True when a `past: true` rule's match is about something long ago or
+ * resolved, so it should count as low (see the notes above).
+ */
+const pastMention = (rule, sentence, match) => {
+  if (!rule.past || rule.crisis) return false;
+  if (STILL_AFFECTED.test(sentence)) return false;
+  const { clause, withNext } = clauseAround(sentence, match);
+  return PAST_TIME.test(clause) || RESOLVED.test(withNext);
 };
 
 // Split text into sentences so evidence stays short and readable.
@@ -470,10 +551,13 @@ export const detectSignals = (text) => {
       const match = findMatch(rule, sentence);
       if (!match) continue;
 
+      // A long-ago or resolved event counts as low (see pastMention).
+      const confidence = pastMention(rule, sentence, match) ? 'low' : rule.confidence;
+
       const entry = (found[rule.category] ||= {
         category: rule.category,
         label: CATEGORIES[rule.category],
-        confidence: rule.confidence,
+        confidence,
         crisis: false,
         evidence: [],
       });
@@ -488,10 +572,10 @@ export const detectSignals = (text) => {
       // Evidence follows the confidence. A stronger rule replaces the weaker
       // snippets, an equally strong one adds to them (up to two distinct
       // snippets), and a weaker one is ignored.
-      if (rank(rule.confidence) > rank(entry.confidence)) {
-        entry.confidence = rule.confidence;
+      if (rank(confidence) > rank(entry.confidence)) {
+        entry.confidence = confidence;
         entry.evidence = [snippet];
-      } else if (rank(rule.confidence) === rank(entry.confidence)) {
+      } else if (rank(confidence) === rank(entry.confidence)) {
         if (entry.evidence.length < MAX_SNIPPETS && !entry.evidence.includes(snippet)) entry.evidence.push(snippet);
       }
     }

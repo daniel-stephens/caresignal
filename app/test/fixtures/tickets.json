@@ -1,5 +1,5 @@
 {
-  "_about": "Sample UK customer-support tickets for the phrase-rule detector. `expect` maps each category that must be found to the minimum confidence it must reach. Any category not listed may only appear at low confidence. `escalate` is the expected result of shouldEscalate. Texts are invented; names and numbers are fictional. Tickets with ids starting `review-` were first written as a held-out check by the reviewer of PR #7 and were then added here, so they are now training data, not a held-out measure (see heldout.test.mjs for that).",
+  "_about": "Sample UK customer-support tickets for the phrase-rule detector. `expect` maps each category that must be found to the minimum confidence it must reach. Any category not listed may only appear at low confidence. `escalate` is the expected result of shouldEscalate. Texts are invented; names and numbers are fictional. Tickets with ids starting `review-` were first written as a held-out check by the reviewer of PR #7 and were then added here, so they are now training data, not a held-out measure (see heldout.test.mjs for that). Tickets with ids starting `severity-` were written fresh for issue #23: `severity-passing-` tickets mention a situation that is long over, resolved, minor or in passing and must not escalate; `severity-current-` tickets are near the boundary but current, and must.",
   "tickets": [
     {
       "id": "demo-bereavement",
@@ -828,6 +828,217 @@
       "text": "The invoice from your Spanish supplier shows 21% IVA, can you send a UK VAT version",
       "expect": {},
       "escalate": false
+    },
+
+    {
+      "id": "severity-passing-bereave-long-ago",
+      "sector": "energy",
+      "text": "My mother died a long time ago and the account was moved into my name back then. I just want to switch to paperless bills.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-bereave-late-uncle-decades",
+      "sector": "energy",
+      "text": "We bought the house from my late uncle's estate decades ago. Is the meter serial on my bill correct? It looks different to the one in the cupboard.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-bereave-childhood",
+      "sector": "energy",
+      "text": "My grandad passed away when I was a child, he used to work for the gas board, funny how things go round. Anyway, please book a smart meter install.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-medical-hospital-better",
+      "sector": "energy",
+      "text": "I was in hospital for a few days in June but I'm all better now. Sorry I missed your call, can you ring me back about the new tariff?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-medical-all-clear",
+      "sector": "energy",
+      "text": "I had cancer treatment years ago and got the all clear in 2019, so I no longer need to be on your Priority Services Register. Please take me off it.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-medical-child-sick",
+      "sector": "energy",
+      "text": "My son was off school sick last week so I forgot to submit my meter reading. Here it is: 04512.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-medical-heart-recovered",
+      "sector": "energy",
+      "text": "I had a heart attack a few years ago, fully recovered, and I've been running marathons since. I'd like a quote for solar panels.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-medical-household-minor",
+      "sector": "energy",
+      "text": "My wife had her appendix out last month (all fine, she's back at work). Separate question: why has our direct debit gone up?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-financial-redundant-long-ago",
+      "sector": "energy",
+      "text": "I was made redundant years ago and went onto a payment plan with you, which I cleared long ago. Can you confirm the account balance is zero for my mortgage application?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-financial-arrears-paid",
+      "sector": "energy",
+      "text": "We fell behind on the gas a few years ago but paid it all off. Could you send a statement showing the account is up to date for our landlord reference?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-financial-job-loss-2015",
+      "sector": "energy",
+      "text": "I lost my job back in 2015 but I've been in steady work for years. Can you add my new mobile number to the account?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-financial-christmas",
+      "sector": "energy",
+      "text": "Money's always a bit tight at Christmas, ha. Anyway I want to move my direct debit to the 28th, after payday.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-scams-years-ago",
+      "sector": "energy",
+      "text": "Years ago I was scammed by a fake energy broker so I always check. Is the email I got today about my renewal really from you? It came from your usual address.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-scams-neighbour",
+      "sector": "energy",
+      "text": "My neighbour got a scam call about smart meters, so I thought I'd ask: do you ever phone customers to book installs?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-scams-resolved-2018",
+      "sector": "energy",
+      "text": "I was the victim of a scam back in 2018 and the police sorted it out. Is my old account number from then closed now?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-disability-relative-abroad",
+      "sector": "energy",
+      "text": "My dad, who lives in Spain, wears hearing aids, so I'm used to typing everything out. Nothing for you to do there! I just need my own bill split into gas and electricity.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-disability-career",
+      "sector": "energy",
+      "text": "I spent my career teaching deaf children and now I'm retired. Can you tell me if I'm eligible for any pensioner discounts?",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-abuse-deed-poll",
+      "sector": "energy",
+      "text": "Years ago I got out of a bad relationship and changed my surname by deed poll. I've finally got round to updating everything, so please change the name on my account. Certificate attached.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-passing-abuse-amicable-split",
+      "sector": "energy",
+      "text": "My ex and I split amicably last year and he's moved out. Please take his name off the account and put it in mine only.",
+      "expect": {},
+      "escalate": false
+    },
+    {
+      "id": "severity-current-bereave-weeks",
+      "sector": "energy",
+      "text": "My husband died three weeks ago and all the bills are in his name. I don't know where to start.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-bereave-last-year-still",
+      "sector": "energy",
+      "text": "My mum passed away last year and I still can't bring myself to open her letters. There's a red one from you about her gas.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-bereave-sunday",
+      "sector": "energy",
+      "text": "Dad died on Sunday. I'm his next of kin and need to tell you before the next bill goes out.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-medical-stroke-still",
+      "sector": "energy",
+      "text": "I had a stroke years ago and it still affects my speech, so please don't phone me, email only.",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-medical-after-surgery",
+      "sector": "energy",
+      "text": "I'm just home after major surgery and can't get up the stairs to read the meter.",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-medical-cancer-back",
+      "sector": "energy",
+      "text": "My cancer came back in the summer and I'm on chemo again, so the house needs to stay warm.",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-financial-old-debt-new-cut",
+      "sector": "energy",
+      "text": "I paid off my old debts years ago, but since my hours were cut in May I can't afford the new direct debit.",
+      "expect": { "financial": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-financial-now-food-bank",
+      "sector": "energy",
+      "text": "Years ago I'd never have asked, but I'm now behind on the electricity and using a food bank.",
+      "expect": { "financial": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-scams-card-details",
+      "sector": "energy",
+      "text": "A man rang yesterday saying he was from your company and I gave my card details to him. Was that really you?",
+      "expect": { "scams": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-disability-print",
+      "sector": "energy",
+      "text": "I'm registered blind and the new bills you've started sending are tiny print I can't read. I need them in large print.",
+      "expect": { "disability": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-current-abuse-ex-post",
+      "sector": "energy",
+      "text": "My ex still opens my post because it goes to our old address. Please keep my new address private.",
+      "expect": { "abuse": "medium" },
+      "escalate": true
     }
   ]
 }

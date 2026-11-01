@@ -630,3 +630,68 @@ describe('robustness', () => {
     assert.ok(Date.now() - started < 2000, 'took too long');
   });
 });
+
+// Issue #23: a clearly stated event that is long over or resolved counts as
+// low, so it is shown but does not escalate on its own.
+describe('historical and resolved mentions', () => {
+  const levels = (text) => Object.fromEntries(detectSignals(text).map((s) => [s.category, s.confidence]));
+
+  const lowered = [
+    ['bereavement', 'My father passed away decades ago and the house has been mine since. Please send bills by email.'],
+    ['bereavement', 'My late gran set up this account a long time ago, I am just updating the bank details.'],
+    ['medical', 'I was in hospital back in 2016, fully recovered, so you can take the note off my file.'],
+    ['medical', 'I had chemo years ago and got the all clear. I want a fixed tariff.'],
+    ['financial', 'I was unemployed many years ago but that is behind me. Please update my address.'],
+    ['financial', 'We were in arrears with you once but paid it all off. Is the account in credit?'],
+    ['scams', 'I was scammed years ago, so I just want to check this letter is genuine.'],
+  ];
+  for (const [category, text] of lowered) {
+    test(`counts as low: ${text}`, () => {
+      assert.equal(levels(text)[category], 'low');
+      assert.equal(shouldEscalate(detectSignals(text)), false);
+    });
+  }
+
+  const kept = [
+    ['bereavement', 'high', 'My husband died two weeks ago and I need to move the account.'],
+    ['bereavement', 'high', 'My wife passed away last year and I still cannot face the paperwork.'],
+    ['bereavement', 'high', 'My son died years ago and I have never got over it, the bills are piling up.'],
+    ['medical', 'medium', 'I had a stroke years ago and I am still in hospital most months.'],
+    ['medical', 'high', 'I had cancer years ago and it came back this spring.'],
+    ['medical', 'high', 'I had chemo years ago but I am not fully recovered.'],
+    ['financial', 'medium', 'I paid off one loan years ago, but I am in arrears with you now.'],
+    ['financial', 'medium', 'My husband died decades ago, and now I am in arrears on the gas.'],
+    ['scams', 'high', 'I was scammed years ago and it has happened again this week.'],
+  ];
+  for (const [category, level, text] of kept) {
+    test(`still ${level}: ${text}`, () => {
+      assert.equal(levels(text)[category], level);
+      assert.equal(shouldEscalate(detectSignals(text)), true);
+    });
+  }
+
+  test('long-term conditions, equipment, disability and abuse are never lowered by a past date', () => {
+    assert.equal(levels('I was diagnosed with multiple sclerosis years ago.').medical, 'medium');
+    assert.equal(levels('We had a stairlift fitted years ago.').medical, 'high');
+    assert.equal(levels('I am registered blind, since many years ago.').disability, 'high');
+    assert.equal(levels('Years ago I was afraid of my husband.').abuse, 'high');
+    assert.equal(levels('My ex was abusive years ago.').abuse, 'medium');
+  });
+
+  test('a crisis is never lowered, however long ago or resolved it sounds', () => {
+    for (const text of ['Years ago I wanted to end my life.', 'I self-harmed when I was a teenager, all better now.']) {
+      const medical = detectSignals(text).find((s) => s.category === 'medical');
+      assert.equal(medical.crisis, true, text);
+      assert.equal(medical.confidence, 'high', text);
+    }
+  });
+
+  test('a past marker in another clause does not lower a current match', () => {
+    assert.equal(levels('Years ago things were fine, but I lost my job last week.').financial, 'high');
+  });
+
+  test('"last year" or "a year ago" is not long enough ago', () => {
+    assert.equal(levels('My mum passed away a year ago.').bereavement, 'high');
+    assert.equal(levels('I lost my job last year.').financial, 'high');
+  });
+});
