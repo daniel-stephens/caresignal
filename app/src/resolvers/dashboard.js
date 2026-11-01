@@ -346,7 +346,15 @@ export const retryWaitMs = (response, nowMs = Date.now()) => {
 // The Jira calls and error handling that the gadget's resolvers and the Rovo
 // actions (../rovo/insights.js) share. `source` names the caller in the logs
 // ("dashboard" or "Rovo").
-const dashboardJira = ({ requestJira, logger, sleep, source }) => {
+// Thrown when a 429 retry is skipped because its wait would cross the
+// caller's deadline (the compliance report, issue #46). Tagged so the report
+// can count the figure as timed out rather than failed.
+export const DEADLINE_CODE = 'caresignal-deadline';
+export const isDeadlineError = (error) => Boolean(error) && error.code === DEADLINE_CODE;
+const deadlineError = (name) =>
+  Object.assign(new Error(`${name} skipped its 429 retry: the report reached its time limit`), { code: DEADLINE_CODE });
+
+const dashboardJira = ({ requestJira, logger, sleep, source, retryAllowed = () => true }) => {
   // Log a failed figure without the JQL (it holds the project key) or any
   // ticket content. A routine 4xx (for example a project the user cannot
   // see, which Jira reports as a JQL error) is not logged; a 429, a 5xx and
@@ -362,10 +370,13 @@ const dashboardJira = ({ requestJira, logger, sleep, source }) => {
 
   // One request, retried once on a 429 after a short, capped wait (review
   // item 3). The retry is logged with the figure's name and the wait only.
+  // `retryAllowed(waitMs)` false (the report's deadline would pass during
+  // the wait) skips the retry and throws a deadline error instead.
   const request = async (name, path, init) => {
     const response = await requestJira(path, init);
     if (!response || response.status !== 429) return response;
     const waitMs = retryWaitMs(response);
+    if (!retryAllowed(waitMs)) throw deadlineError(name);
     logger.error(`CareSignal ${source}: ${name} rate limited (HTTP 429), retrying once in ${waitMs} ms`);
     await sleep(waitMs);
     return requestJira(path, init);
@@ -384,16 +395,28 @@ const dashboardJira = ({ requestJira, logger, sleep, source }) => {
   // issues, in pages of at most `pageSize`. Resolves to { issues, capped }:
   // `capped` is true when Jira had more than `cap`, so a cap is never silent.
   // A failed page throws; the caller decides what that figure shows.
-  const searchPages = async (name, body, { cap, pageSize }) => {
+  //
+  // `stop()` (the compliance report's deadline) is checked before every
+  // page. Once it is true, or a page's 429 retry was skipped for the
+  // deadline, paging ends with what was read so far and the result also has
+  // `timedOut: true` (and `capped: true`: there may be more).
+  const searchPages = async (name, body, { cap, pageSize, stop = () => false }) => {
     const issues = [];
     let nextPageToken;
     let more = true;
     while (more && issues.length < cap) {
-      const page = await search(name, {
-        ...body,
-        maxResults: Math.min(pageSize, cap - issues.length),
-        ...(nextPageToken ? { nextPageToken } : {}),
-      });
+      if (stop()) return { issues: issues.slice(0, cap), capped: true, timedOut: true };
+      let page;
+      try {
+        page = await search(name, {
+          ...body,
+          maxResults: Math.min(pageSize, cap - issues.length),
+          ...(nextPageToken ? { nextPageToken } : {}),
+        });
+      } catch (error) {
+        if (isDeadlineError(error)) return { issues: issues.slice(0, cap), capped: true, timedOut: true };
+        throw error;
+      }
       const found = Array.isArray(page.issues) ? page.issues : [];
       issues.push(...found);
       nextPageToken = typeof page.nextPageToken === 'string' ? page.nextPageToken : null;
@@ -428,22 +451,27 @@ const checkDeps = (name, requestJira) => {
  *                               or null.
  *   get(name, path)             a GET, retried once on a 429 (throws
  *                               nothing itself; check `response.ok`);
- *   searchPages(name, body, { cap, pageSize })
- *                               { issues, capped }; throws on failure;
+ *   searchPages(name, body, { cap, pageSize, stop })
+ *                               { issues, capped, timedOut? }; throws on
+ *                               failure;
  *   fail(name, error)           logs a failure and gives null.
  *
  * The compliance report (issue #46) uses the last three.
  *
- * @param {object} deps  Same as createDashboardResolver.
+ * @param {object} deps  Same as createDashboardResolver, plus
+ * @param {Function} [deps.retryAllowed]  (waitMs) => boolean: false skips a
+ *   429 retry and throws a deadline error (isDeadlineError). Always true by
+ *   default; the compliance report passes its deadline.
  */
 export const createDashboardQueries = ({
   requestJira,
   logger = console,
   sleep = defaultSleep,
   source = 'dashboard',
+  retryAllowed,
 } = {}) => {
   checkDeps('createDashboardQueries', requestJira);
-  const { fail, post, get, search, searchPages } = dashboardJira({ requestJira, logger, sleep, source });
+  const { fail, post, get, search, searchPages } = dashboardJira({ requestJira, logger, sleep, source, retryAllowed });
 
   // Resolves to { count, status }: status is the HTTP status of a failed
   // call (or null), so the caller can spot "every count was a 400".

@@ -12,7 +12,7 @@
 
 import { CATEGORY_KEYS, median } from '../resolvers/dashboard.js';
 import { CATEGORIES, CONFIDENCE_LEVELS } from '../detection/rules.js';
-import { PROPERTY_KEY, isTrue } from '../processing/processIssue.js';
+import { PROPERTY_KEY, FIRST_DETECTED_FROM_DETECTED_AT, isTrue } from '../processing/processIssue.js';
 import { isCustomerSide } from '../processing/processComment.js';
 import { cleanPsr } from '../detection/psr.js';
 
@@ -39,7 +39,10 @@ const msOf = (iso) => (iso ? new Date(iso).getTime() : NaN);
  *   - 'first-detected': `firstDetectedAt`, set once (issue #46);
  *   - 'detected': a property written before #46 has only `detectedAt`, which
  *     a re-run moves later, so the time to decision may be too short. The
- *     report counts these and says so.
+ *     same goes for a `firstDetectedAt` that a later run copied from such a
+ *     `detectedAt` (marked `firstDetectedAtFrom: 'detectedAt'`, see
+ *     firstDetectedAtFor in ../processing/processIssue.js). The report
+ *     counts these and says so.
  * { at: null } when there is no usable time.
  */
 export const decisionStart = (property) => {
@@ -50,7 +53,7 @@ export const decisionStart = (property) => {
     .sort();
   if (reopened.length) return { at: reopened[reopened.length - 1], source: 'reopened' };
   const first = isoOrNull(property.firstDetectedAt);
-  if (first) return { at: first, source: 'first-detected' };
+  if (first) return { at: first, source: property.firstDetectedAtFrom === FIRST_DETECTED_FROM_DETECTED_AT ? 'detected' : 'first-detected' };
   const detected = isoOrNull(property.detectedAt);
   return detected ? { at: detected, source: 'detected' } : { at: null, source: null };
 };
@@ -195,7 +198,7 @@ export const responseFigures = (entries) => {
  * time from detection (see decisionStart) to the agent's decision, for
  * decided tickets, and the tickets whose decision a later comment re-opened.
  * `fallback` counts decided tickets timed from `detectedAt` (written before
- * #46), so the page can say the median may be too short for them.
+ * #46, or copied from it into `firstDetectedAt`: see decisionStart), so the page can say the median may be too short for them.
  */
 export const reviewFigures = (facts) => {
   const times = [];

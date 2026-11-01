@@ -33,14 +33,20 @@
 //   - the flagged and baseline tickets are read by two resolver calls (the
 //     page asks for the baseline after the rest has rendered), each with
 //     its own 25 s;
-//   - comments are read RESPONSE_CONCURRENCY tickets at a time, and no new
-//     ticket is started after RESPONSE_BUDGET_MS; tickets not reached are
-//     'unknown' and counted as "not checked", never dropped;
+//   - each resolver call sets one deadline, REPORT_DEADLINE_MS after it
+//     starts (createReportSource's `deadline`), and every Jira call checks
+//     it: no search page, no ticket and no comment page is started once it
+//     has passed, and a 429 retry whose wait would cross it is skipped. So
+//     the work stops at about REPORT_DEADLINE_MS, plus at most one request
+//     already in flight, well inside 25 s. Anything cut short is counted as
+//     timed out (never dropped): a ticket as 'unknown' ("not checked"), a
+//     search as `timedOut` with the tickets read so far;
+//   - comments are read RESPONSE_CONCURRENCY tickets at a time;
 //   - at most COMMENT_PAGES pages of comments per ticket. A ticket with no
 //     response in its first COMMENT_PAGES * COMMENT_PAGE_SIZE comments, and
 //     more comments after them, is 'unknown' too.
 
-import { createDashboardQueries, periodQueries, CLAUSES, CATEGORY_KEYS } from '../resolvers/dashboard.js';
+import { createDashboardQueries, periodQueries, CLAUSES, CATEGORY_KEYS, isDeadlineError } from '../resolvers/dashboard.js';
 import { jqlString } from '../resolvers/history.js';
 import { PROPERTY_KEY } from '../processing/processIssue.js';
 import { ISSUE_KEY, firstResponseAt, isoOrNull, reporterOf } from './figures.js';
@@ -51,7 +57,10 @@ export const PAGE_SIZE = 100;
 export const COMMENT_PAGE_SIZE = 100;
 export const COMMENT_PAGES = 3;
 export const RESPONSE_CONCURRENCY = 8;
-export const RESPONSE_BUDGET_MS = 12000;
+// From the start of a resolver call to the point where no new Jira call is
+// started. 18 s leaves room for one request in flight and the reply under
+// Forge's 25 s.
+export const REPORT_DEADLINE_MS = 18000;
 
 /** The path for one page of a ticket's comments, oldest first. */
 export const commentsPath = (key, startAt = 0) =>
@@ -120,10 +129,31 @@ export const runPool = async (items, limit, work, { stop = () => false, skipped 
  * @param {Function} deps.requestJira  (path, init) => Response, as the USER.
  * @param {object} [deps.logger]
  * @param {Function} [deps.sleep]  For the 429 retry (tests).
- * @param {Function} [deps.clock]  () => ms, for the time budget (tests).
+ * @param {Function} [deps.clock]  () => ms (tests).
+ * @param {number} [deps.deadline]  Clock time (ms) after which no new Jira
+ *   call is started; the resolver sets it from its own start. No deadline
+ *   by default.
  */
-export const createReportSource = ({ requestJira, logger = console, sleep, clock = defaultClock } = {}) => {
-  const jira = createDashboardQueries({ requestJira, logger, ...(sleep ? { sleep } : {}), source: 'report' });
+export const createReportSource = ({ requestJira, logger = console, sleep, clock = defaultClock, deadline = Infinity } = {}) => {
+  const passed = () => clock() >= deadline;
+  // Set once anything was cut short by the deadline, so the page can say so.
+  let reached = false;
+  const cutShort = () => {
+    reached = true;
+  };
+  const jira = createDashboardQueries({
+    requestJira,
+    logger,
+    ...(sleep ? { sleep } : {}),
+    source: 'report',
+    // A skipped retry (a count, a search page or a comment page) is cut
+    // short by the deadline too; a count then shows "—".
+    retryAllowed: (waitMs) => {
+      const allowed = clock() + waitMs < deadline;
+      if (!allowed) cutShort();
+      return allowed;
+    },
+  });
 
   /** { name: count | null } for every reportCountQueries entry. */
   const counts = async (scope) => {
@@ -133,23 +163,32 @@ export const createReportSource = ({ requestJira, logger = console, sleep, clock
     return Object.fromEntries(names.map((name, i) => [name, results[i].count]));
   };
 
+  // { issues, capped, timedOut } or null. `timedOut` is true when the
+  // deadline stopped the paging (searchPages checks it before every page).
   const tickets = async (name, body, cap) => {
     try {
-      return await jira.searchPages(name, body, { cap, pageSize: PAGE_SIZE });
+      const result = await jira.searchPages(name, body, { cap, pageSize: PAGE_SIZE, stop: passed });
+      if (result.timedOut) cutShort();
+      return { ...result, timedOut: result.timedOut === true };
     } catch (error) {
       return jira.fail(name, error);
     }
   };
 
-  /** { issues, capped } of flagged tickets (with the property), or null. */
+  /** { issues, capped, timedOut } of flagged tickets (with the property), or null. */
   const flaggedTickets = (scope) =>
     tickets('flagged tickets', { jql: flaggedJql(scope), fields: ['created', 'reporter'], properties: [PROPERTY_KEY] }, FLAGGED_CAP);
 
-  /** { issues, capped } of unflagged checked tickets (no property), or null. */
+  /** { issues, capped, timedOut } of unflagged checked tickets (no property), or null. */
   const baselineTickets = (scope) =>
     tickets('baseline tickets', { jql: baselineJql(scope), fields: ['created', 'reporter'] }, BASELINE_CAP);
 
-  // One ticket's first response, as an entry for responseFigures.
+  // One ticket's first response, as an entry for responseFigures. An entry
+  // cut short by the deadline is 'unknown' with `timedOut: true`.
+  const timedOutEntry = () => {
+    cutShort();
+    return { state: 'unknown', timedOut: true };
+  };
   const responseOf = async (issue) => {
     const key = issue && typeof issue.key === 'string' && ISSUE_KEY.test(issue.key) ? issue.key : null;
     const created = isoOrNull(issue && issue.fields && issue.fields.created);
@@ -157,6 +196,7 @@ export const createReportSource = ({ requestJira, logger = console, sleep, clock
     const reporter = reporterOf(issue);
     try {
       for (let page = 0; page < COMMENT_PAGES; page += 1) {
+        if (passed()) return timedOutEntry();
         const response = await jira.get('comments', commentsPath(key, page * COMMENT_PAGE_SIZE));
         if (!response.ok) throw Object.assign(new Error(`Reading comments failed with HTTP ${response.status}`), { status: response.status });
         const body = (await response.json()) || {};
@@ -173,6 +213,7 @@ export const createReportSource = ({ requestJira, logger = console, sleep, clock
       // More comments than we read, and no response among them.
       return { state: 'unknown' };
     } catch (error) {
+      if (isDeadlineError(error)) return timedOutEntry();
       jira.fail('comments', error);
       return { state: 'unknown' };
     }
@@ -181,23 +222,28 @@ export const createReportSource = ({ requestJira, logger = console, sleep, clock
   /**
    * First responses for a list of search results: a Map from ticket key to
    * an entry ({ state: 'responded', ms } | { state: 'none' } |
-   * { state: 'unknown' }), plus `timedOut`, the number of tickets not
-   * started because RESPONSE_BUDGET_MS had passed.
+   * { state: 'unknown' }), plus `timedOut`, the number of tickets the
+   * deadline cut short: not started, or stopped before a comment page.
    */
   const firstResponses = async (issues) => {
-    const startedMs = clock();
     let timedOut = 0;
-    const entries = await runPool(issues, RESPONSE_CONCURRENCY, responseOf, {
-      stop: () => clock() - startedMs >= RESPONSE_BUDGET_MS,
-      skipped: null,
-    });
+    const entries = await runPool(issues, RESPONSE_CONCURRENCY, responseOf, { stop: passed, skipped: null });
     const map = new Map();
     issues.forEach((issue, i) => {
-      if (entries[i] === null) timedOut += 1;
+      if (entries[i] === null) cutShort();
+      if (entries[i] === null || (entries[i] && entries[i].timedOut)) timedOut += 1;
       if (issue && typeof issue.key === 'string') map.set(issue.key, entries[i] || { state: 'unknown' });
     });
     return { responses: map, timedOut };
   };
 
-  return { projectFound: jira.projectFound, counts, flaggedTickets, baselineTickets, firstResponses };
+  return {
+    projectFound: jira.projectFound,
+    counts,
+    flaggedTickets,
+    baselineTickets,
+    firstResponses,
+    /** True once anything was cut short by the deadline. */
+    deadlineReached: () => reached,
+  };
 };

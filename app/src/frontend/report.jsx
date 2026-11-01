@@ -59,6 +59,7 @@ import {
   requestFromForm,
   reportDisplay,
   baselineDisplay,
+  baselineRequest,
   summaryRows,
 } from './reportView.js';
 import { summaryCsv, ticketsCsv, csvFileName } from './reportCsv.js';
@@ -214,7 +215,7 @@ const Report = ({ request }) => {
       // Only once the main figures are on screen (its own time limit).
       let base;
       try {
-        base = await invoke('getReportBaseline', request);
+        base = await invoke('getReportBaseline', baselineRequest(request, main));
       } catch {
         base = null;
       }
@@ -269,6 +270,7 @@ const Report = ({ request }) => {
         {baseline.state === 'loading' ? <Covers>Working out the unflagged baseline…</Covers> : null}
         {baseline.state === 'failed' ? <Covers>The baseline could not be loaded, so its row shows —.</Covers> : null}
         {baseline.state === 'ready' ? <Covers>{`Baseline: ${baseline.covers}`}</Covers> : null}
+        {baseline.state === 'ready' && baseline.timedOutText ? <Text>{baseline.timedOutText}</Text> : null}
       </Stack>
 
       <Stack space="space.100">

@@ -18,6 +18,8 @@ import {
   todayIn,
   cleanTimeZone,
   periodWords,
+  dateSpan,
+  subPeriod,
 } from '../src/shared/report.js';
 import {
   isResponse,
@@ -40,9 +42,10 @@ import {
   commentsPath,
   runPool,
   FLAGGED_CAP,
-  RESPONSE_BUDGET_MS,
+  REPORT_DEADLINE_MS,
 } from '../src/report/source.js';
-import { createReportResolvers, reportInput } from '../src/resolvers/report.js';
+import { createReportResolvers, reportInput, escalatedSpan } from '../src/resolvers/report.js';
+import { fitProperty } from '../src/processing/propertySize.js';
 import { COUNT_PATH, countQueries, periodQueries } from '../src/resolvers/dashboard.js';
 import { SEARCH_PATH } from '../src/resolvers/history.js';
 import { PROPERTY_KEY, processIssue, firstDetectedAtFor } from '../src/processing/processIssue.js';
@@ -52,6 +55,7 @@ import { DEFAULT_SETTINGS } from '../src/shared/settings.js';
 import {
   reportDisplay,
   baselineDisplay,
+  baselineRequest,
   summaryRows,
   requestFromForm,
   formDefaults,
@@ -65,7 +69,8 @@ import {
   LOAD_FAILED_TEXT,
 } from '../src/frontend/reportView.js';
 import { csvField, toCsv, ticketsCsv, summaryCsv, csvFileName, TICKET_COLUMNS, BOM } from '../src/frontend/reportCsv.js';
-import { snapshotJira } from '../scripts/energy-snapshot.mjs';
+import { snapshotJira, LATER_PROPERTY_FIELDS } from '../scripts/energy-snapshot.mjs';
+import { readFile } from 'node:fs/promises';
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -334,7 +339,7 @@ describe('firstDetectedAt is set once', () => {
     assert.deepEqual(firstDetectedAtFor({ firstDetectedAt: 'T0' }, true, 'T2'), { firstDetectedAt: 'T0' });
     assert.deepEqual(firstDetectedAtFor({ firstDetectedAt: 'T0' }, false, 'T2'), { firstDetectedAt: 'T0' });
     // A property written before #46: its last detectedAt.
-    assert.deepEqual(firstDetectedAtFor({ flagged: 'true', detectedAt: 'T1' }, true, 'T2'), { firstDetectedAt: 'T1' });
+    assert.deepEqual(firstDetectedAtFor({ flagged: 'true', detectedAt: 'T1' }, true, 'T2'), { firstDetectedAt: 'T1', firstDetectedAtFrom: 'detectedAt' });
     assert.deepEqual(firstDetectedAtFor({ flagged: 'false', detectedAt: 'T1' }, true, 'T2'), { firstDetectedAt: 'T2' });
   });
 
@@ -425,12 +430,15 @@ describe('report JQL', () => {
  * A fake Jira: counts by JQL (a function), flagged and baseline issues, and
  * comments by key. Records every call.
  */
-const fakeJira = ({ countOf = () => 3, flagged = [], baseline = [], comments = {}, project = 200, failSearch = false, rateLimitOnce = false } = {}) => {
+const fakeJira = ({ countOf = () => 3, flagged = [], baseline = [], comments = {}, project = 200, failSearch = false, rateLimitOnce = false, override } = {}) => {
   const calls = [];
   let limited = false;
   const requestJira = async (path, init = {}) => {
     const body = init.body ? JSON.parse(init.body) : null;
     calls.push({ path, method: init.method || 'GET', body });
+    // A test's own answer for this call (for example to move the clock).
+    const own = override ? override(path, body) : undefined;
+    if (own) return own;
     if (rateLimitOnce && !limited) {
       limited = true;
       return response(429, null, { 'Retry-After': '1' });
@@ -503,7 +511,7 @@ describe('getReport', () => {
     assert.equal(result.identified.total, 40);
     assert.equal(result.identified.flagged, 3);
     assert.equal(result.identified.flaggedShare, 8);
-    assert.deepEqual(result.sample, { read: 3, capped: false, cap: FLAGGED_CAP });
+    assert.deepEqual(result.sample, { read: 3, capped: false, cap: FLAGGED_CAP, timedOut: false });
     assert.deepEqual(result.response.all, { tickets: 2, responded: 1, noResponse: 1, notChecked: 0, medianMinutes: 30, p90Minutes: 30 });
     assert.equal(result.review.medianMinutes, 60);
     assert.equal(result.actions.priorityRaised, 2);
@@ -553,15 +561,23 @@ describe('getReport', () => {
     const many = Array.from({ length: FLAGGED_CAP + 5 }, (_, i) => issue(`ES-${i + 1}`, '2026-10-01T09:00:00.000Z', property()));
     const jira = fakeJira({ flagged: many, comments: Object.fromEntries(many.map((i) => [i.key, []])) });
     const result = await resolvers(jira).getReport({ payload: PAYLOAD });
-    assert.deepEqual(result.sample, { read: FLAGGED_CAP, capped: true, cap: FLAGGED_CAP });
+    assert.deepEqual(result.sample, { read: FLAGGED_CAP, capped: true, cap: FLAGGED_CAP, timedOut: false });
     assert.match(reportDisplay(result).actions.covers, /at most 200; there were more/);
   });
 
-  test('tickets not reached in the time budget are counted as not checked', async () => {
+  test('tickets not reached before the deadline are counted as not checked', async () => {
     let t = 0;
-    const jira = fakeJira({ flagged, comments: { 'ES-1': [], 'ES-2': [], 'ES-3': [] } });
-    const result = await resolvers(jira, { clock: () => (t += RESPONSE_BUDGET_MS) }).getReport({ payload: PAYLOAD });
+    // The first comment read takes the clock past the deadline.
+    const jira = fakeJira({
+      flagged,
+      comments: { 'ES-1': [], 'ES-2': [], 'ES-3': [] },
+      override: (path) => {
+        if (path.includes('/comment?')) t = REPORT_DEADLINE_MS;
+      },
+    });
+    const result = await resolvers(jira, { clock: () => t }).getReport({ payload: PAYLOAD });
     assert.ok(result.response.timedOut > 0);
+    assert.equal(result.deadlineReached, true);
     assert.equal(result.response.all.notChecked + result.response.all.noResponse, result.response.all.tickets);
     assert.ok(reportDisplay(result).about.some((l) => l.includes('time limit')));
   });
@@ -620,6 +636,11 @@ describe('getReportBaseline', () => {
       capped: false,
       cap: 200,
       timedOut: 0,
+      searchTimedOut: false,
+      budgetSeconds: REPORT_DEADLINE_MS / 1000,
+      searched: { from: '2026-10-01', to: '2026-10-31' },
+      matchesSample: false,
+      span: { from: '2026-10-01', to: '2026-10-01' },
     });
     const search = jira.calls.find((c) => c.path === SEARCH_PATH);
     assert.match(search.body.jql, /caresignalFlagged = "false"/);
@@ -735,5 +756,335 @@ describe('CSV export', () => {
     assert.ok(rows.some((r) => r[1] === 'Flagged tickets read' && /At most 200/.test(r[3])));
     assert.ok(rows.some((r) => r[1] === 'Period' && r[2] === '2026-10-01 to 2026-10-31' && /Europe\/London/.test(r[3])));
     assert.equal(csvFileName(result.scope, 'summary'), 'caresignal-ES-2026-10-01-to-2026-10-31-summary.csv');
+  });
+});
+
+// --- PR #51 review fixes -------------------------------------------------------------
+
+describe('review fix 1: a backfilled firstDetectedAt keeps its caveat', () => {
+  // A ticket first checked before #46: flagged, with only detectedAt.
+  const preIssue46 = async (extra = {}) => {
+    const jira = snapshotJira({
+      summary: 'Help',
+      description: 'My husband died last month and I cannot cope with the bills.',
+      comment: 'My husband died last month and I cannot cope.',
+    });
+    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: () => new Date('2026-10-05T10:00:00Z') });
+    delete jira.state.property.firstDetectedAt;
+    delete jira.state.property.firstDetectedAtFrom;
+    Object.assign(jira.state.property, extra);
+    return jira;
+  };
+  const factsOf = (prop) => ticketFacts(issue('ES-1', '2026-10-01T09:00:00.000Z', prop));
+
+  test('the marker is set only when copying from detectedAt, and kept after that', () => {
+    assert.deepEqual(firstDetectedAtFor({}, true, 'T2'), { firstDetectedAt: 'T2' });
+    assert.deepEqual(firstDetectedAtFor({ flagged: 'true', detectedAt: 'T1' }, true, 'T2'), { firstDetectedAt: 'T1', firstDetectedAtFrom: 'detectedAt' });
+    assert.deepEqual(firstDetectedAtFor({ firstDetectedAt: 'T1', firstDetectedAtFrom: 'detectedAt' }, true, 'T3'), {
+      firstDetectedAt: 'T1',
+      firstDetectedAtFrom: 'detectedAt',
+    });
+    assert.deepEqual(firstDetectedAtFor({ firstDetectedAt: 'T1', firstDetectedAtFrom: 'other' }, true, 'T3'), { firstDetectedAt: 'T1' });
+    assert.deepEqual(decisionStart(property({ firstDetectedAtFrom: 'detectedAt' })), { at: '2026-10-01T10:00:00.000Z', source: 'detected' });
+  });
+
+  test('a new detection gets no marker', async () => {
+    const jira = snapshotJira({ summary: 'Help', description: 'My husband died last month and I cannot cope with the bills.' });
+    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: () => new Date('2026-10-01T09:00:00Z') });
+    assert.equal(jira.state.property.firstDetectedAt, '2026-10-01T09:00:00.000Z');
+    assert.equal('firstDetectedAtFrom' in jira.state.property, false);
+  });
+
+  test('a later comment on a decided pre-#46 ticket: still counted in fallback', async () => {
+    const jira = await preIssue46({ status: 'confirmed', decidedAt: '2026-10-06T10:00:00.000Z' });
+    await processComment('10001', '30001', {
+      requestJira: jira.requestJira,
+      logger: quiet,
+      now: () => new Date('2026-10-07T09:00:00Z'),
+      clock: () => Date.parse('2026-10-07T09:00:00Z'),
+      sleep: async () => {},
+      token: 't',
+      llm: false,
+    });
+    const prop = jira.state.property;
+    assert.equal(prop.firstDetectedAt, '2026-10-05T10:00:00.000Z');
+    assert.equal(prop.firstDetectedAtFrom, 'detectedAt');
+    const f = factsOf(prop);
+    assert.equal(f.decisionStartSource, 'detected');
+    assert.equal(reviewFigures([f]).fallback, 1);
+  });
+
+  test('"Check this ticket" (processIssue again) on a pending pre-#46 ticket: marker set and kept on later runs', async () => {
+    const jira = await preIssue46();
+    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: () => new Date('2026-10-08T10:00:00Z') });
+    assert.equal(jira.state.property.firstDetectedAt, '2026-10-05T10:00:00.000Z');
+    assert.equal(jira.state.property.firstDetectedAtFrom, 'detectedAt');
+    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: () => new Date('2026-10-09T10:00:00Z') });
+    assert.equal(jira.state.property.firstDetectedAtFrom, 'detectedAt');
+    Object.assign(jira.state.property, { status: 'dismissed', decidedAt: '2026-10-10T10:00:00.000Z' });
+    assert.equal(reviewFigures([factsOf(jira.state.property)]).fallback, 1);
+  });
+
+  test('property trimming never drops the marker, and the energy snapshot leaves it out', () => {
+    const big = {
+      ...property({ firstDetectedAtFrom: 'detectedAt' }),
+      quietComments: Array.from({ length: 4000 }, (_, i) => `c${i}`),
+      history: Array.from({ length: 50 }, () => ({ status: 'dismissed', reopenedAt: '2026-10-02T00:00:00Z' })),
+    };
+    const fitted = fitProperty(big);
+    assert.ok(fitted !== big);
+    assert.equal(fitted.firstDetectedAt, big.firstDetectedAt);
+    assert.equal(fitted.firstDetectedAtFrom, 'detectedAt');
+    assert.ok(LATER_PROPERTY_FIELDS.includes('firstDetectedAt'));
+    assert.ok(LATER_PROPERTY_FIELDS.includes('firstDetectedAtFrom'));
+  });
+});
+
+const BASELINE_FIGURES = { tickets: 5, responded: 2, noResponse: 0, notChecked: 3, medianMinutes: 10, p90Minutes: 20, capped: false, cap: 200 };
+
+describe('review fix 2: the baseline time-out is shown and exported', () => {
+  test('under the table and in the covers text that goes into the CSV', async () => {
+    const base = {
+      ok: true,
+      scope: { projectKey: 'ES', period: { from: '2026-10-01', to: '2026-10-31' }, timeZone: 'Europe/London' },
+      baseline: {
+        ...BASELINE_FIGURES,
+        timedOut: 3,
+        searchTimedOut: false,
+        budgetSeconds: 18,
+        searched: { from: '2026-10-01', to: '2026-10-31' },
+        matchesSample: false,
+        span: { from: '2026-10-01', to: '2026-10-02' },
+      },
+    };
+    const display = baselineDisplay(base);
+    assert.match(display.timedOutText, /^3 baseline tickets were not checked for a reply because the report reached its time limit \(18 seconds\)/);
+    assert.ok(display.covers.includes(display.timedOutText));
+    const result = await resolvers(fakeJira()).getReport({ payload: PAYLOAD });
+    const rows = summaryRows(reportDisplay(result), display, result);
+    const baselineRows = rows.filter((r) => r[1].startsWith('Unflagged tickets (baseline)'));
+    assert.ok(baselineRows.length > 0);
+    assert.ok(baselineRows.every((r) => r[3].includes('time limit (18 seconds)')));
+    // No time-out: no line.
+    assert.equal(baselineDisplay({ ...base, baseline: { ...base.baseline, timedOut: 0 } }).timedOutText, null);
+  });
+
+  test('the page renders the line under the table', async () => {
+    const jsx = await readFile(new URL('../src/frontend/report.jsx', import.meta.url), 'utf8');
+    assert.match(jsx, /baseline\.timedOutText \? <Text>\{baseline\.timedOutText\}<\/Text>/);
+  });
+});
+
+describe("review fix 3: the baseline covers the escalated sample's dates", () => {
+  const flagged = [
+    issue('ES-1', '2026-10-03T09:00:00.000Z', property()),
+    issue('ES-2', '2026-10-07T23:30:00.000Z', property()), // 8 Oct in London (BST)
+    issue('ES-3', '2026-10-20T09:00:00.000Z', property({ escalated: 'false' })), // not escalated
+  ];
+
+  test('date helpers', () => {
+    assert.deepEqual(dateSpan(['2026-10-07T23:30:00.000Z', '2026-10-03T09:00:00.000Z'], 'Europe/London'), { from: '2026-10-03', to: '2026-10-08' });
+    assert.deepEqual(dateSpan(['2026-10-07T23:30:00.000Z'], null), { from: '2026-10-07', to: '2026-10-07' });
+    assert.equal(dateSpan([], 'UTC'), null);
+    const period = checkPeriod({ from: '2026-10-01', to: '2026-10-31' }).period;
+    assert.equal(subPeriod(period, { from: '2026-10-03', to: '2026-10-08' }).endExclusive, '2026-10-09');
+    assert.equal(subPeriod(period, { from: '2026-09-30', to: '2026-10-08' }), period);
+    assert.equal(subPeriod(period, { from: '2026-10-09', to: '2026-10-08' }), period);
+    assert.equal(subPeriod(period, { from: 'x" OR', to: '2026-10-08' }), period);
+    assert.equal(subPeriod(period, undefined), period);
+    // No time zone: UTC dates, widened a day each side, inside the period.
+    const facts = flagged.map((i) => ticketFacts(i));
+    assert.deepEqual(escalatedSpan(facts, period, 'Europe/London'), { from: '2026-10-03', to: '2026-10-08' });
+    assert.deepEqual(escalatedSpan(facts, period, null), { from: '2026-10-02', to: '2026-10-08' });
+    assert.deepEqual(escalatedSpan([ticketFacts(issue('ES-1', '2026-10-01T09:00:00Z', property()))], period, null), { from: '2026-10-01', to: '2026-10-02' });
+    assert.equal(escalatedSpan(facts.filter((f) => !f.escalated), period, 'UTC'), null);
+  });
+
+  test('getReport gives the span; the page sends it; the baseline searches only those dates and states both ranges', async () => {
+    const baseline = [issue('ES-10', '2026-10-04T09:00:00.000Z', null), issue('ES-11', '2026-10-05T09:00:00.000Z', null)];
+    const jira = fakeJira({ flagged, baseline, comments: { 'ES-1': [], 'ES-2': [], 'ES-3': [], 'ES-10': [], 'ES-11': [] } });
+    const r = resolvers(jira);
+    const result = await r.getReport({ payload: PAYLOAD });
+    assert.deepEqual(result.response.span, { from: '2026-10-03', to: '2026-10-08' });
+    const request = baselineRequest(PAYLOAD, result);
+    assert.deepEqual(request, { ...PAYLOAD, baselineFrom: '2026-10-03', baselineTo: '2026-10-08' });
+    const base = await r.getReportBaseline({ payload: request });
+    const search = jira.calls.filter((c) => c.path === SEARCH_PATH).pop();
+    assert.ok(
+      search.body.jql.startsWith('project = "ES" AND created >= "2026-10-03" AND created < "2026-10-09" AND caresignalFlagged = "false"'),
+      search.body.jql
+    );
+    assert.deepEqual(base.baseline.searched, { from: '2026-10-03', to: '2026-10-08' });
+    assert.equal(base.baseline.matchesSample, true);
+    assert.deepEqual(base.baseline.span, { from: '2026-10-04', to: '2026-10-05' });
+
+    const display = reportDisplay(result);
+    assert.match(display.response.covers, /The escalated tickets read were created from 3 Oct 2026 to 8 Oct 2026 \(dates in Europe\/London\)/);
+    const b = baselineDisplay(base);
+    assert.match(b.covers, /created from 3 Oct 2026 to 8 Oct 2026, the dates the escalated tickets read cover/);
+    assert.match(b.covers, /The baseline tickets read were created from 4 Oct 2026 to 5 Oct 2026/);
+    const rows = summaryRows(display, b, result);
+    assert.ok(rows.some((row) => row[1] === 'All escalated tickets: tickets' && row[3].includes('3 Oct 2026 to 8 Oct 2026')));
+    assert.ok(rows.some((row) => row[1] === 'Unflagged tickets (baseline): tickets' && row[3].includes('4 Oct 2026 to 5 Oct 2026')));
+  });
+
+  test('no escalated tickets: the baseline keeps the whole period and says so', async () => {
+    const jira = fakeJira({ flagged: [flagged[2]], baseline: [], comments: { 'ES-3': [] } });
+    const r = resolvers(jira);
+    const result = await r.getReport({ payload: PAYLOAD });
+    assert.equal(result.response.span, null);
+    assert.deepEqual(baselineRequest(PAYLOAD, result), PAYLOAD);
+    const base = await r.getReportBaseline({ payload: baselineRequest(PAYLOAD, result) });
+    assert.deepEqual(base.baseline.searched, { from: '2026-10-01', to: '2026-10-31' });
+    assert.equal(base.baseline.matchesSample, false);
+    assert.match(reportDisplay(result).response.covers, /No escalated tickets were read/);
+    assert.match(baselineDisplay(base).covers, /the whole period \(there were no escalated tickets to match\)/);
+    assert.match(baselineDisplay(base).covers, /No baseline tickets were read/);
+  });
+
+  test('dates outside the period are ignored (whole period)', async () => {
+    const jira = fakeJira();
+    const base = await resolvers(jira).getReportBaseline({ payload: { ...PAYLOAD, baselineFrom: '2026-09-01', baselineTo: '2026-10-05' } });
+    assert.deepEqual(base.baseline.searched, { from: '2026-10-01', to: '2026-10-31' });
+    assert.equal(base.baseline.matchesSample, false);
+  });
+});
+
+describe('review fix 4: one deadline from the start of the resolver', () => {
+  const tickets = [issue('ES-1', '2026-10-01T09:00:00.000Z', property()), issue('ES-2', '2026-10-02T09:00:00.000Z', property())];
+
+  test('the deadline counts from the start: slow early calls leave no time for the search', async () => {
+    let t = 0;
+    const jira = fakeJira({
+      flagged: tickets,
+      comments: { 'ES-1': [], 'ES-2': [] },
+      override: (path) => {
+        if (path === '/rest/api/3/project/ES') t = REPORT_DEADLINE_MS + 1;
+      },
+    });
+    const result = await resolvers(jira, { clock: () => t }).getReport({ payload: PAYLOAD });
+    assert.equal(jira.calls.filter((c) => c.path === SEARCH_PATH).length, 0);
+    assert.deepEqual(result.sample, { read: 0, capped: true, cap: FLAGGED_CAP, timedOut: true });
+    assert.equal(result.deadlineReached, true);
+    const display = reportDisplay(result);
+    assert.match(display.actions.covers, /reached its time limit before it read them all/);
+    assert.ok(display.about.some((l) => l.includes(`time limit (${REPORT_DEADLINE_MS / 1000} seconds)`)));
+  });
+
+  test('checked before every search page: paging stops and says so', async () => {
+    let t = 0;
+    const baseline = Array.from({ length: 150 }, (_, i) => issue(`ES-${100 + i}`, '2026-10-01T09:00:00.000Z', null));
+    const jira = fakeJira({
+      baseline,
+      comments: Object.fromEntries(baseline.map((i) => [i.key, []])),
+      override: (path) => {
+        if (path === SEARCH_PATH) t = REPORT_DEADLINE_MS; // the first page uses up the time
+      },
+    });
+    const base = await resolvers(jira, { clock: () => t }).getReportBaseline({ payload: PAYLOAD });
+    assert.equal(jira.calls.filter((c) => c.path === SEARCH_PATH).length, 1);
+    assert.equal(base.baseline.searchTimedOut, true);
+    assert.equal(base.baseline.capped, true);
+    // Its tickets are not started either: all timed out, not dropped.
+    assert.equal(base.baseline.tickets, 100);
+    assert.equal(base.baseline.timedOut, 100);
+    assert.equal(base.baseline.notChecked, 100);
+    const display = baselineDisplay(base);
+    assert.match(display.covers, /reached its time limit before it read them all/);
+    assert.match(display.timedOutText, /^100 baseline tickets were not checked/);
+  });
+
+  test('checked before every comment page: a ticket cut short is timed out', async () => {
+    let t = 0;
+    const page = Array.from({ length: 100 }, (_, i) => customerComment(`2026-10-01T09:${String(i % 60).padStart(2, '0')}:00.000Z`));
+    const jira = fakeJira({
+      flagged: [tickets[0]],
+      override: (path) => {
+        if (path.includes('/comment?')) {
+          t = REPORT_DEADLINE_MS; // the first page uses up the time
+          return response(200, { comments: page, total: 250, startAt: 0, maxResults: 100 });
+        }
+        return undefined;
+      },
+    });
+    const result = await resolvers(jira, { clock: () => t }).getReport({ payload: PAYLOAD });
+    assert.equal(jira.calls.filter((c) => c.path.includes('/comment?')).length, 1);
+    assert.equal(result.response.timedOut, 1);
+    assert.equal(result.response.all.notChecked, 1);
+    assert.equal(result.rows[0].firstResponse, 'unknown');
+  });
+
+  test('a 429 retry whose wait would cross the deadline is skipped', async () => {
+    let slept = 0;
+    let first = true;
+    const jira = fakeJira({
+      flagged: [tickets[0]],
+      override: (path) => (path.includes('/comment?') ? response(429, null, { 'Retry-After': '1' }) : undefined),
+    });
+    const result = await resolvers(jira, {
+      // The resolver starts at 0; every later reading is 0.5 s before the
+      // deadline, and Retry-After asks for 1 s.
+      clock: () => {
+        if (first) {
+          first = false;
+          return 0;
+        }
+        return REPORT_DEADLINE_MS - 500;
+      },
+      sleep: async () => {
+        slept += 1;
+      },
+    }).getReport({ payload: PAYLOAD });
+    assert.equal(slept, 0);
+    assert.equal(jira.calls.filter((c) => c.path.includes('/comment?')).length, 1);
+    assert.equal(result.response.timedOut, 1);
+    assert.equal(result.deadlineReached, true);
+  });
+
+  test('a 429 retry with time left still happens', async () => {
+    let slept = 0;
+    let limited = false;
+    const jira = fakeJira({
+      flagged: [tickets[0]],
+      comments: { 'ES-1': [agentReply('2026-10-01T09:30:00.000Z')] },
+      override: (path) => {
+        if (path.includes('/comment?') && !limited) {
+          limited = true;
+          return response(429, null, { 'Retry-After': '1' });
+        }
+        return undefined;
+      },
+    });
+    const result = await resolvers(jira, {
+      clock: () => 0,
+      sleep: async () => {
+        slept += 1;
+      },
+    }).getReport({ payload: PAYLOAD });
+    assert.equal(slept, 1);
+    assert.equal(result.response.timedOut, 0);
+    assert.equal(result.rows[0].firstResponse, 'responded');
+    assert.equal(result.deadlineReached, false);
+  });
+
+  test("the deadline stays inside Forge's 25 s limit", () => {
+    assert.ok(REPORT_DEADLINE_MS <= 20000);
+  });
+});
+
+describe('review fixes 5 and 6: CSV', () => {
+  test('time columns say UTC', () => {
+    assert.ok(TICKET_COLUMNS.includes('Created (UTC)'));
+    assert.ok(TICKET_COLUMNS.includes('Decided at (UTC)'));
+    assert.ok(!TICKET_COLUMNS.includes('Created'));
+    assert.ok(!TICKET_COLUMNS.includes('Decided at'));
+  });
+
+  test('a leading tab or carriage return is guarded too', () => {
+    assert.equal(csvField('\t=1'), "'\t=1");
+    assert.equal(csvField('\r=1'), `"'\r=1"`);
+    assert.equal(csvField('@x'), "'@x");
+    assert.equal(csvField('+1'), "'+1");
+    assert.equal(csvField('a\tb'), 'a\tb');
   });
 });

@@ -8,10 +8,19 @@
 //   getReport          the period's counts, the flagged tickets read, and
 //                      their first responses;
 //   getReportBaseline  the baseline: time to first response for unflagged
-//                      tickets in the same project and period. The page asks
-//                      for it after getReport has rendered, so each resolver
-//                      has its own 25 s Forge time limit (see
+//                      tickets in the same project, created on the dates the
+//                      escalated sample covers (`response.span` from
+//                      getReport, sent back as baselineFrom/baselineTo), so
+//                      the two samples are comparable; the whole period when
+//                      the escalated sample is empty. The page asks for it
+//                      after getReport has rendered, so each resolver has
+//                      its own 25 s Forge time limit (see
 //                      ../report/source.js).
+//
+// Time limit: each call sets one deadline, REPORT_DEADLINE_MS from its own
+// start, and passes it to the data source, which checks it before every
+// search page, ticket and comment page, and skips a 429 retry that would
+// cross it. What it cuts short is counted as timed out and the page says so.
 //
 // Who it runs as: the viewer (`asUser()`), like the overview gadget. Jira's
 // search and comment APIs only return what the viewer may browse, so the
@@ -27,12 +36,14 @@
 // or adding the note is turned off, because those counts then only cover
 // crisis tickets (a crisis always gets both actions).
 //
-// Payload (from the page, never trusted): { projectKey, from, to, timeZone }.
+// Payload (from the page, never trusted): { projectKey, from, to, timeZone },
+// plus, for getReportBaseline, { baselineFrom, baselineTo }: dates inside
+// the period (subPeriod; anything else means the whole period).
 // `from` and `to` are "YYYY-MM-DD" (see ../shared/report.js). `timeZone` is
 // only echoed back for the page and the CSV, after cleanTimeZone: Jira uses
 // the viewer's own profile time zone for the dates, whatever we send.
 
-import { createReportSource, reportScope, FLAGGED_CAP, BASELINE_CAP, RESPONSE_BUDGET_MS } from '../report/source.js';
+import { createReportSource, reportScope, FLAGGED_CAP, BASELINE_CAP, REPORT_DEADLINE_MS } from '../report/source.js';
 import {
   ticketFacts,
   ticketRow,
@@ -46,7 +57,7 @@ import { CATEGORY_KEYS } from './dashboard.js';
 import { CATEGORIES } from '../detection/rules.js';
 import { psrNeedsFor } from '../detection/psr.js';
 import { cleanProjectKey, dismissPercent } from '../shared/dashboard.js';
-import { checkPeriod, periodJql, cleanTimeZone } from '../shared/report.js';
+import { checkPeriod, periodJql, cleanTimeZone, dateSpan, subPeriod, addDays, dateMs } from '../shared/report.js';
 import { DEFAULT_SETTINGS, presetInfo } from '../shared/settings.js';
 
 /**
@@ -70,6 +81,29 @@ export const reportInput = (payload) => {
 const scopeOf = (input) => ({ projectKey: input.projectKey, period: input.period, timeZone: input.timeZone });
 
 /**
+ * The dates the escalated tickets read were created on, as { from, to } in
+ * the report's time zone, or null when there are none. Without a known time
+ * zone the dates are worked out in UTC, so they are widened by a day on
+ * each side (inside the period): Jira reads the dates in the viewer's own
+ * time zone, which could be a day either way.
+ */
+export const escalatedSpan = (facts, period, timeZone) => {
+  const span = dateSpan(
+    facts.filter((f) => f.escalated).map((f) => f.created),
+    timeZone
+  );
+  if (!span || timeZone) return span;
+  const from = addDays(span.from, -1);
+  const to = addDays(span.to, 1);
+  return {
+    from: dateMs(from) < dateMs(period.from) ? period.from : from,
+    to: dateMs(to) > dateMs(period.to) ? period.to : to,
+  };
+};
+
+const DEADLINE_SECONDS = REPORT_DEADLINE_MS / 1000;
+
+/**
  * Build both resolvers.
  *
  * @param {object} deps
@@ -77,7 +111,7 @@ const scopeOf = (input) => ({ projectKey: input.projectKey, period: input.period
  * @param {Function} [deps.loadSettings]  () => Promise<settings>, as the app.
  * @param {object} [deps.logger]
  * @param {Function} [deps.sleep]  For the 429 retry (tests).
- * @param {Function} [deps.clock]  () => ms, for the time budget (tests).
+ * @param {Function} [deps.clock]  () => ms, for the deadline (tests).
  * @param {Function} [deps.now]  () => Date, for "report ran at" (tests).
  */
 export const createReportResolvers = ({
@@ -85,28 +119,29 @@ export const createReportResolvers = ({
   loadSettings = async () => DEFAULT_SETTINGS,
   logger = console,
   sleep,
-  clock,
+  clock = () => Date.now(),
   now = () => new Date(),
 } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createReportResolvers needs requestJira');
-  const source = createReportSource({ requestJira, logger, sleep, ...(clock ? { clock } : {}) });
 
-  // Shared start: check the payload, then the project (one GET, as the
-  // viewer). The approximate count answers 0 for a project that does not
-  // exist (issue #35), so without this an unknown key would show zeros.
+  // Shared start: set the call's deadline, check the payload, then the
+  // project (one GET, as the viewer). The approximate count answers 0 for a
+  // project that does not exist (issue #35), so without this an unknown key
+  // would show zeros.
   const begin = async (req) => {
+    const source = createReportSource({ requestJira, logger, sleep, clock, deadline: clock() + REPORT_DEADLINE_MS });
     const checked = reportInput(req && req.payload);
     if (!checked.ok) return checked;
     if ((await source.projectFound(checked.input.projectKey)) === false) {
       return { ok: false, error: { code: 'unknown-project' }, scope: scopeOf(checked.input) };
     }
-    return checked;
+    return { ...checked, source };
   };
 
   const getReport = async (req) => {
     const started = await begin(req);
     if (!started.ok) return started;
-    const { input } = started;
+    const { input, source } = started;
 
     let settings;
     try {
@@ -151,9 +186,16 @@ export const createReportResolvers = ({
       },
       // Null when the flagged tickets could not be read: the page then shows
       // "—" for every figure that depends on them.
-      sample: flagged ? { read: facts.length, capped: flagged.capped, cap: FLAGGED_CAP } : null,
+      sample: flagged ? { read: facts.length, capped: flagged.capped, cap: FLAGGED_CAP, timedOut: flagged.timedOut } : null,
+      // `span`: the dates the escalated tickets read were created on (null
+      // when there are none); the page sends it back for the baseline.
       response: flagged
-        ? { ...escalatedResponseFigures(facts, responses), timedOut, budgetSeconds: RESPONSE_BUDGET_MS / 1000 }
+        ? {
+            ...escalatedResponseFigures(facts, responses),
+            timedOut,
+            budgetSeconds: DEADLINE_SECONDS,
+            span: escalatedSpan(facts, input.period, input.timeZone),
+          }
         : null,
       review: {
         pending: counts.pending,
@@ -164,14 +206,21 @@ export const createReportResolvers = ({
       },
       actions: flagged ? actionFigures(facts) : null,
       rows: flagged ? facts.map((f) => ticketRow(f, responses.get(f.key))) : null,
+      // True when the deadline cut anything short (see ../report/source.js).
+      deadlineReached: source.deadlineReached(),
+      deadlineSeconds: DEADLINE_SECONDS,
     };
   };
 
   const getReportBaseline = async (req) => {
     const started = await begin(req);
     if (!started.ok) return started;
-    const { input } = started;
-    const baseline = await source.baselineTickets(input.scope);
+    const { input, source } = started;
+    const payload = (req && req.payload) || {};
+    // The escalated sample's dates, inside the period; else the whole period.
+    const searched = subPeriod(input.period, { from: payload.baselineFrom, to: payload.baselineTo });
+    const scope = reportScope(input.projectKey, periodJql(searched));
+    const baseline = await source.baselineTickets(scope);
     if (!baseline) return { ok: true, scope: scopeOf(input), baseline: null };
     const { responses, timedOut } = await source.firstResponses(baseline.issues);
     return {
@@ -181,7 +230,20 @@ export const createReportResolvers = ({
         ...responseFigures([...responses.values()]),
         capped: baseline.capped,
         cap: BASELINE_CAP,
+        // Tickets the deadline cut short: comments not read, plus whether
+        // the search itself stopped early.
         timedOut,
+        searchTimedOut: baseline.timedOut,
+        budgetSeconds: DEADLINE_SECONDS,
+        // The dates searched, and the dates the tickets read were created on.
+        searched: { from: searched.from, to: searched.to },
+        // True when the search used the escalated sample's dates (subPeriod
+        // hands back the period itself when it did not).
+        matchesSample: searched !== input.period,
+        span: dateSpan(
+          baseline.issues.map((issue) => issue && issue.fields && issue.fields.created),
+          input.timeZone
+        ),
       },
     };
   };

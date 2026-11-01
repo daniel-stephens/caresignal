@@ -64,7 +64,9 @@ export const PROPERTY_KEY = 'caresignal';
 //   - `history`: earlier decisions, kept when a comment re-opens a dismissed
 //     ticket.
 // Issue #46 (compliance report) added `firstDetectedAt`, when the first
-// signal was found, set once (see firstDetectedAtFor). No new version.
+// signal was found, set once, and `firstDetectedAtFrom: 'detectedAt'` when
+// it was copied from a pre-#46 `detectedAt` (see firstDetectedAtFor). No
+// new version.
 // Every write goes through fitProperty (./propertySize.js), which keeps the
 // value well under Jira's 32 KB limit.
 export const PROPERTY_VERSION = 3;
@@ -568,19 +570,32 @@ export const writeProperty = async (requestJira, issueId, value) => {
  * Why: `detectedAt` is rewritten every time processIssue runs (a trigger
  * retry, the panel's "Check this ticket"), so a time measured from it would
  * shift after a re-run. `firstDetectedAt` is set once and never moved:
- *   - already set: kept as it is;
+ *   - already set: kept as it is, with its `firstDetectedAtFrom` marker
+ *     when it has one;
  *   - not set, but the stored property is already flagged (written before
- *     #46): its `detectedAt`, the earliest time we still know;
- *   - not set, and this run finds the first signal: this run's time.
+ *     #46): its `detectedAt`, the earliest time we still know, with
+ *     `firstDetectedAtFrom: 'detectedAt'`. That `detectedAt` is the last
+ *     run's time, which an earlier re-run may already have moved, so the
+ *     marker lets the report keep counting the ticket as a fallback ("may
+ *     be shorter than it really was"; decisionStart in ../report/figures.js);
+ *   - not set, and this run finds the first signal: this run's time, with
+ *     no marker (it is the real first detection).
  * A later customer comment that brings the first signal sets it too (see
- * mergeCommentIntoProperty in ./processComment.js).
+ * mergeCommentIntoProperty in ./processComment.js). Both fields are small
+ * top-level values, which fitProperty (./propertySize.js) never trims.
  */
+export const FIRST_DETECTED_FROM_DETECTED_AT = 'detectedAt';
 export const firstDetectedAtFor = (prior, flagged, detectedAt) => {
   const isTime = (value) => typeof value === 'string' && value !== '';
-  if (prior && isTime(prior.firstDetectedAt)) return { firstDetectedAt: prior.firstDetectedAt };
+  if (prior && isTime(prior.firstDetectedAt)) {
+    return {
+      firstDetectedAt: prior.firstDetectedAt,
+      ...(prior.firstDetectedAtFrom === FIRST_DETECTED_FROM_DETECTED_AT ? { firstDetectedAtFrom: FIRST_DETECTED_FROM_DETECTED_AT } : {}),
+    };
+  }
   if (!flagged) return {};
   const earlier = prior && isTrue(prior.flagged) && isTime(prior.detectedAt) ? prior.detectedAt : null;
-  return { firstDetectedAt: earlier || detectedAt };
+  return earlier ? { firstDetectedAt: earlier, firstDetectedAtFrom: FIRST_DETECTED_FROM_DETECTED_AT } : { firstDetectedAt: detectedAt };
 };
 
 /**
@@ -636,6 +651,8 @@ export const firstDetectedAtFor = (prior, flagged, detectedAt) => {
  *     detectedAt: ISO timestamp,        // this run; rewritten on every run
  *     firstDetectedAt?: ISO timestamp,  // first signal found; set once
  *                                       // (issue #46, firstDetectedAtFor)
+ *     firstDetectedAtFrom?: "detectedAt", // firstDetectedAt was copied from
+ *                                       // a pre-#46 detectedAt
  *     priorityChecked: boolean,         // we made our one priority decision;
  *                                       // never evaluated again, so a later
  *                                       // manual lowering is respected

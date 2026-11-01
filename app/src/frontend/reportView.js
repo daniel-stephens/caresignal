@@ -151,10 +151,31 @@ export const scopeText = (scope) =>
 export const sampleText = (sample) => {
   if (!sample) return `${MISSING} (${FAILED_REASON}: the flagged tickets could not be read)`;
   const read = plural(sample.read, 'flagged ticket', 'flagged tickets');
+  if (sample.timedOut) {
+    return `the first ${read} of the period (oldest first). The report reached its time limit before it read them all; the rest are not in these figures.`;
+  }
   return sample.capped
     ? `the first ${read} of the period (oldest first). The report reads at most ${sample.cap}; there were more, and they are not in these figures.`
     : `all ${read} of the period.`;
 };
+
+/** "1 Oct 2026 to 3 Oct 2026" for a { from, to } of dates, or null. */
+export const spanWords = (span) => (span && span.from && span.to ? periodWords(span) : null);
+
+/** The dates the escalated tickets read were created on, as a sentence. */
+export const escalatedSpanText = (response, timeZone) => {
+  const words = spanWords(response && response.span);
+  const zone = timeZone || 'UTC';
+  return words
+    ? `The escalated tickets read were created from ${words} (dates in ${zone}).`
+    : 'No escalated tickets were read, so no dates are covered.';
+};
+
+/** The time-out line for a group of tickets, or null when none timed out. */
+export const timedOutText = (count, seconds, what) =>
+  isCount(count) && count > 0
+    ? `${plural(count, `${what} ticket was`, `${what} tickets were`)} not checked for a reply because the report reached its time limit (${seconds} seconds); they are counted as "not checked".`
+    : null;
 
 // --- The view model ------------------------------------------------------------
 
@@ -176,20 +197,53 @@ const responseRow = (key, label, figures) =>
       }
     : { key, label, tickets: MISSING, responded: MISSING, median: MISSING, p90: MISSING, noResponse: MISSING, notChecked: MISSING };
 
-/** The baseline's state for the page: loading, failed or the figures. */
+/**
+ * The baseline's state for the page: loading, failed or the figures.
+ * `covers` says which dates were searched (the escalated sample's, or the
+ * whole period), the dates the tickets read were created on, the cap and
+ * any time-out; it goes on the page and into the CSV. `timedOutText` is the
+ * time-out line shown under the table (null when none).
+ */
 export const baselineDisplay = (result) => {
   if (result === undefined) return { state: 'loading' };
   if (!result || !result.ok || !result.baseline) return { state: 'failed', row: responseRow('baseline', 'Unflagged tickets (baseline)', null) };
   const b = result.baseline;
+  const zone = (result.scope && result.scope.timeZone) || 'UTC';
+  const tickets = plural(b.tickets, 'unflagged ticket', 'unflagged tickets');
+  const searchedWords = spanWords(b.searched);
+  const where = searchedWords
+    ? b.matchesSample
+      ? `created from ${searchedWords}, the dates the escalated tickets read cover`
+      : `created from ${searchedWords}, the whole period (there were no escalated tickets to match)`
+    : 'created in the period';
+  const which = b.searchTimedOut
+    ? `The first ${tickets} ${where} (oldest first) that CareSignal checked. The report reached its time limit before it read them all; the rest are not in this row.`
+    : b.capped
+      ? `The first ${tickets} ${where} (oldest first) that CareSignal checked, at most ${b.cap}. There were more; they are not in this row.`
+      : `All ${tickets} ${where} that CareSignal checked.`;
+  const spanText = spanWords(b.span)
+    ? `The baseline tickets read were created from ${spanWords(b.span)} (dates in ${zone}).`
+    : 'No baseline tickets were read.';
+  const timeOut = timedOutText(b.timedOut, b.budgetSeconds, 'baseline');
   return {
     state: 'ready',
     row: responseRow('baseline', 'Unflagged tickets (baseline)', b),
-    covers: b.capped
-      ? `The first ${plural(b.tickets, 'unflagged ticket', 'unflagged tickets')} of the period (oldest first), at most ${b.cap}. There were more; they are not in this row.`
-      : `All ${plural(b.tickets, 'unflagged ticket', 'unflagged tickets')} of the period that CareSignal checked.`,
+    covers: [which, spanText, ...(timeOut ? [timeOut] : [])].join(' '),
     timedOut: b.timedOut,
+    timedOutText: timeOut,
     figures: b,
   };
+};
+
+/**
+ * What the page sends to getReportBaseline: the request, plus the dates the
+ * escalated sample covers (response.span), so the baseline searches the same
+ * dates. Without escalated tickets read, the request alone (the whole
+ * period).
+ */
+export const baselineRequest = (request, result) => {
+  const span = result && result.response && result.response.span;
+  return span && span.from && span.to ? { ...request, baselineFrom: span.from, baselineTo: span.to } : request;
 };
 
 /**
@@ -228,7 +282,7 @@ export const reportDisplay = (result) => {
   };
 
   const responseSection = {
-    covers: `Escalated tickets among ${sampleCovers} Time from the ticket being created to the first public reply by someone other than the customer (not an internal note, and not CareSignal or another app). The median and the 90th percentile cover tickets with a reply; tickets with no reply yet, and tickets whose comments could not be read, are counted in their own columns.`,
+    covers: `Escalated tickets among ${sampleCovers} ${escalatedSpanText(response, scope.timeZone)} Time from the ticket being created to the first public reply by someone other than the customer (not an internal note, and not CareSignal or another app). The median and the 90th percentile cover tickets with a reply; tickets with no reply yet, and tickets whose comments could not be read, are counted in their own columns.`,
     rows: response
       ? [
           responseRow('all', 'All escalated tickets', response.all),
@@ -378,9 +432,11 @@ export const aboutText = (result) => {
     'Not covered: tickets created before CareSignal was installed (it never checked them; compare "Tickets created" with "Checked by CareSignal"), deleted tickets, and deleted comments (if the first reply was deleted, the next one counts). An edited reply counts from when it was first posted.',
     'A reply is a public comment by someone who is not the reporter, not a portal customer and not an app account. Internal notes, including CareSignal\'s own, never count. Up to 300 comments are read per ticket.',
   ];
-  if (response && response.timedOut > 0) {
+  const responseTimeOut = response ? timedOutText(response.timedOut, response.budgetSeconds, 'flagged') : null;
+  if (responseTimeOut) lines.push(responseTimeOut);
+  if (result.deadlineReached && !responseTimeOut) {
     lines.push(
-      `${plural(response.timedOut, 'ticket was', 'tickets were')} not checked for a reply because the report reached its time limit (${response.budgetSeconds} seconds); they are counted as "not checked".`
+      `The report reached its time limit (${result.deadlineSeconds} seconds) before it finished; what it could not finish is counted as "not checked" or shows ${MISSING}.`
     );
   }
   if (review.fallback > 0) {
@@ -406,7 +462,7 @@ export const summaryRows = (display, baseline, result) => {
   add('Report', 'Period', `${scope.period.from} to ${scope.period.to}`, `Tickets created in this period, whole days in ${scope.timeZone || 'the viewer\'s Jira time zone'}`);
   add('Report', 'Ran at', result.ranAt, 'UTC');
   add('Report', 'Runs as', 'the viewer', RUNS_AS_TEXT);
-  add('Report', 'Flagged tickets read', result.sample ? String(result.sample.read) : MISSING, result.sample ? `At most ${result.sample.cap}, oldest first${result.sample.capped ? '; there were more, not read' : ''}` : '');
+  add('Report', 'Flagged tickets read', result.sample ? String(result.sample.read) : MISSING, result.sample ? `At most ${result.sample.cap}, oldest first${result.sample.timedOut ? '; the report reached its time limit before it read them all' : result.sample.capped ? '; there were more, not read' : ''}` : '');
   for (const tile of display.identified.tiles) add('Identified', tile.label, tile.value, display.identified.covers);
   for (const c of display.identified.categories) {
     add('Identified', `${c.label}: flagged`, c.flagged, display.identified.covers);

@@ -12,8 +12,9 @@
 //
 // Format (RFC 4180): fields separated by commas, rows by CRLF. A field with
 // a comma, a double quote, a CR or a LF is wrapped in double quotes, and a
-// double quote inside it is doubled. A text field that starts with =, +, -
-// or @ gets a leading apostrophe, so a spreadsheet never runs it as a
+// double quote inside it is doubled. A text field that starts with =, +, -,
+// @, a tab or a carriage return (OWASP's CSV injection list) gets a leading
+// apostrophe, so a spreadsheet never runs it as a
 // formula ("CSV injection"); our values never start that way, but the rule
 // costs nothing. The file starts with a UTF-8 byte order mark so Excel reads
 // "—" and accented need names correctly.
@@ -27,7 +28,7 @@ export const csvField = (value) => {
   if (typeof value === 'number') return Number.isFinite(value) ? String(value) : '';
   if (typeof value === 'boolean') return value ? 'yes' : 'no';
   let text = String(value);
-  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 
@@ -36,12 +37,12 @@ export const toCsv = (rows) => BOM + rows.map((row) => row.map(csvField).join(',
 
 export const TICKET_COLUMNS = [
   'Key',
-  'Created',
+  'Created (UTC)',
   'Categories',
   'Highest confidence',
   'Crisis',
   'Review status',
-  'Decided at',
+  'Decided at (UTC)',
   'Minutes to first response',
   'Priority raised',
   'Note added',
@@ -51,7 +52,8 @@ export const TICKET_COLUMNS = [
 /**
  * The tickets CSV: TICKET_COLUMNS, then one row per row of the getReport
  * result. Several values in one cell (categories, PSR needs) are joined
- * with "; ". "Minutes to first response" is a whole number, or "no
+ * with "; ". "Created" and "Decided at" are ISO times in UTC (the column
+ * names say so), while the period is in the viewer's time zone. "Minutes to first response" is a whole number, or "no
  * response yet", or "not checked" (see responseFigures).
  */
 export const ticketsCsv = (rows) =>

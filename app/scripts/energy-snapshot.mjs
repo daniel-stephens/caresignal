@@ -93,9 +93,12 @@ const fixedClock = () => Date.parse('2026-11-01T09:00:00.000Z');
 // Property fields added AFTER #37 by changes that are not about settings.
 // The code before #37 never wrote them, so they are left out of the record
 // on both sides; everything else is still compared byte for byte.
-//   firstDetectedAt  when the first signal was found, set once (issue #46,
-//                    firstDetectedAtFor in src/processing/processIssue.js).
-export const LATER_PROPERTY_FIELDS = ['firstDetectedAt'];
+//   firstDetectedAt      when the first signal was found, set once (issue
+//                        #46, firstDetectedAtFor in
+//                        src/processing/processIssue.js).
+//   firstDetectedAtFrom  'detectedAt' when firstDetectedAt was copied from a
+//                        pre-#46 detectedAt (same function).
+export const LATER_PROPERTY_FIELDS = ['firstDetectedAt', 'firstDetectedAtFrom'];
 
 const withoutLaterFields = (property) => {
   if (!property || typeof property !== 'object') return property ?? null;

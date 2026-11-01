@@ -90,6 +90,34 @@ export const todayIn = (timeZone, now = new Date()) => {
   return new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 };
 
+/**
+ * The calendar dates ("YYYY-MM-DD", in `timeZone`, or UTC when it is
+ * missing or unknown) of the earliest and latest of some ISO times, as
+ * { from, to }, or null when there is no valid time. Used to say which
+ * dates a sample of tickets covers (issue #46).
+ */
+export const dateSpan = (isos, timeZone) => {
+  const times = (Array.isArray(isos) ? isos : [])
+    .map((iso) => (typeof iso === 'string' ? new Date(iso).getTime() : NaN))
+    .filter((ms) => Number.isFinite(ms));
+  if (times.length === 0) return null;
+  return { from: todayIn(timeZone, new Date(Math.min(...times))), to: todayIn(timeZone, new Date(Math.max(...times))) };
+};
+
+/**
+ * The part of a checked `period` that a requested { from, to } covers,
+ * as a checked period (see checkPeriod), or the whole period when the
+ * request is missing, not a valid range, or not inside the period. The
+ * baseline of the compliance report searches this range so it covers the
+ * same dates as the escalated sample (issue #46).
+ */
+export const subPeriod = (period, requested) => {
+  const r = requested && typeof requested === 'object' ? requested : {};
+  const checked = checkPeriod({ from: r.from, to: r.to });
+  if (!checked.ok || dateMs(r.from) < dateMs(period.from) || dateMs(r.to) > dateMs(period.to)) return period;
+  return checked.period;
+};
+
 /** The calendar month "YYYY-MM" as { from, to }, or null. */
 export const monthPeriod = (month) => {
   const match = typeof month === 'string' ? MONTH.exec(month) : null;
