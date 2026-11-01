@@ -14,8 +14,27 @@
 //     that a quote from the ticket may be worth discussing.
 //   - It never calls an LLM. Matching is deterministic: keyword patterns run
 //     over the evidence quotes that detection already found and stored. So a
-//     PSR suggestion can only appear when there is a signal, and it is always
-//     justified by a quote the agent can already see in the panel.
+//     PSR suggestion can only appear when there is a signal.
+//   - Issue #28: a few needs are not tied to any vulnerability signal (a
+//     3-year-old daughter is not evidence for any category, but the family
+//     may still qualify). For those needs only (the entries marked
+//     `fullText` below), and only when the ticket already has at least one
+//     signal, the full ticket text (summary, description and the text of
+//     checked customer comments) is scanned too, one sentence at a time. The
+//     suggestion then quotes that sentence (at most MAX_WHY characters); the
+//     full text itself is never stored. The scan needs at least one signal
+//     that is not low (one passing mention does not open it), and the
+//     life-changes need only uses its strong phrases there (see
+//     `fullTextPattern`).
+//   - Order of comments (issue #28 review item 5): when a customer comment
+//     names one of these needs before the ticket has a signal, there is
+//     nothing to attach it to yet. The comment trigger then keeps only the
+//     need and its one quoted sentence (at most MAX_WHY characters, never the
+//     comment) in `pendingPsr` (see pendingFromTexts). The first run that
+//     sees a signal checks those quotes again and moves them to `psr`. The
+//     ticket's own description is NOT kept that way. It is only scanned when
+//     the issue trigger runs, so a young child named in the description of a
+//     ticket whose first signal arrives in a later comment is not suggested.
 //
 // Needs list. The descriptions below follow the industry PSR needs list
 // shared by suppliers and network operators, using the wording these pages
@@ -43,6 +62,8 @@
 // a safe way (for example "Unable to answer door", "Additional presence
 // preferred" or "Water dependent"), so the agent asks about those directly.
 
+import { splitSentences } from './rules.js';
+
 // "Not a word character before/after", used so short words such as "deaf" do
 // not match inside longer words.
 const word = (body, flags = 'i') => new RegExp(`\\b(${body})\\b`, flags);
@@ -69,6 +90,61 @@ const CHILD_AGE = '(([1-5]|one|two|three|four|five)[- ]?(year|yr)s?|[0-9]+[- ](w
 const NOT_A_CHILD =
   'fix|fixed|deal|tariff|contract|plan|meter|boiler|car|account|debt|bills?|arrears|agreement|policy|loan|complaint|problem|issue|dispute|payment|direct debit|machine|appliance|house|home|property|flat|letter|quote|fridge|freezer|cooker|oven|heater|radiator|phone|laptop|tv';
 const CHILD_WORD = 'sons?|daughters?|child|children|kids?|boys?|girls?|babies|baby|twins|grandsons?|granddaughters?|grandchild(ren)?|nieces?|nephews?|toddlers?';
+// A parent or grandparent a child may live with instead of the customer.
+const CARER = '(dad|daddy|mum|mummy|mom|father|mother|nan|nana|gran|grandma|grandad|grandparents?|parents?)';
+// A young child who does not live with the customer. The need is for the
+// household, so these cancel a young-children match (issue #28):
+// "my 2 year old doesn't live with me", "our baby lives with her mum", "my 3
+// year old stays with his dad", "my ex has our 2 year old", "my 4 year old
+// grandson visits at weekends", "my daughter's baby lives with them" and "my
+// neighbour's baby". They are checked on the CLAUSE around the match only
+// (see `clauseUnless`), so "My 2 year old lives with me but my eldest
+// doesn't live with me" still counts. Split families are exactly where both
+// appear in one sentence.
+const CHILD_ELSEWHERE = [
+  "(doesn't|does not|don't|do not|no longer) live (with (me|us)|here)",
+  `(lives?|living|stays?|staying) (with (his|her|their) ${CARER}|with them|elsewhere|abroad)`,
+  '(my|our|the) ex(-?(husband|wife|partner|girlfriend|boyfriend))? (has|have|keeps|looks after|got)',
+  'grand(sons?|daughters?|child(ren)?|kids?|babies|baby)\\b[^,;]*\\b(visits?|visiting|comes?|come|stays? over)',
+  '(visits?|visiting) (me|us)',
+  "(neighbou?r|friend|colleague|sister|brother|cousin|auntie|aunt|uncle)'s (baby|newborn|toddler|little one|([1-5]|one|two|three|four|five)[- ]?(year|yr)s?[- ]olds?)",
+].join('|');
+// The sentence AFTER a young-children match that says the child lives
+// elsewhere ("My 3 year old daughter. She lives with her dad."). Only the
+// full-text scan has a next sentence. It is a cheap check, not a parser.
+const CHILD_ELSEWHERE_NEXT = new RegExp(
+  `^(s?he|they|the (child|baby|kids?|children))( is| are)? ((also|now|mostly) )?((lives?|living|stays?|staying) (with (his|her|their) ${CARER}|with them|elsewhere|abroad)|(doesn't|does not|don't|do not) live (with (me|us)|here))\\b`,
+  'i'
+);
+// Figures of speech with "baby" in one clause: "crying like a baby", "slept
+// like a baby", "baby steps". "Expecting a baby" does NOT suggest young
+// children, on purpose: the need is for children aged 5 or under in the
+// home, and an unborn child is not one yet (the agent can still ask).
+const BABY_IDIOM_CLAUSE =
+  'baby (steps|of the)|baby boomers?|(cry|big|sugar) baby|(cry|crying|cried|cries|sleep|sleeping|slept|sleeps) like a baby|(expecting|having) (a |our |my |another )?(baby|babies|twins)|baby (is |was )?due|pregnant';
+// "My baby" said about a business or a project ("It's my baby, this
+// business", "this shop is my baby"). Checked on the whole sentence, because
+// the thing it is about often sits in another clause.
+const BABY_THING = '(business|company|project|shop|firm|website|garden|car|book|band|charity)';
+const BABY_IDIOM_SENTENCE = `(it'?s|it is|this is|that'?s|that is|it was) (my|our) baby(?!'| (who|girl|boy|son|daughter|is|was|has|needs))|${BABY_THING}( is| was|,)? (my|our) baby|(my|our) baby,? (this|the|my|our) ${BABY_THING}`;
+
+// Pensionable age. These cancel a match in the same clause: a negation ("I'm
+// not retired yet"), a pension that is a workplace scheme and not a State
+// Pension ("I paid into my work pension", "my pension scheme"), and someone
+// outside the household ("my elderly neighbour", "my friend is retired").
+const PENSION_CLAUSE = [
+  "(not|never|\\w+n't)( yet)?( a| an| of)?( old age)? (retired|pensioners?|elderly|pension(able)? age)",
+  '(work|workplace|company|occupational|private|personal) pensions?',
+  'pension (schemes?|funds?|pots?|providers?|contributions?)',
+  '(paid|pay|paying|pays) into (my|a|the|our|his|her|their) (\\w+ )?pension',
+  'retired (the|my|our) (meter|account|card)',
+  'neighbou?rs?|friends?|colleagues?|co-?workers?|clients?|tenants?|landlord',
+].join('|');
+// A relative who is retired and lives somewhere else ("My mum is retired and
+// lives in Spain"). Checked on the whole sentence, because "lives in" is
+// often in the next clause.
+const RELATIVE = '(mum|mother|dad|father|parents|nan|gran|grandma|grandad|grandparents|aunt|auntie|uncle|sister|brother)';
+const PENSION_SENTENCE = `(${RELATIVE}\\b[^.!?]*\\b(retired|pensioners?|elderly|pension)|elderly ${RELATIVE})\\b[^.!?]*\\blives (abroad|elsewhere|overseas|in (?!(my|our|the same|with)\\b))`;
 
 // The PSR needs we can suggest, in the order the Energy Assets Networks form
 // lists them (medical equipment, chronic illness, safety, poor mobility,
@@ -82,7 +158,22 @@ const CHILD_WORD = 'sons?|daughters?|child|children|kids?|boys?|girls?|babies|ba
 //   skipLow     optional: ignore signals with low confidence;
 //   pattern     the words in a quote that suggest it;
 //   unless      optional words in the same quote that cancel the match
-//               (idioms such as "fell on deaf ears").
+//               (idioms such as "fell on deaf ears");
+//   clauseUnless optional words that cancel the match only in the CLAUSE
+//               around it (the text between commas, semicolons, colons,
+//               dashes and words such as "and" or "but"), so a guard about
+//               one child does not cancel another child (issue #28 review);
+//   nextUnless  optional: a regular expression for the NEXT sentence that
+//               cancels a full-text match ("She lives with her dad.");
+//   fullTextPattern optional: used instead of `pattern` in the full-text
+//               scan, when only the strong words are safe away from the
+//               evidence quotes (life changes);
+//   fullText    optional: this need is also looked for in the full ticket
+//               text, not only in evidence quotes (issue #28, see the top of
+//               this file). An entry with `categories` is only looked for
+//               there when the ticket has a signal in one of them (and, with
+//               skipLow, one that is not low): words such as "passed" or
+//               "lost my" are only safe next to a bereavement signal.
 export const PSR_NEEDS = [
   {
     id: 'nebuliser',
@@ -222,6 +313,7 @@ export const PSR_NEEDS = [
     id: 'english',
     need: 'Unable to communicate in English',
     categories: null,
+    fullText: true,
     pattern: word(
       '(can\'?t|cannot|unable to|don\'?t|do not|doesn\'?t|does not) speak (much |good |very good |any |fluent |proper )?english|english (is not|isn\'?t) (my|his|her|their|our) first language|(poor|limited|little|basic|broken) english|(need|needs) an? (interpreter|translator)'
     ),
@@ -254,24 +346,35 @@ export const PSR_NEEDS = [
     id: 'pensionable-age',
     need: 'Pensionable age',
     categories: null,
+    fullText: true,
     pattern: word(
       'pensioners?|(state |old age )?pension|pension credit|retired|elderly|(i\'?m|i am|aged?|he\'?s|she\'?s) (6[6-9]|[7-9][0-9]|1[01][0-9])( years old)?'
     ),
-    unless: word('pension (scheme|fund|pot|provider|contribution)s?|retired (the|my|our) (meter|account|card)'),
+    // See PENSION_CLAUSE and PENSION_SENTENCE. "My pension payment came in
+    // late" still counts: it is most often the State Pension, and the agent
+    // checks every suggestion with the customer.
+    unless: word(PENSION_SENTENCE),
+    clauseUnless: word(PENSION_CLAUSE),
   },
   // Children aged 5 or under. The wording follows Northern Gas Networks
   // ("Families with young children five or under"); Energy Assets Networks
   // says "under the age of 5". An age phrase counts only next to a person:
   // "my 2 year old" or "a 2-year-old son", but not "my 2-year-old fix". "Baby
-  // steps" and "the baby of the family" are figures of speech.
+  // steps" and "the baby of the family" are figures of speech (see
+  // BABY_IDIOM_CLAUSE and BABY_IDIOM_SENTENCE, which also explain why
+  // "expecting a baby" is not suggested), and CHILD_ELSEWHERE covers a child
+  // who lives somewhere else.
   {
     id: 'young-children',
     need: 'Families with young children (5 or under)',
     categories: null,
+    fullText: true,
     pattern: word(
       `babies|baby|newborn|toddlers?|infants?|young (child|children|kids|family)|under[- ]?(5|five)s?|(my|our|his|her|their|a|an) ${CHILD_AGE}(?![- ](${NOT_A_CHILD})\\b)|${CHILD_AGE}[- ](${CHILD_WORD})`
     ),
-    unless: word('baby (steps|of the)|baby boomers?|(cry|big|sugar) baby'),
+    unless: word(BABY_IDIOM_SENTENCE),
+    clauseUnless: word(`${BABY_IDIOM_CLAUSE}|${CHILD_ELSEWHERE}`),
+    nextUnless: CHILD_ELSEWHERE_NEXT,
   },
   {
     id: 'post-hospital',
@@ -288,12 +391,17 @@ export const PSR_NEEDS = [
   // quotes count for a death and only financial quotes count for a job loss.
   // "I'm dying to know" or "my phone died" are not a death, and "my late
   // payment" is not a loss. Both entries share one need, so a ticket shows it
-  // once.
+  // once. In the full text (away from the evidence quotes) only the strong
+  // phrases count (`fullTextPattern`): a bare "passed" or "redundancy" would
+  // quote sentences such as "The due date passed." or "Your redundancy
+  // process failed." (issue #28 review item 1).
   {
     id: 'life-changes',
     need: LIFE_CHANGES,
     categories: ['bereavement'],
     skipLow: true,
+    fullText: true,
+    fullTextPattern: word('died|passed away|bereaved'),
     pattern: word(
       'died|passed away|passed on|passed|bereave(d|ment)|funeral|death certificate|probate|executor|deceased|(my|our) late (husband|wife|partner|mum|mother|dad|father|son|daughter|brother|sister|parents?|nan|gran|grandad|grandma)|lost (my|our)|losing (my|our)|no longer with us|widow(ed|er)?'
     ),
@@ -305,6 +413,8 @@ export const PSR_NEEDS = [
     id: 'life-changes',
     need: LIFE_CHANGES,
     categories: ['financial'],
+    fullText: true,
+    fullTextPattern: word('made redundant|lost my job'),
     pattern: word('lost (my|our|his|her) (job|jobs|work)|made redundant|redundancy|laid off'),
   },
 ];
@@ -328,60 +438,275 @@ const quotesOf = (signal) => [
     .map((e) => ({ text: e.text, summary: false, comment: true })),
 ];
 
-// Does this quote suggest this need?
-const matches = (need, quote) => {
+// Stored quotes are capped at this length, like the evidence quotes the
+// phrase rules and the AI check store.
+export const MAX_WHY = 140;
+
+// Is this UTF-16 code unit the first or the second half of a surrogate pair
+// (most emoji are stored as two units)? Cutting between the halves would
+// leave a broken character, so the cuts below move past such a split.
+const isHighSurrogate = (code) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code) => code >= 0xdc00 && code <= 0xdfff;
+
+// A quote cut to at most MAX_WHY characters (the last one being "…"). Never
+// cuts an emoji in half (issue #28 review item 10).
+export const capWhy = (text) => {
+  if (text.length <= MAX_WHY) return text;
+  let end = MAX_WHY - 1;
+  if (isHighSurrogate(text.charCodeAt(end - 1))) end -= 1;
+  return `${text.slice(0, end).trimEnd()}…`;
+};
+
+// Where a sentence splits into clauses: commas, semicolons, colons, dashes
+// with spaces around them, and words that join two clauses. Used for the
+// `clauseUnless` guards only, never for the quote.
+const CLAUSE_BREAK = /[,;:]|\s[-–—]\s|\s(?:and|but|while|whereas|though|although|except)\s/gi;
+
+// The clauses of a sentence, each as { text, start } (start = its index in
+// the sentence).
+const clausesOf = (text) => {
+  const clauses = [];
+  let start = 0;
+  for (const m of text.matchAll(CLAUSE_BREAK)) {
+    clauses.push({ text: text.slice(start, m.index), start });
+    start = m.index + m[0].length;
+  }
+  clauses.push({ text: text.slice(start), start });
+  return clauses;
+};
+
+// Does this quote suggest this need? Returns the pattern's match (so the
+// caller knows where in the quote it is) as { 0: words, index }, or null.
+// `fullText` picks the entry's `fullTextPattern` when it has one. `unless`
+// is checked on the whole quote; `clauseUnless` only on the clause that
+// holds the match, and the first clause whose match is not cancelled wins.
+const matchOf = (need, quote, { fullText = false } = {}) => {
   const text = normalise(quote);
-  if (!need.pattern.test(text)) return false;
-  return !(need.unless && need.unless.test(text));
+  const pattern = (fullText && need.fullTextPattern) || need.pattern;
+  if (!pattern.test(text)) return null;
+  if (need.unless && need.unless.test(text)) return null;
+  if (!need.clauseUnless) return pattern.exec(text);
+  for (const clause of clausesOf(text)) {
+    const match = pattern.exec(clause.text);
+    if (match && !need.clauseUnless.test(clause.text)) {
+      return Object.assign([match[0]], { index: clause.start + match.index });
+    }
+  }
+  return null;
+};
+
+// The sentences of a text, each with its whitespace (line breaks, runs of
+// spaces) collapsed to one space. The split is the phrase rules' own
+// (splitSentences in ./rules.js: ".", "!" or "?" followed by a space, or a
+// line break), plus a "…" followed by a space. So a hard-wrapped email ("My
+// 3 year\nold daughter") splits at the line break, as it does for detection.
+// Used for the full-text scan (issue #28), so a suggestion quotes one
+// sentence, never the whole ticket.
+export const sentencesOf = (text) =>
+  splitSentences(typeof text === 'string' ? text : '')
+    .flatMap((sentence) => sentence.split(/(?<=…)\s+/))
+    .map((sentence) => sentence.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+// The quote for a sentence that matched in the full text, at most MAX_WHY
+// characters. A long sentence is cut at the end; when the matching words
+// are beyond the cut, the quote starts a little before them instead (with a
+// leading "…"), so the agent always sees why the need was suggested.
+const ROOM_BEFORE = 40;
+export const quoteSentence = (sentence, match) => {
+  if (sentence.length <= MAX_WHY) return sentence;
+  if (!match || match.index + match[0].length <= MAX_WHY - 1) return capWhy(sentence);
+  let start = Math.max(0, match.index - ROOM_BEFORE);
+  // Never start on the second half of an emoji.
+  if (isLowSurrogate(sentence.charCodeAt(start))) start += 1;
+  return capWhy(`…${sentence.slice(start).trimStart()}`);
 };
 
 /**
- * Suggest PSR needs from detected signals.
+ * May the full ticket text be scanned at all? Only when there is at least
+ * one signal that is not low: one passing mention (issue #23) is not enough
+ * to look through the whole ticket (issue #28 review item 8).
+ */
+export const canScanText = (signals) =>
+  Array.isArray(signals) && signals.some((s) => s && typeof s.category === 'string' && s.confidence !== 'low');
+
+// May this full-text entry be looked for, given the ticket's signals? The
+// ticket needs a signal that is not low (see canScanText), and an entry tied
+// to categories needs a signal in one of them (see `fullText`).
+const fullTextAllowed = (need, signals) =>
+  need.fullText === true &&
+  canScanText(signals) &&
+  (!need.categories ||
+    signals.some((s) => need.categories.includes(s.category) && !(need.skipLow && s.confidence === 'low')));
+
+// Each text split into sentences, each sentence carrying the text's flags
+// (summary, comment) and the sentence after it in the same text (`next`,
+// for `nextUnless`).
+const sentencesOfTexts = (texts) =>
+  (Array.isArray(texts) ? texts : [])
+    .filter((t) => t && typeof t === 'object' && typeof t.text === 'string')
+    .flatMap((t) => {
+      const parts = sentencesOf(t.text);
+      return parts.map((sentence, i) => ({ ...t, text: sentence, next: parts[i + 1] || '' }));
+    });
+
+// The first sentence that suggests this entry in the full text, as
+// { ...sentence, id, text: quote }, or null.
+const fullTextMatch = (need, sentences) => {
+  for (const sentence of sentences) {
+    const match = matchOf(need, sentence.text, { fullText: true });
+    if (!match) continue;
+    if (need.nextUnless && need.nextUnless.test(normalise(sentence.next))) continue;
+    const found = { ...sentence, id: need.id, text: quoteSentence(sentence.text, match) };
+    delete found.next;
+    return found;
+  }
+  return null;
+};
+
+// Stored pending suggestions as texts to scan again (see pendingFromTexts).
+const pendingAsTexts = (pending) =>
+  (cleanPsr(pending) || []).map((p) => ({
+    text: p.why,
+    ...(p.summary ? { summary: true } : {}),
+    ...(p.comment ? { comment: true } : {}),
+  }));
+
+// The need descriptions in PSR_NEEDS order, each once (two entries can share
+// one need, see LIFE_CHANGES).
+const NEED_ORDER = [...new Set(PSR_NEEDS.map((n) => n.need))];
+
+/**
+ * Suggest PSR needs from detected signals and, for the needs marked
+ * `fullText`, from the full ticket text (issue #28).
  *
  * @param {Array} signals  Signals as stored on the issue (rules, LLM or both).
+ * @param {object} [options]
+ * @param {Array} [options.texts]  Full text to scan, as
+ *   [{ text, summary?, comment? }]: the description, the summary
+ *   (`summary: true`) and checked customer comments (`comment: true`). Only
+ *   scanned when there is at least one signal, and only for `fullText`
+ *   needs. Only the matching sentence is kept.
+ * @param {Array} [options.earlier]  Suggestions stored before, kept when
+ *   nothing new suggests that need. A caller passes them when it cannot see
+ *   all of the text again: the comment trigger only has the new comment, and
+ *   the issue trigger never has the comments. Ignored without signals.
+ * @param {Array} [options.pending]  The stored `pendingPsr` (see
+ *   pendingFromTexts). Their quotes are scanned like `texts` (after them),
+ *   so they only become suggestions under the same rules.
  * @returns {Array} [{ id, need, why, summary?, comment? }] in the order of
- *   PSR_NEEDS, at most MAX_PSR, one per need. `why` is the quote (from the
- *   signal's evidence) that suggested it. `summary: true` marks a quote from
- *   the ticket summary, shown as Summary: "...". `comment: true` marks a quote
- *   from a later customer comment. No `code` is set (see the top of this
- *   file).
+ *   PSR_NEEDS, at most MAX_PSR, one per need. `why` is the quote that
+ *   suggested it: a signal's evidence quote first, then a sentence from the
+ *   text (at most MAX_WHY characters), then an earlier suggestion.
+ *   `summary: true` marks a quote from the ticket summary, shown as
+ *   Summary: "...". `comment: true` marks a quote from a later customer
+ *   comment. No `code` is set (see the top of this file).
  *
  * Signals without evidence (such as a blocked AI check on its own) add
- * nothing, and unknown input gives an empty list.
+ * nothing from evidence, and unknown input gives an empty list.
  */
-export const suggestPsr = (signals) => {
+export const suggestPsr = (signals, { texts = [], earlier = [], pending = [] } = {}) => {
   const list = (Array.isArray(signals) ? signals : []).filter(
     (s) => s && typeof s === 'object' && typeof s.category === 'string'
   );
+  // No signal: no suggestion at all, whatever the text says.
+  if (list.length === 0) return [];
+  // Each text split into sentences once (none when the scan is closed).
+  const sentences = canScanText(list)
+    ? sentencesOfTexts([...(Array.isArray(texts) ? texts : []), ...pendingAsTexts(pending)])
+    : [];
+  const before = cleanPsr(earlier) || [];
+
   const suggestions = [];
-  for (const need of PSR_NEEDS) {
-    // Two entries can share one need (see LIFE_CHANGES): show it once.
-    if (suggestions.some((p) => p.need === need.need)) continue;
+  for (const description of NEED_ORDER) {
+    if (suggestions.length >= MAX_PSR) break;
+    const entries = PSR_NEEDS.filter((n) => n.need === description);
     let found = null;
-    for (const signal of list) {
-      if (need.categories && !need.categories.includes(signal.category)) continue;
-      if (need.skipLow && signal.confidence === 'low') continue;
-      found = quotesOf(signal).find((q) => typeof q.text === 'string' && q.text && matches(need, q.text));
+
+    // 1. A signal's evidence quote (stored quotes are already short).
+    for (const need of entries) {
+      for (const signal of list) {
+        if (need.categories && !need.categories.includes(signal.category)) continue;
+        if (need.skipLow && signal.confidence === 'low') continue;
+        const quote = quotesOf(signal).find((q) => typeof q.text === 'string' && q.text && matchOf(need, q.text));
+        if (quote) {
+          found = { ...quote, id: need.id };
+          break;
+        }
+      }
       if (found) break;
     }
+
+    // 2. A sentence of the full text, for the needs marked `fullText`.
+    for (const need of entries) {
+      if (found || !fullTextAllowed(need, list)) continue;
+      found = fullTextMatch(need, sentences);
+    }
+
+    // 3. An earlier suggestion for the same need.
+    if (!found) {
+      const old = before.find((p) => p.need === description);
+      if (old) found = { ...old, id: old.id || entries[0].id, text: old.why };
+    }
+
     if (found) {
       suggestions.push({
-        id: need.id,
-        need: need.need,
+        id: found.id,
+        need: description,
         why: found.text,
         ...(found.summary ? { summary: true } : {}),
         ...(found.comment ? { comment: true } : {}),
       });
     }
-    if (suggestions.length >= MAX_PSR) break;
   }
   return suggestions;
 };
 
-// Stored quotes are capped at this length, like the evidence quotes the
-// phrase rules and the AI check store.
-export const MAX_WHY = 140;
-const capWhy = (text) => (text.length <= MAX_WHY ? text : `${text.slice(0, MAX_WHY - 1).trimEnd()}…`);
+/**
+ * Full-text needs named before the ticket has a signal that opens the scan
+ * (issue #28 review item 5). The comment trigger stores the result as
+ * `pendingPsr`, so a later signal can still use what an earlier quiet
+ * comment said ("My 2 year old lives with me." first, "I'm on oxygen."
+ * second). What is kept is the same as in `psr`: the need, its id and one
+ * quoted sentence (at most MAX_WHY characters). Never the comment itself.
+ *
+ * The category and signal rules are NOT applied here (there are no signals
+ * yet). They are applied when the quotes are scanned again (suggestPsr's
+ * `pending` option), so a pending quote only becomes a suggestion under the
+ * same rules as any other text.
+ *
+ * @param {Array} texts    As for suggestPsr.
+ * @param {Array} [earlier] The stored `pendingPsr`; kept first.
+ * @returns {Array} [{ id, need, why, summary?, comment? }] in PSR_NEEDS
+ *   order, one per need, at most MAX_PSR.
+ */
+export const pendingFromTexts = (texts, earlier = []) => {
+  const before = cleanPsr(earlier) || [];
+  const sentences = sentencesOfTexts(texts);
+  const out = [];
+  for (const description of NEED_ORDER) {
+    if (out.length >= MAX_PSR) break;
+    const old = before.find((p) => p.need === description);
+    if (old) {
+      out.push(old);
+      continue;
+    }
+    for (const need of PSR_NEEDS.filter((n) => n.need === description && n.fullText === true)) {
+      const found = fullTextMatch(need, sentences);
+      if (found) {
+        out.push({
+          id: found.id,
+          need: description,
+          why: found.text,
+          ...(found.summary ? { summary: true } : {}),
+          ...(found.comment ? { comment: true } : {}),
+        });
+        break;
+      }
+    }
+  }
+  return out;
+};
 
 // The need descriptions this module can suggest. A stored suggestion with any
 // other `need` is dropped (see cleanPsr).

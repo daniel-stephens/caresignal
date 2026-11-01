@@ -263,7 +263,9 @@ export const buildView = (property, { state } = {}) => {
   // Priority Services Register suggestions (issue #25). A property stored
   // before #25 has no `psr`, so they are worked out from its stored signals
   // (the matching is deterministic, so this gives what processIssue would
-  // have stored).
+  // have stored from the evidence quotes; the full-text needs of issue #28
+  // need the ticket text, which the panel does not read, so an old property
+  // only gets those once a trigger stores `psr` again).
   const psr = cleanPsr(property.psr) ?? suggestPsr(signals);
   // The stored top-level crisis flag is authoritative for the banner below,
   // so it also keeps the PSR offer out of the reply (see buildGuidance).
