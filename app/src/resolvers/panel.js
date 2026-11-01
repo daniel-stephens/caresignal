@@ -1,12 +1,14 @@
 // Backend logic for the CareSignal agent panel (jira:issuePanel).
 //
-// The panel has three resolvers:
-//   getPanel  read the `caresignal` issue property and add guidance;
-//   decide    Confirm or Dismiss: store status, decidedBy and decidedAt;
-//   check     run processIssue on a ticket that has no property yet.
+// The panel has four resolvers:
+//   getPanel     read the `caresignal` issue property and add guidance;
+//   decide       Confirm or Dismiss: store status, decidedBy and decidedAt;
+//   markSupport  "Mark as support need" and its undo (issue #39): a person
+//                takes the ticket out of Priority Care, or puts it back;
+//   check        run processIssue on a ticket that has no property yet.
 //
 // Who each call runs as:
-//   - getPanel and decide run every Jira call as the signed-in agent
+//   - getPanel, decide and markSupport run every Jira call as the signed-in agent
 //     (`asUser()`), so Jira's own permission checks apply. These are the
 //     agent's own actions, so Jira history shows the agent's name.
 //   - check first proves, as the agent, that they can see the ticket and have
@@ -36,8 +38,17 @@
 import { buildGuidance, CRISIS_STEP } from '../detection/guidance.js';
 import { suggestPsr, cleanPsr, psrSummaryText, psrNeedsFor } from '../detection/psr.js';
 import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, settingsOf, presetInfo } from '../shared/settings.js';
-import { MODERATED_REASON, isModerated, SUPPORT_TITLE, SUPPORT_TEXT } from '../shared/status.js';
-import { SUPPORT_URGENCY } from '../detection/rules.js';
+import {
+  MODERATED_REASON,
+  isModerated,
+  SUPPORT_TITLE,
+  SUPPORT_TEXT,
+  SUGGESTION_TITLE,
+  SUGGESTION_TEXT,
+  MARK_SUPPORT_CONFIRM_TEXT,
+  LOWER_PRIORITY_HINT,
+} from '../shared/status.js';
+import { hasCrisis, shouldEscalate, outcomeOf } from '../detection/rules.js';
 import {
   processIssue as defaultProcessIssue,
   readProperty,
@@ -46,8 +57,9 @@ import {
   errorSummary,
   PROPERTY_KEY,
   DECIDED_STATUSES,
-  outcomeFromProperty,
+  isMarkedSupport,
 } from '../processing/processIssue.js';
+import { MAX_HISTORY } from '../processing/processComment.js';
 import { fitProperty } from '../processing/propertySize.js';
 import { checkUncheckedTicket, ALREADY_CHECKED } from '../processing/checkTicket.js';
 
@@ -95,6 +107,9 @@ export const ERROR = {
   NO_PROPERTY: 'no-property',
   NOTHING_TO_DECIDE: 'nothing-to-decide',
   BAD_DECISION: 'bad-decision',
+  // "Mark as support need" on a ticket that cannot be one (a crisis, abuse,
+  // dismissed or not in Priority Care), or undo on one that is not marked.
+  NOT_ALLOWED: 'not-allowed',
   NOT_SIGNED_IN: 'not-signed-in',
   UNEXPECTED: 'unexpected',
 };
@@ -224,18 +239,21 @@ export const cleanSignals = (signals) =>
       // A blocked AI check (see MODERATION_SIGNAL). The panel shows
       // MODERATED_TEXT for it instead of a finding.
       ...(isModerated(s) ? { reason: MODERATED_REASON } : {}),
-      // A support need (issue #39). Only added when it is one, so a
-      // priority signal is shown exactly as before.
-      ...(s.urgency === SUPPORT_URGENCY && s.crisis !== true ? { urgency: SUPPORT_URGENCY } : {}),
     }));
 
-// A cleaned signal without its `urgency` (see buildView).
-const withoutUrgency = (signal) => {
-  if (!('urgency' in signal)) return signal;
-  const copy = { ...signal };
-  delete copy.urgency;
-  return copy;
-};
+/**
+ * Can an agent mark this ticket as a support need (issue #39)? Only a ticket
+ * in Priority Care (escalated, not a crisis, no abuse signal, not dismissed)
+ * that is not marked already. It does not need CareSignal's suggestion.
+ */
+export const canMarkSupport = (property) =>
+  Boolean(property) &&
+  isTrue(property.escalated) &&
+  !isTrue(property.crisis) &&
+  !hasCrisis(property.signals) &&
+  !(Array.isArray(property.signals) && property.signals.some((s) => s && s.category === 'abuse')) &&
+  property.status !== 'dismissed' &&
+  !isMarkedSupport(property);
 
 /**
  * A short token for the version of the property the agent is looking at. The
@@ -306,13 +324,17 @@ export const buildView = (property, { state, settings } = {}) => {
   // so it also keeps the PSR offer out of the reply (see buildGuidance).
   const guidance = buildGuidance(signals, { psr, crisis: isTrue(property.crisis), preset });
   const crisis = isTrue(property.crisis) || guidance.crisis;
-  // A support outcome (issue #39): shown calmly in the panel and the status
-  // lozenge. Never with a crisis. Only present when it applies, so every
-  // other view is exactly what it was before #39.
-  // An escalated ticket is never shown as support, even if a partial write
-  // or older code left a stored `outcome` that disagrees (PR #52 review,
-  // item S5).
-  const support = !crisis && !isTrue(property.escalated) && outcomeFromProperty(property) === 'support';
+  // A support need an agent marked (issue #39): shown calmly in the panel
+  // and the status lozenge, with "Move back to Priority Care". Never with a
+  // crisis, and never on an escalated ticket, even if a partial write left a
+  // stored `outcome` that disagrees (PR #52 review, item S5). Only present
+  // when it applies, so every other view is exactly what it was before #39.
+  const support = !crisis && !isTrue(property.escalated) && isMarkedSupport(property);
+  // CareSignal's calm suggestion (never a decision): only on a ticket that
+  // can be marked (see canMarkSupport) and whose suggestion no comment has
+  // blocked.
+  const markable = !crisis && canMarkSupport(property);
+  const suggested = markable && property.suggestedOutcome === 'support' && property.supportBlockedByComment !== true;
   // Once an agent dismisses the signals, every PSR suggestion built from them
   // is unsupported, and "Copy PSR summary" would hand them a health or
   // disability label to paste into the CRM. So a dismissed ticket shows no
@@ -330,10 +352,14 @@ export const buildView = (property, { state, settings } = {}) => {
     // agent does not have to scroll to the next-steps list to find it.
     crisisStep: crisis ? guidance.crisisStep || CRISIS_STEP : null,
     escalated: isTrue(property.escalated),
-    ...(support ? { outcome: 'support', supportNote: { title: SUPPORT_TITLE, text: SUPPORT_TEXT } } : {}),
-    // On a crisis ticket no signal is tagged as a support need: the crisis
-    // comes first (issue #39).
-    signals: crisis ? signals.map(withoutUrgency) : signals,
+    ...(support
+      ? { outcome: 'support', supportNote: { title: SUPPORT_TITLE, text: SUPPORT_TEXT, hint: LOWER_PRIORITY_HINT }, canUndoSupport: true }
+      : {}),
+    // "Mark as support need" (issue #39), with the text of its inline
+    // confirm, and CareSignal's suggestion when it has one.
+    ...(markable ? { canMarkSupport: true, markSupportConfirm: MARK_SUPPORT_CONFIRM_TEXT, lowerPriorityHint: LOWER_PRIORITY_HINT } : {}),
+    ...(suggested ? { suggestion: { title: SUGGESTION_TITLE, text: SUGGESTION_TEXT } } : {}),
+    signals,
     nextSteps: guidance.nextSteps,
     reply: guidance.reply,
     // [{ need, why, summary? }] and the text for "Copy PSR summary" ('' when
@@ -366,6 +392,66 @@ export const toPanelError = (error) => {
 };
 
 const panelError = (code) => Object.assign(new Error(code), { panelCode: code });
+
+/**
+ * The property with an agent's "Mark as support need" (issue #39). Pure.
+ * A person's decision, recorded like Confirm: status "confirmed" (the agent
+ * read the ticket and confirms the need is real), `decidedBy`/`decidedAt`,
+ * and the earlier decision in `history`. `outcome: "support"` and
+ * `escalated: "false"` take the ticket out of the Priority Care queue and
+ * into the Support needs count. The Jira priority is NOT changed: the agent
+ * can lower it themselves.
+ * Why "confirmed" and not a new status: every guard that protects a human
+ * decision (processIssue never overwrites it, "Check recent tickets" skips
+ * it, the review-status counts and the dismiss rate) already knows
+ * "confirmed", and `outcome` says which kind of confirmed need it is.
+ */
+export const markedAsSupport = (current, accountId, at) => ({
+  ...current,
+  outcome: 'support',
+  supportMarked: true,
+  escalated: 'false',
+  status: 'confirmed',
+  decidedBy: accountId,
+  decidedAt: at,
+  history: [
+    ...(Array.isArray(current.history) ? current.history : []),
+    {
+      status: DECIDED_STATUSES.includes(current.status) ? current.status : 'pending',
+      decidedBy: current.decidedBy || null,
+      decidedAt: current.decidedAt || null,
+      markedSupportAt: at,
+      markedSupportBy: accountId,
+    },
+  ].slice(-MAX_HISTORY),
+});
+
+/**
+ * The property with the support mark undone ("Move back to Priority Care"),
+ * or without it for a Confirm or Dismiss on a marked ticket. Pure. The
+ * outcome and `escalated` are worked out from the signals again (priority),
+ * so the ticket is back in the queue. The status goes back to what it was
+ * before the mark (pending or confirmed, from `history`); `decidedBy` and
+ * `decidedAt` record who undid it and when. The priority is not changed.
+ */
+export const withoutSupportMark = (current, accountId, at) => {
+  const history = Array.isArray(current.history) ? current.history : [];
+  const markEntry = [...history].reverse().find((h) => h && h.markedSupportAt);
+  const out = {
+    ...current,
+    outcome: outcomeOf(current.signals),
+    escalated: shouldEscalate(Array.isArray(current.signals) ? current.signals : []) ? 'true' : 'false',
+    status: markEntry && markEntry.status === 'confirmed' ? 'confirmed' : 'pending',
+    decidedBy: accountId,
+    decidedAt: at,
+    history: [
+      ...history,
+      { status: 'support', decidedBy: current.decidedBy || null, decidedAt: current.decidedAt || null, undoneAt: at, undoneBy: accountId },
+    ].slice(-MAX_HISTORY),
+  };
+  delete out.supportMarked;
+  return out;
+};
 
 // Run one resolver body and turn any failure into { ok: false, error }.
 // Logs carry only the error code or HTTP status, never ticket content.
@@ -490,7 +576,12 @@ export const createPanelResolvers = ({
           return { ok: true, conflict: true, view: buildView(current, { settings }) };
         }
 
-        await writeProperty(requestJira, issueId, { ...current, status, decidedBy: accountId, decidedAt });
+        // A Confirm or Dismiss on a ticket an agent marked as a support need
+        // (issue #39) replaces that mark: the ticket is back in Priority Care
+        // with this decision. (The panel shows "Move back to Priority Care"
+        // instead of these buttons on a marked ticket.)
+        const base = isMarkedSupport(current) ? withoutSupportMark(current, accountId, decidedAt) : current;
+        await writeProperty(requestJira, issueId, { ...base, status, decidedBy: accountId, decidedAt });
 
         const after = await read(requestJira, issueId);
         if (after && after.status === status && after.decidedBy === accountId && after.decidedAt === decidedAt) {
@@ -498,6 +589,72 @@ export const createPanelResolvers = ({
         }
         if (!after) throw panelError(ERROR.NO_PROPERTY);
         if (DECIDED_STATUSES.includes(after.status)) {
+          // Someone else decided at the same moment. Their decision stays.
+          return { ok: true, conflict: true, view: buildView(after, { settings }) };
+        }
+        // Re-processing replaced our write; try again on the newer value.
+      }
+      throw panelError(ERROR.TRY_AGAIN);
+    });
+
+  /**
+   * "Mark as support need" and its undo, "Move back to Priority Care"
+   * (issue #39). Payload: { revision, undo?: true }. CareSignal never lowers
+   * urgency automatically; this is the person who does. Modelled on
+   * `decide`: every Jira call runs as the agent (`asUser()`), the revision
+   * the agent saw must still be current, the write is read back and applied
+   * again on a newer value only when nothing a person decided changed, and
+   * `decidedBy`/`decidedAt` and `history` record who and when (see
+   * markedAsSupport and withoutSupportMark). The Jira priority is never
+   * changed: the panel tells the agent they can lower it themselves.
+   * Refused with NOT_ALLOWED for a crisis or abuse ticket, a dismissed
+   * ticket or one not in Priority Care (see canMarkSupport), and for an undo
+   * on a ticket that is not marked.
+   */
+  const markSupport = (req) =>
+    guarded('markSupport', logger, async () => {
+      const issueId = issueOf(req);
+      const payload = (req && req.payload) || {};
+      const undo = payload.undo === true;
+      const accountId = req && req.context && req.context.accountId;
+      if (!accountId) throw panelError(ERROR.NOT_SIGNED_IN);
+
+      const at = now().toISOString();
+      const settings = await settingsFor();
+      // What a person decided, as seen at the start: a change here on a
+      // retry means someone else acted, and their decision stays.
+      const decisionKey = (p) => JSON.stringify([p.status || null, p.decidedBy || null, p.decidedAt || null, isMarkedSupport(p)]);
+      let seenSignals = null;
+      let seenDecision = null;
+
+      for (let attempt = 0; attempt < MAX_DECIDE_ATTEMPTS; attempt += 1) {
+        const current = await read(requestJira, issueId);
+        if (!current) throw panelError(ERROR.NO_PROPERTY);
+        if (cleanSignals(current.signals).length === 0) throw panelError(ERROR.NOTHING_TO_DECIDE);
+
+        if (attempt === 0) {
+          if (typeof payload.revision !== 'string' || payload.revision !== revisionOf(current)) {
+            return { ok: true, conflict: true, view: buildView(current, { settings }) };
+          }
+          if (undo ? !isMarkedSupport(current) : !canMarkSupport(current)) throw panelError(ERROR.NOT_ALLOWED);
+          seenSignals = signalsKey(current);
+          seenDecision = decisionKey(current);
+        } else if (signalsKey(current) !== seenSignals || decisionKey(current) !== seenDecision) {
+          return { ok: true, conflict: true, view: buildView(current, { settings }) };
+        }
+
+        await writeProperty(
+          requestJira,
+          issueId,
+          undo ? withoutSupportMark(current, accountId, at) : markedAsSupport(current, accountId, at)
+        );
+
+        const after = await read(requestJira, issueId);
+        if (!after) throw panelError(ERROR.NO_PROPERTY);
+        if (after.decidedBy === accountId && after.decidedAt === at && isMarkedSupport(after) === !undo) {
+          return { ok: true, view: buildView(after, { settings }) };
+        }
+        if (decisionKey(after) !== seenDecision) {
           // Someone else decided at the same moment. Their decision stays.
           return { ok: true, conflict: true, view: buildView(after, { settings }) };
         }
@@ -559,5 +716,5 @@ export const createPanelResolvers = ({
       return { ok: true, view: buildView(result.property || null, { settings }), ...(actionErrors ? { actionErrors } : {}) };
     });
 
-  return { getPanel, decide, check };
+  return { getPanel, decide, markSupport, check };
 };

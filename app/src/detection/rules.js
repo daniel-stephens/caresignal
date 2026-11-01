@@ -630,40 +630,37 @@ const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
 //
 // Not every current need is urgent. Someone who asks for letters in another
 // format, or to be contacted by email, has a real need that an agent should
-// record and act on, but it should not jump the Priority Care queue. So each
-// signal has an urgency:
-//   - "priority" (the default, and what every signal without an `urgency`
-//     field means): risk of harm or serious detriment now;
-//   - "support" (`urgency: 'support'`): a current need that calls for an
-//     adjustment, a record or a register offer, with no urgent action.
+// record and act on, but it need not jump the Priority Care queue.
 //
-// The phrase rules NEVER make a signal "support" on their own (PR #52 review,
-// item B1). A rules-only decision (the AI check turned off, or the LLM
-// failed or timed out) is always exactly what it was before #39:
-// detectSignals returns no `urgency` field at all.
+// CareSignal never lowers urgency automatically: every ticket is escalated
+// exactly as before #39 (see outcomeOf below). After three review rounds of
+// PR #52, every automated "support" gate still let urgent tickets through,
+// so the owner decided that only a person can move a ticket out of Priority
+// Care ("Mark as support need" in the panel). The checks below only decide
+// whether the panel SUGGESTS that ("This looks like a request for an
+// adjustment, not an emergency."). A wrong suggestion costs an agent a
+// second look, never a missed escalation.
 //
-// A ticket can have support needs only when ALL of these hold (PR #52 review
-// round 2, the allowlist design; see combineSignals in ./combine.js and
-// detect in ./index.js):
+// The suggestion is stored (`suggestedOutcome: 'support'`) only when ALL of
+// these hold (see suggestsSupport in ./combine.js and detect in ./index.js):
 //   1. the LLM ran successfully and its reply said "support" for the
 //      category (see parseLlmResponse in ./llm.js; a ticket that tries to
 //      steer that field is caught by its injection guard);
 //   2. the category is disability, or medical when the ticket asks about the
 //      Priority Services Register and every medical rule match is a
 //      long-term condition or equipment at home (the `adjustable` rules).
-//      Scams, money, bereavement, abuse and crisis are never support;
+//      Scams, money, bereavement, abuse and crisis are never suggested;
 //   3. EVERY sentence of the ticket is on the allowlist (./allowlist.js): an
 //      adjustment or contact-preference request, a disclosure of the
-//      condition, or a pleasantry or structural line. Anything it does not
-//      recognise keeps the whole ticket at priority. Unknown text means not
-//      support;
-//   4. nothing anywhere points to harm now (harmNow below, an extra veto);
-//   5. no other signal of the ticket is at medium or high: support is all or
-//      nothing for a ticket.
+//      condition, or a pleasantry or structural line;
+//   4. nothing anywhere points to harm now (harmNow below);
+//   5. no other signal of the ticket is at medium or high.
+// The phrase rules never suggest support on their own (detectSignals returns
+// no `urgency` field at all).
 
 export const SUPPORT_URGENCY = 'support';
 
-// The categories that can ever be a support need (see 2 above).
+// The categories that can ever be suggested as a support need (see 2 above).
 export const SUPPORT_CATEGORIES = Object.freeze(['disability', 'medical']);
 
 // Things in a home that stop working.
@@ -844,34 +841,52 @@ export const scanRules = (text, { now = new Date() } = {}) => {
 // Outcome (issue #39)
 // ---------------------------------------------------------------------------
 //
-// Each ticket gets exactly one outcome:
+// CareSignal never lowers urgency automatically. Only a person can (the
+// owner's decision on issue #39, after three review rounds of PR #52).
+//
+// The automated outcome of a ticket is one of:
 //   crisis    any signal carries the crisis flag (a possible risk to life).
-//             It always escalates, exactly as before.
-//   priority  any medium or high signal that is not a support need. Raises
-//             the priority, adds the internal note, and the ticket is
-//             "escalated" (the Priority Care queue), exactly as before.
-//   support   medium or high signals, all of them support needs. An internal
-//             note with a "Support needs" heading and the stored property,
-//             but the priority is NOT raised and the ticket is not escalated.
+//   priority  any medium or high signal. Raises the priority (per the
+//             settings), adds the internal note, and the ticket is
+//             "escalated" (the Priority Care queue).
 //   none      no signal, or low signals only (shown in the panel).
+// This is exactly what CareSignal did before #39. An `urgency` field on a
+// signal (for example from a property an earlier build wrote) is ignored.
+//
+// The fourth outcome, support, is only ever set by a person: an agent who
+// reads the ticket can choose "Mark as support need" in the panel (see
+// markSupport in ../resolvers/panel.js). CareSignal can only SUGGEST it
+// (`suggestedOutcome: 'support'` on the property, see suggestedOutcomeOf
+// below and detect in ./index.js).
 export const OUTCOMES = ['none', 'support', 'priority', 'crisis'];
 
-/** The outcome for a list of signals (see above). */
+/** The automated outcome for a list of signals: crisis, priority or none. */
 export const outcomeOf = (signals) => {
   const list = Array.isArray(signals) ? signals.filter((s) => s && typeof s === 'object') : [];
   if (hasCrisis(list)) return 'crisis';
-  const counted = list.filter((s) => rank(s.confidence) >= rank('medium'));
-  if (counted.some((s) => !isSupportSignal(s))) return 'priority';
-  return counted.length ? 'support' : 'none';
+  return list.some((s) => rank(s.confidence) >= rank('medium')) ? 'priority' : 'none';
+};
+
+/**
+ * What the suggestion filter makes of a list of signals that may carry
+ * `urgency: 'support'` marks (see suggestsSupport in ./combine.js): "support"
+ * only when there is a medium or high signal and every one of them is a
+ * support need (see isSupportSignal); otherwise the same as outcomeOf. This
+ * never decides anything on its own: it only decides whether the panel shows
+ * the calm suggestion.
+ */
+export const suggestedOutcomeOf = (signals) => {
+  const outcome = outcomeOf(signals);
+  if (outcome !== 'priority') return outcome;
+  const counted = signals.filter((s) => s && typeof s === 'object' && rank(s.confidence) >= rank('medium'));
+  return counted.every(isSupportSignal) ? 'support' : 'priority';
 };
 
 /** True for the outcomes that escalate: crisis and priority. */
 export const isEscalatedOutcome = (outcome) => outcome === 'crisis' || outcome === 'priority';
 
-// Compatibility shim: a ticket is escalated when its outcome is crisis or
-// priority. Before issue #39 this was "any medium or high signal"; for a
-// ticket with no support need (every ticket before #39) the answer is the
-// same.
+// A ticket is escalated when any signal is medium or high confidence (the
+// automated outcome is crisis or priority), exactly as before #39.
 export const shouldEscalate = (signals) => isEscalatedOutcome(outcomeOf(signals));
 
 // True when any signal carries the crisis flag (a possible risk to life).

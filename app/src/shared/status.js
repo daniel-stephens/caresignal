@@ -19,14 +19,23 @@ export const statusLozenge = (status) => STATUS[status] || STATUS.pending;
 // same words, so the two never disagree.
 export const CRISIS_TITLE = 'Possible risk to life';
 
-// A support outcome (issue #39): a current need that calls for an
-// adjustment, a record or a register offer, with no urgent action. The
-// panel shows SUPPORT_TEXT in a calm information message, and the status
-// lozenge says "Support needs" in the review colour (blue while pending),
-// never red or yellow.
+// A support need (issue #39): a current need that calls for an adjustment,
+// a record or a register offer, with no urgent action. CareSignal never
+// decides this itself: an agent marks it ("Mark as support need"). The panel
+// then shows SUPPORT_TEXT in a calm information message, and the status
+// lozenge says "Support needs" in the review colour, never red or yellow.
 export const SUPPORT_TITLE = 'Support needs';
 export const SUPPORT_TEXT =
-  'The customer may need an adjustment, a record on their account or a register offer. No urgent action is suggested, so CareSignal did not raise the priority.';
+  'An agent marked this ticket as a support need: a request for an adjustment, not an emergency. It is not in the Priority Care queue. If the customer writes again with anything more than an adjustment request, CareSignal puts it back in Priority Care.';
+// CareSignal's calm suggestion, before any agent has decided.
+export const SUGGESTION_TITLE = 'Possible support need';
+export const SUGGESTION_TEXT = 'This looks like a request for an adjustment, not an emergency.';
+// The inline confirm of "Mark as support need".
+export const MARK_SUPPORT_CONFIRM_TEXT =
+  'This removes the ticket from Priority Care (the escalated queue) and counts it as a support need. CareSignal will not change the priority. A later comment from the customer with more than an adjustment request puts it back.';
+// The priority is the agent's to change.
+export const LOWER_PRIORITY_HINT =
+  'CareSignal does not change the priority for this. You can lower it yourself if that is right for this customer.';
 
 // A signal with `reason: MODERATED_REASON` was added because the AI check was
 // blocked by moderation or a safety refusal (see MODERATION_SIGNAL in

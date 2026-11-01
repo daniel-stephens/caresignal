@@ -25,7 +25,7 @@ import { suggestPsr, cleanPsr, canScanText, psrNeedsFor } from '../detection/psr
 import { settingsOf, presetInfo } from '../shared/settings.js';
 import { adfToText } from './adf.js';
 import { applyCommentRecords, keepCommentEvidence } from '../detection/commentMerge.js';
-import { withoutSupport } from '../detection/combine.js';
+import { reporterNames } from '../detection/allowlist.js';
 import { fitProperty } from './propertySize.js';
 import {
   MODERATED_TEXT,
@@ -64,21 +64,30 @@ export const PROPERTY_KEY = 'caresignal';
 //   - on a PSR suggestion, `comment: true` when its quote is from a comment;
 //   - `history`: earlier decisions, kept when a comment re-opens a dismissed
 //     ticket.
-// Issue #39 (three outcomes) added, again without a new version:
-//   - `outcome`: "crisis" | "priority" | "support" | "none" (see outcomeOf in
-//     ../detection/rules.js), indexed for JQL as caresignalOutcome;
-//   - on a signal, `urgency: "support"` for a support need. A signal without
-//     it is priority, so every older property reads exactly as before;
-//   - on a comment record, `support: true` when the comment gets a "Support
-//     needs" note (see ./processComment.js);
+// Issue #39 (outcomes; CareSignal never lowers urgency automatically, only
+// a person can) added, again without a new version:
+//   - `outcome`: "crisis" | "priority" | "none" as worked out from the
+//     signals (see outcomeOf in ../detection/rules.js), or "support" when an
+//     agent chose "Mark as support need" in the panel (see markSupport in
+//     ../resolvers/panel.js). Indexed for JQL as caresignalOutcome;
+//   - `supportMarked: true` with that "support": the mark is a person's
+//     decision, recorded with `decidedBy`/`decidedAt` (status "confirmed")
+//     and a `history` entry. Only such a property counts as support (see
+//     outcomeFromProperty). `escalated` is then "false": the ticket left the
+//     Priority Care queue. The priority is never changed for it;
+//   - `suggestedOutcome: "support"`: the panel's calm suggestion ("This looks
+//     like a request for an adjustment, not an emergency."), see detect in
+//     ../detection/index.js. A suggestion only: escalation is unchanged;
 //   - `supportEligible`: true | false, whether the ticket text is on the
-//     support allowlist with no harm now (PR #52 review round 2, see
-//     ../detection/allowlist.js). Missing (older properties) means false;
-//   - `supportBlockedByComment`: true once a customer comment that is not on
-//     the allowlist has arrived (see processComment). Never cleared.
-//   `escalated` keeps its meaning for JQL: the outcome is priority or crisis.
-//   A property written before #39 has no `outcome`; readers work it out from
-//   the signals (see outcomeFromProperty).
+//     support allowlist with no harm now (see ../detection/allowlist.js).
+//     Missing (older properties) means false;
+//   - `supportBlockedByComment`: true once a customer comment brought new
+//     information (see processComment). The suggestion never comes back
+//     after that, not even when the ticket is checked again. Never cleared.
+//   `escalated` keeps its meaning for JQL: the ticket is in the Priority Care
+//   queue (priority or crisis, and not marked as a support need). A property
+//   written before #39 has no `outcome`; readers work it out from the
+//   signals (see outcomeFromProperty).
 // Issue #46 (compliance report) added `firstDetectedAt`, when the first
 // signal was found, set once, and `firstDetectedAtFrom: 'detectedAt'` when
 // it was copied from a pre-#46 `detectedAt` (see firstDetectedAtFor). No
@@ -88,15 +97,25 @@ export const PROPERTY_KEY = 'caresignal';
 export const PROPERTY_VERSION = 3;
 
 /**
- * The outcome of a stored property: its `outcome` when that is one of the
- * four, otherwise (a property written before issue #39) worked out from its
- * signals, which then always gives crisis, priority or none, as before.
+ * True when an agent marked this ticket as a support need (issue #39, see
+ * markSupport in ../resolvers/panel.js): `outcome: "support"` together with
+ * `supportMarked: true`, and no crisis. A "support" written by an earlier
+ * build of PR #52 (no `supportMarked`) does not count: CareSignal never
+ * lowers urgency automatically.
  */
-export const outcomeFromProperty = (property) => {
-  const stored = property && property.outcome;
-  if (['crisis', 'priority', 'support', 'none'].includes(stored)) return stored;
-  return outcomeOf(property && property.signals);
-};
+export const isMarkedSupport = (property) =>
+  Boolean(property) &&
+  property.outcome === 'support' &&
+  property.supportMarked === true &&
+  property.crisis !== 'true' &&
+  !hasCrisis(property.signals);
+
+/**
+ * The outcome of a stored property: "support" only when an agent marked it
+ * (see isMarkedSupport); otherwise worked out from its signals, which always
+ * gives crisis, priority or none, exactly as before issue #39.
+ */
+export const outcomeFromProperty = (property) => (isMarkedSupport(property) ? 'support' : outcomeOf(property && property.signals));
 
 // Statuses that mean a person has already made a decision. Re-processing must
 // never overwrite these.
@@ -388,14 +407,6 @@ export const raisePriority = async (requestJira, issueId, current, targetPriorit
 // ---------------------------------------------------------------------------
 
 const NOTE_INTRO = 'possible vulnerability signals in this ticket. This note is internal and not visible to the customer.';
-// The note for a support outcome (issue #39). It still starts with
-// NOTE_MARKER, so the duplicate check finds it like any other note.
-const NOTE_SUPPORT_INTRO = 'possible support needs in this ticket. This note is internal and not visible to the customer.';
-export const SUPPORT_HEADING = 'Support needs';
-export const NOTE_SUPPORT =
-  `${SUPPORT_HEADING}: the customer may need an adjustment, a record on their account or a register offer. No urgent action is suggested, so CareSignal did not raise the priority.`;
-/** The "Support needs" lines of a note: [] unless the outcome is support. */
-export const supportLines = (outcome) => (outcome === 'support' ? ['', NOTE_SUPPORT] : []);
 const NOTE_CRISIS =
   'One or more signals suggest a possible risk to life. Please follow your crisis procedure first.';
 const NOTE_MODERATED_CRISIS =
@@ -483,16 +494,12 @@ export const noteFooterLines = (preset) => {
  * Services Register line when `psr` has suggestions, and a pointer to the
  * CareSignal panel. Evidence is quoted exactly as detected (short snippets,
  * never the full ticket). `preset` adds that industry's regulator line at
- * the end (none for energy, see noteFooterLines). `outcome` "support"
- * (issue #39) gives the "Support needs" wording; any other value, or none,
- * gives the note exactly as before.
+ * the end (none for energy, see noteFooterLines).
  */
-export const buildNoteText = (signals, { psr, preset, outcome } = {}) =>
+export const buildNoteText = (signals, { psr, preset } = {}) =>
   [
-    `${NOTE_MARKER}: ${outcome === 'support' ? NOTE_SUPPORT_INTRO : NOTE_INTRO}`,
+    `${NOTE_MARKER}: ${NOTE_INTRO}`,
     ...crisisLine(signals),
-    // A support outcome says so, and that the priority was left alone.
-    ...supportLines(outcome),
     '',
     ...signals.map((s) => `* ${signalLine(s)}`),
     ...psrLine(psr),
@@ -550,8 +557,8 @@ const deleteComment = async (requestJira, issueId, commentId) => {
  * code `comment-not-internal`. The caller stores that code so we never try
  * again on this ticket.
  */
-export const addInternalNote = (requestJira, issueId, signals, { psr, preset, outcome } = {}) =>
-  postInternalNote(requestJira, issueId, buildNoteText(signals, { psr, preset, outcome }));
+export const addInternalNote = (requestJira, issueId, signals, { psr, preset } = {}) =>
+  postInternalNote(requestJira, issueId, buildNoteText(signals, { psr, preset }));
 
 /**
  * Post `text` as an internal note and return its comment id. The checks are
@@ -673,8 +680,11 @@ export const firstDetectedAtFor = (prior, flagged, detectedAt) => {
  *   {
  *     version: 2,
  *     flagged: "true" | "false",        // any signal at all
- *     escalated: "true" | "false",      // outcome is priority or crisis
- *     outcome: "crisis" | "priority" | "support" | "none",  // issue #39
+ *     escalated: "true" | "false",      // any medium/high signal, unless an
+ *                                       // agent marked a support need
+ *     outcome: "crisis" | "priority" | "support" | "none",  // issue #39;
+ *                                       // "support" only from an agent
+ *     suggestedOutcome?: "support",     // issue #39: the panel suggestion
  *     crisis: "true" | "false",         // any signal marks a risk to life
  *     categories: ["medical", ...],
  *     signals: [...],                   // merged rule + LLM signals, each with
@@ -763,7 +773,9 @@ export const processIssue = async (issueId, options = {}) => {
     if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
     else llmStatus = 'skipped';
   }
-  const detection = await detect(ticket, { llm: llmOption, log: logger });
+  // The reporter's name lets their own sign-off pass the support allowlist
+  // (issue #39, only used for the suggestion).
+  const detection = await detect(ticket, { llm: llmOption, log: logger, names: reporterNames(fields.reporter) });
 
   // 5a. Read the property again, just before writing it. Detection can take
   //     up to 8 s (the LLM call), and on a retry of this trigger a customer
@@ -783,18 +795,23 @@ export const processIssue = async (issueId, options = {}) => {
   // Keep what later comments found (issue #27): re-apply their records to
   // the fresh ticket signals, then put back their quotes, which only live on
   // the stored signals. With no comments this is detection.signals.
-  // A customer comment that was not on the support allowlist blocks support
-  // needs for the ticket for good (`supportBlockedByComment`, see
-  // processComment), so checking the ticket again cannot bring them back.
-  const blockedByComment = prior.supportBlockedByComment === true;
-  const ticketSignals = blockedByComment ? withoutSupport(detection.signals) : detection.signals;
-  const signals = keepCommentEvidence(applyCommentRecords(ticketSignals, prior.comments), prior.signals);
+  const signals = keepCommentEvidence(applyCommentRecords(detection.signals, prior.comments), prior.signals);
   if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;
-  // One outcome per ticket (issue #39): crisis, priority, support or none.
-  // `escalated` (the Priority Care queue) is crisis or priority only.
+  // The automated outcome (issue #39): crisis, priority or none, exactly as
+  // the escalation before #39. CareSignal never lowers urgency on its own.
   const outcome = outcomeOf(signals);
   const escalated = isEscalatedOutcome(outcome);
+  // The calm suggestion for the panel (issue #39), only for a priority
+  // ticket with no abuse signal. A customer comment that brought new
+  // information (`supportBlockedByComment`, see processComment) blocks it
+  // for good, so checking the ticket again cannot bring it back.
+  const blockedByComment = prior.supportBlockedByComment === true;
+  const suggested =
+    detection.suggestedOutcome === 'support' &&
+    !blockedByComment &&
+    outcome === 'priority' &&
+    !signals.some((s) => s.category === 'abuse');
 
   const detectedAt = now().toISOString();
   // A v1 property has no priorityChecked. If we raised the priority then, we
@@ -849,26 +866,23 @@ export const processIssue = async (issueId, options = {}) => {
       : {}),
     // Issue #39. Last, so the fields above keep the order they always had.
     outcome,
-    // PR #52 review round 2 (B1): whether the whole ticket text (summary and
-    // description) is on the support allowlist with no harm now. A later
-    // comment can only be a support need when this is true. A property
+    // Whether the whole ticket text (summary and description) is on the
+    // support allowlist with no harm now (PR #52 review round 2). A property
     // without it (written before this field existed) counts as false.
     supportEligible: detection.supportEligible === true,
     ...(blockedByComment ? { supportBlockedByComment: true } : {}),
+    // The panel's calm suggestion. A suggestion only: `escalated` above and
+    // the actions below are exactly what they would be without it.
+    ...(suggested ? { suggestedOutcome: 'support' } : {}),
   };
 
   // 5b. Store the result BEFORE acting. A failure here throws (the trigger
   //    retries on 429/5xx).
   await writeProperty(requestJira, issueId, property);
-  if (!escalated && outcome !== 'support') return { outcome: 'stored', property, errors: [] };
+  if (!escalated) return { outcome: 'stored', property, errors: [] };
   // A crisis forces both actions; otherwise the settings decide (issue #37,
   // PR #43 review item 1). Both off and no crisis: nothing else to do.
-  // A support need (issue #39) never raises the priority: it only gets the
-  // note, when the "Add an internal note" setting is on.
-  const actions =
-    outcome === 'support'
-      ? { ...actionsFor(settings), raisePriority: false }
-      : actionsFor(settings, { crisis: hasCrisis(signals) });
+  const actions = actionsFor(settings, { crisis: hasCrisis(signals) });
   if (!actions.raisePriority && !actions.addNote) return { outcome: 'stored', property, errors: [] };
 
   // 6. Quiet actions for escalated tickets. Each is independent: a failure is
@@ -909,7 +923,7 @@ export const processIssue = async (issueId, options = {}) => {
     try {
       property.noteCommentId =
         (await findExistingNote(requestJira, issueId)) ||
-        (await addInternalNote(requestJira, issueId, signals, { psr: property.psr, preset: settings.preset, outcome }));
+        (await addInternalNote(requestJira, issueId, signals, { psr: property.psr, preset: settings.preset }));
     } catch (error) {
       record('comment', error);
       if (error.code === COMMENT_NOT_INTERNAL) property.noteError = COMMENT_NOT_INTERNAL;

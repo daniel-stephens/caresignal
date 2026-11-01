@@ -19,6 +19,10 @@ export {
   crisisBanner,
   SUPPORT_TITLE,
   SUPPORT_TEXT,
+  SUGGESTION_TITLE,
+  SUGGESTION_TEXT,
+  MARK_SUPPORT_CONFIRM_TEXT,
+  LOWER_PRIORITY_HINT,
 } from '../shared/status.js';
 import {
   MODERATED_TEXT,
@@ -37,9 +41,6 @@ import {
 } from '../shared/status.js';
 
 export { COMMENT_PREFIX, FROM_COMMENT_TEXT, RAISED_BY_COMMENT_TEXT };
-
-// The tag on one signal that is a support need (issue #39).
-export const SUPPORT_SIGNAL_TEXT = 'Support need';
 
 export const FOOTER_TEXT =
   'CareSignal highlights signals for a trained person to review; it does not make decisions about customers.';
@@ -111,9 +112,6 @@ export const signalDisplay = (signal) => {
   const note = isModerated(signal) ? MODERATED_TEXT : null;
   const title = signalTitle(signal);
   return {
-    // A support need (issue #39) gets a calm "Support need" tag. Only
-    // present then, so every other signal is shown as before.
-    ...(signal.urgency === 'support' && signal.crisis !== true ? { support: true } : {}),
     title,
     confidence: confidenceLozenge(signal.confidence),
     // No second "Possible risk to life" when the title already says it.
@@ -158,6 +156,7 @@ const ERRORS = {
   'nothing-to-decide': 'There are no signals on this ticket to confirm or dismiss.',
   'bad-decision': 'That action is not available. Reload the panel and try again.',
   'not-signed-in': 'You need to be signed in to confirm or dismiss signals.',
+  'not-allowed': 'That is not available for this ticket any more (for example a crisis or abuse signal, or it changed). Reload the panel to see the latest.',
   unexpected: 'Something went wrong. Please try again.',
 };
 export const errorText = (error) => ERRORS[error && error.code] || ERRORS.unexpected;
@@ -199,12 +198,15 @@ export const panelBody = ({ loading, loadError, view }) => {
 
 /**
  * The notice to show after a resolver call, or null.
- * `action` is 'check' or 'confirm' / 'dismiss'.
+ * `action` is 'check', 'confirm' / 'dismiss', or 'markSupport' / 'undoSupport'.
  */
 export const noticeFor = (action, result) => {
   if (!result || !result.ok) return { appearance: 'error', text: errorText(result && result.error) };
   if (action === 'check') return result.actionErrors ? { appearance: 'warning', text: ACTION_ERRORS_TEXT } : null;
   if (result.conflict) return { appearance: 'warning', text: CONFLICT_TEXT };
+  // "Mark as support need" and its undo (issue #39).
+  if (action === 'markSupport') return { appearance: 'success', text: 'Marked as a support need. The ticket has left Priority Care.' };
+  if (action === 'undoSupport') return { appearance: 'success', text: 'Moved back to Priority Care.' };
   return { appearance: 'success', text: action === 'confirm' ? 'Signals confirmed.' : 'Signals dismissed.' };
 };
 

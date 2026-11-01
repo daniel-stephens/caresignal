@@ -1,8 +1,15 @@
-// The support allowlist (issue #39, PR #52 review round 2).
+// The support allowlist (issue #39, PR #52 review rounds 2 and 3).
 //
-// A ticket can only be a "support need" (recorded, a "Support needs" note,
-// but no priority raise) when EVERY sentence of it is something this file
-// recognises as one of:
+// Since the owner's decision on issue #39 ("CareSignal never lowers urgency
+// automatically; only a person can"), this file decides nothing about
+// escalation. It is a filter for the panel's calm SUGGESTION ("This looks
+// like a request for an adjustment, not an emergency.", see detect in
+// ./index.js), and for which later customer comments re-open a ticket an
+// agent marked as a support need (see processComment). A mistake here costs
+// suggestion quality, never an escalation.
+//
+// A ticket is only suggested as a support need when EVERY sentence of it is
+// something this file recognises as one of:
 //   - an adjustment or contact-preference request: accessible formats
 //     ("large print bills please", "braille", "audio version"), ways of being
 //     contacted ("emails only", "txt only pls", "I prefer email", "please
@@ -14,8 +21,7 @@
 //   - a pleasantry or a structural line: greetings, thanks, sign-offs, a name
 //     at the end, an account number, "hope you can help".
 // Anything else, including any word this file does not know, makes the whole
-// ticket ineligible, and it keeps the normal outcome (priority). Unknown
-// text means not support.
+// ticket ineligible: no suggestion. Unknown text means not support.
 //
 // Why an allowlist and not a list of harm phrases: two independent reviews
 // showed that a denylist ("smell gas", "cut off", "freezing", ...) can never
@@ -34,11 +40,19 @@
 //   - no negation ("not", "no", "can't", "won't", "never") stands alone;
 //   - no time words ("today", "tonight", "since Monday", "yday"), no money
 //     words, no supply or fault words (power, gas, heating, off, broken),
-//     no feelings.
+//     no feelings;
+//   - (round 3, B1) no emoji, symbols or runs of "!!" or "??" anywhere, even
+//     on a line of their own; (B2) no words that can carry a plea on their
+//     own ("ok", "fine", "much", "need", "keep", "make sure", "look", "own",
+//     "live", "else", "already", question words), a question only when it
+//     asks for an adjustment, and no piece said twice or "please"/"hello"
+//     more than twice; (S2) an email address only when its words are on the
+//     vocabulary or the reporter's name; (S3) a sign-off name only when it is
+//     the reporter's name.
 //
-// This is only one of the conditions for support (see combineSignals in
-// ./combine.js): the LLM must also have said "support", the category must be
-// disability (or medical with register wording), and harmNow (./rules.js)
+// This is only one of the conditions for the suggestion (see suggestsSupport
+// in ./combine.js): the LLM must also have said "support", the category must
+// be disability (or medical with register wording), and harmNow (./rules.js)
 // stays as an extra veto.
 
 import { foldText } from './fold.js';
@@ -55,11 +69,11 @@ they them their theirs theyre themselves
 is am are be been being was were have has had having do does did
 will would could can should may might shall
 and or also as so too all any every each both either
-just only instead rather than if whether there theres here which what whats when who whom where how
+just only instead rather than if whether there theres here which
 way ways one ones well like prefer prefers preferred preference preferences preferable prefered
-want wants wanted wish need needs needed get gets got receive received keep make sure able
-future forward going go else always already anything everything something own after look looks
-mean means fine best possible whenever usually normally
+want wants wanted wish get gets got receive received able
+future forward always anything everything something after
+mean means best possible whenever usually normally
 very quite really completely totally profoundly severely mildly slightly
 `;
 
@@ -92,7 +106,7 @@ mobility scooter stick cane guide dog housebound condition conditions
 copd emphysema sclerosis multiple ms parkinsons epilepsy epileptic diabetic diabetes insulin dependent
 motor neurone disease mnd dialysis oxygen concentrator ventilator nebuliser nebulizer stairlift stairlifts
 hoist feeding pump tube machine equipment cpap asthma arthritis cerebral palsy
-use uses used using wear wears wearing rely relies depend depends lives live living carer
+use uses used using wear wears wearing rely relies depend depends carer
 mum mom mother dad father husband hubby wife partner son daughter child children brother sister
 gran nan grandma grandad granddad grandmother grandfather parent parents aunt uncle
 `;
@@ -101,8 +115,7 @@ gran nan grandma grandad granddad grandmother grandfather parent parents aunt un
 const PLEASANTRY_WORDS = `
 hi hello hey dear sir madam sirs team morning afternoon evening good
 thanks thank thankyou thx ty ta cheers regards kind kindest wishes many sincerely faithfully
-please pls plz plse kindly hope hoping appreciate appreciated grateful advance much x xx xxx
-great lovely ok okay yes
+please pls plz plse kindly hope hoping appreciate appreciated grateful advance x xx xxx
 `;
 
 const words = (list) => list.trim().split(/\s+/);
@@ -128,7 +141,10 @@ const PHONE = '((tele)?phon(e|es|ing)( calls?)?|call(s|ing)?|ring(ing)?|voice ca
 const PHRASES = [
   // Not by phone, and why. "call", "phone" and "ring" only appear here.
   ['adjustment', `(please |pls |plz )?(dont|do not|never|no|not|without) ${PHONE}${OBJECT}`],
-  ['adjustment', `(rather than|instead of|in place of|not|over|than|to) (a |the |any )?${PHONE}${OBJECT}`],
+  ['adjustment', `(rather than|instead of|in place of|not|over|than) (a |the |any )?${PHONE}${OBJECT}`],
+  // Round 3 (B2): "to ring" only in "if you need to call me", never "I need
+  // you to ring my daughter".
+  ['adjustment', `if you (ever )?(need|want|have) to (${PHONE}|contact|reach|get hold of) (me|us)`],
   ['adjustment', '(not|no) (by|over|on) (the )?(tele)?phone'],
   ['disclosure', `(cant|cannot|can not|unable to|find it hard to|find it difficult to|dont|do not|struggle to) (always )?(hear|use|answer|manage|follow) (on )?(the )?${PHONE}`],
   ['disclosure', `(find|finds|found) (it )?(phone |telephone )?calls (hard|difficult|stressful|tricky)( to follow)?`],
@@ -166,9 +182,14 @@ const PHRASES = [
   ['adjustment', '(having |for )?someone (to )?visit|home visits?'],
   ['disclosure', 'hard of hearing|home (dialysis|oxygen|care)|tube fed'],
   ['disclosure', '(stairlift|stair lift|hoist|ramp|grab rails?) (fitted|installed)'],
+  // Round 3 (B2): words that are no longer safe alone, in fixed phrases.
+  ['pleasantry', 'thank you (so |very )?much|thanks (so |very )?much|many thanks|(that|this) (is|would be|will be|sounds) (fine|great|lovely|perfect|ideal|best)|(would|will) be (great|lovely|fine|ideal|perfect|best)'],
+  ['adjustment', '(need|needs|needed) (my |our |his |her |their |the |all |everything |things |it |them |letters |bills |information |documents )?(to be )?(in|as|by|via) (large|larger|big|bigger|braille|audio|easy|email|text|writing|post|letter)'],
+  ['adjustment', '(need|needs|needed) (a |an )?(large|larger|big|bigger|braille|audio|easy read|bsl|sign language|interpreter|text relay|relay)'],
+  ['adjustment', '(keep|kept) (me |us )?(updated|informed) by (email|text|post|letter|message)'],
   // Linking phrases count as structure, so a piece made of one ("and if
   // not") is recognised; a piece of plain function words is not.
-  ['structure', 'from now on|in (the )?future|going forward|if possible|if you can|if not|as well as|at night|(once|twice|three times|four times) a (day|week)|from birth|since birth|long term'],
+  ['structure', 'from now on|in (the )?future|going forward|if possible|good (morning|afternoon|evening)|if you can|if not|as well as|at night|(once|twice|three times|four times) a (day|week)|from birth|since birth|long term'],
 ];
 const COMPILED_PHRASES = PHRASES.map(([kind, source]) => [kind, new RegExp(`(?<![a-z0-9])(?:${source})(?![a-z0-9])`, 'g')]);
 
@@ -192,19 +213,74 @@ const GREETING = /^(?:hi|hello|hey|dear|morning|good (?:morning|afternoon|evenin
 const BREAKS = /[.!?;:\n\r,()[\]{}"“”/\\|*•]+|\s[-–—]+\s|[–—]|^\s*-+|-+\s*$/;
 const EMAIL = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
 
+// Round 3 (B1): a symbol, emoji or flag anywhere, or a run of "!!" or "??"
+// (or "?!"), and the text is not allowed, even when it sits on a line of its
+// own (a piece with no letters used to be dropped). "+" and "&" read as
+// "and", and an email address is checked on its own (see emailWordsOk).
+const SYMBOLS = /[\p{S}\p{Extended_Pictographic}\p{Regional_Indicator}]|[!?]{2,}/u;
+
+// The mail providers an address may use; any other domain is checked like
+// the part before the @ (see emailWordsOk).
+const MAIL_DOMAINS = new Set(words(`
+gmail googlemail hotmail outlook live msn yahoo ymail icloud me mac aol btinternet btopenworld sky talktalk
+virginmedia ntlworld blueyonder protonmail proton pm mail email gmx zoho fastmail example co com org net uk
+`));
+
+/**
+ * The reporter's name as lower-case words of two letters or more, from a
+ * Jira user ({ displayName }) or a string. [] when there is none. Used to
+ * accept a sign-off name or an email address that is the customer's own
+ * (round 3, S2 and S3).
+ */
+export const reporterNames = (reporter) => {
+  const name = typeof reporter === 'string' ? reporter : reporter && typeof reporter.displayName === 'string' ? reporter.displayName : '';
+  return foldText(name)
+    .toLowerCase()
+    .split(/[^\p{L}]+/u)
+    .filter((word) => word.length >= 2);
+};
+
+// One word of an email address: on the vocabulary, very short, digits, or
+// part of the reporter's name ("jsmith" for Jane Smith).
+const emailWordOk = (word, names) =>
+  !word ||
+  word.length <= 2 ||
+  VOCABULARY.has(word) ||
+  names.some((name) => word.includes(name) || (name.length >= 3 && word.length >= 3 && name.startsWith(word)));
+
+/**
+ * Round 3 (S2): the words of every email address in `text` (split on dots,
+ * dashes, underscores, plus signs and digits) are all safe, so
+ * "sos.no.heating@example.com" is not.
+ */
+const emailWordsOk = (text, names) =>
+  (text.match(EMAIL) || []).every((address) => {
+    const [local, domain] = address.toLowerCase().split('@');
+    const localOk = local.split(/[._+\-0-9]+/).every((word) => emailWordOk(word, names));
+    const domainOk = domain.split(/[.\-0-9]+/).every((word) => MAIL_DOMAINS.has(word) || emailWordOk(word, names));
+    return localOk && domainOk;
+  });
+
 /**
  * Split text into the pieces the allowlist checks: { raw, clean } where
  * `raw` is the piece as written (after folding) and `clean` is lower case,
  * with no apostrophes, hyphens read as spaces and single spaces.
  */
-export const splitPieces = (text) =>
-  foldText(text)
+export const splitPieces = (text) => {
+  // Split with the breaks kept (the capturing group), so each piece knows
+  // whether it ended with a question mark.
+  const parts = foldText(text)
     .replace(EMAIL, ' emailaddress ')
-    .split(new RegExp(BREAKS.source, 'g'))
-    .map((raw) => raw.trim())
-    .filter((raw) => /[\p{L}\p{N}]/u.test(raw))
-    .map((raw) => ({
+    .split(new RegExp(`(${BREAKS.source})`, 'g'));
+  const out = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const raw = (parts[i] || '').trim();
+    if (!/[\p{L}\p{N}]/u.test(raw)) continue;
+    out.push({ raw, question: (parts[i + 1] || '').includes('?') });
+  }
+  return out.map(({ raw, question }) => ({
       raw,
+      question,
       clean: raw
         .toLowerCase()
         .replace(/'/g, '')
@@ -214,6 +290,7 @@ export const splitPieces = (text) =>
         .replace(/\s+/g, ' ')
         .trim(),
     }));
+};
 
 /**
  * What one piece is: 'adjustment', 'disclosure', 'pleasantry' or
@@ -246,37 +323,70 @@ const isNameShaped = (raw) => {
   return parts.length <= 4 && parts.every((part) => NAME_WORD.test(part) && !NOT_A_NAME.has(part.toLowerCase().replace(/\.$/, '')));
 };
 
+// Round 3 (S3): a sign-off name is accepted only when it is the reporter's
+// name ("Thanks, Jane" from Jane Smith). Titles and initials are skipped.
+const isReporterName = (raw, names) => {
+  const parts = raw
+    .toLowerCase()
+    .split(/\s+/)
+    .map((part) => part.replace(/\.$/, ''))
+    .filter((part) => !/^(?:mr|mrs|ms|miss|dr|mx|[a-z])$/.test(part));
+  return parts.length > 0 && names.length > 0 && parts.every((part) => names.includes(part));
+};
+
+// Round 3 (B2): words that may appear at most twice in a whole text.
+const REPEAT_LIMITED = /\b(please|pls|plz|plse|hello|hi|hey)\b/g;
+
 /**
  * Check a text against the allowlist.
  *
+ * `names` (optional) is the reporter's name as lower-case words (see
+ * reporterNames): only that name is accepted as a sign-off, and in an email
+ * address. Without it no sign-off name is accepted.
+ *
  * Returns { allowed, pieces, rejected, registration }:
- *   allowed       true only when the text has at least one piece and every
- *                 piece is recognised;
+ *   allowed       true only when the text has at least one piece, every
+ *                 piece is recognised, and the whole-text checks pass (no
+ *                 symbol or emoji, no "!!" or "??", no piece said twice, no
+ *                 "please" or "hello" more than twice, safe email addresses);
  *   pieces        [{ text, kind }] for each piece (kind null when rejected);
- *   rejected      the pieces that were not recognised, as written;
+ *   rejected      the pieces (or, for a whole-text check, the reason) that
+ *                 were not recognised;
  *   registration  true when the text asks about the Priority Services
  *                 Register (or joining a register).
  * Text that is not a string, or has no words, is not allowed.
  */
-export const checkAllowlist = (text) => {
+export const checkAllowlist = (text, { names = [] } = {}) => {
   const split = splitPieces(text);
-  const pieces = split.map(({ raw, clean }, index) => {
+  const pieces = split.map(({ raw, clean, question }, index) => {
     let kind = classifySentence(clean);
     if (!kind) {
       const previous = split[index - 1];
       const last = index === split.length - 1;
-      // "Hi Sam", "Dear Mrs Jones": a greeting followed by a name.
+      // "Hi Sam", "Dear Mrs Jones": a greeting followed by a name (usually
+      // the agent's). harmNow still reads it ("Hello Fire").
       const greeting = GREETING.test(raw) && isNameShaped(raw.replace(GREETING, '').trim() || 'X');
-      // A name after a sign-off ("Kind regards, Jane Smith"), or a name with
-      // a title ("Mrs J Smith") on the last line. A bare capitalised word on
-      // the last line is not enough ("Gas.").
+      // The reporter's name after a sign-off ("Kind regards, Jane Smith"),
+      // or with a title ("Mrs J Smith") on the last line. A bare capitalised
+      // word is not enough ("Gas.", "Exhausted Mum").
       const titled = /^(?:mr|mrs|ms|miss|dr|mx)\.?\s/i.test(raw);
-      const name = isNameShaped(raw) && ((previous && SIGN_OFF.test(previous.clean)) || (last && titled));
+      const name =
+        isNameShaped(raw) && isReporterName(raw, names) && ((previous && SIGN_OFF.test(previous.clean)) || (last && titled));
       if (greeting || name) kind = 'pleasantry';
     }
+    // Round 3 (B2): a question is only recognised when it asks for an
+    // adjustment ("Could my bills come in braille?"), not "Is my mum ok?".
+    if (question && kind !== 'adjustment') kind = null;
     return { text: raw, kind };
   });
   const rejected = pieces.filter((p) => p.kind === null).map((p) => p.text);
+  // Whole-text checks (round 3, B1, B2 and S2).
+  const folded = foldText(text);
+  if (SYMBOLS.test(folded.replace(EMAIL, ' ').replace(/\+/g, ' '))) rejected.push('(a symbol, emoji, "!!" or "??")');
+  const cleans = split.map((p) => p.clean);
+  if (new Set(cleans).size !== cleans.length) rejected.push('(a piece said twice)');
+  if ((folded.toLowerCase().match(REPEAT_LIMITED) || []).length > 2) rejected.push('("please" or "hello" more than twice)');
+  if (!emailWordsOk(folded, names)) rejected.push('(an email address with unknown words)');
   return {
     allowed: pieces.length > 0 && rejected.length === 0,
     pieces,
@@ -291,6 +401,8 @@ export const checkAllowlist = (text) => {
  * (harmNow in ./rules.js, kept as an extra veto). Used for the whole ticket
  * (stored as `supportEligible`, see processIssue) and for each comment (see
  * processComment). This is necessary, never sufficient: the LLM and the
- * category limits decide the rest (see combineSignals in ./combine.js).
+ * category limits decide the rest (see suggestsSupport in ./combine.js).
+ * It only ever affects the suggestion and whether a comment re-opens a
+ * ticket an agent marked as a support need, never the escalation.
  */
-export const supportEligible = (text) => checkAllowlist(text).allowed && !harmNow(text);
+export const supportEligible = (text, { names = [] } = {}) => checkAllowlist(text, { names }).allowed && !harmNow(text);

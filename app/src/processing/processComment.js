@@ -114,9 +114,8 @@
 
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
-import { hasCrisis, outcomeOf, isEscalatedOutcome, isSupportSignal } from '../detection/rules.js';
-import { supportEligible } from '../detection/allowlist.js';
-import { withoutSupport } from '../detection/combine.js';
+import { hasCrisis, outcomeOf, isEscalatedOutcome, CONFIDENCE_LEVELS } from '../detection/rules.js';
+import { supportEligible, reporterNames } from '../detection/allowlist.js';
 import { suggestPsr, canScanText, pendingFromTexts, psrNeedsFor } from '../detection/psr.js';
 import { settingsOf } from '../shared/settings.js';
 import {
@@ -124,7 +123,6 @@ import {
   compactSignals,
   recordSignals,
   shouldEscalateComment,
-  shouldNoteSupportComment,
   shouldReopen,
 } from '../detection/commentMerge.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
@@ -152,11 +150,11 @@ import {
   NOTE_MARKER,
   NOTE_OUTRO,
   noteFooterLines,
-  supportLines,
   COMMENT_NOTE_MARKER,
   COMMENT_NOT_INTERNAL,
   PROPERTY_VERSION,
   firstDetectedAtFor,
+  isMarkedSupport,
 } from './processIssue.js';
 
 // At most this many comments WITH signals are recorded on one ticket.
@@ -245,11 +243,9 @@ const recordFor = (property, commentId) => recordsOf(property).find((c) => c && 
 const quietOf = (property) => (property && Array.isArray(property.quietComments) ? property.quietComments : []);
 const isQuiet = (property, commentId) => quietOf(property).some((id) => String(id) === commentId);
 
-// Does this record get a note? When it escalates, when it re-opened a
-// dismissed ticket (so the agent knows why the ticket came back), and when it
-// brought a support need (issue #39, `support: true`; no priority change).
-const wantsNote = (record) =>
-  Boolean(record) && (record.escalate === true || record.reopened === true || record.support === true);
+// Does this record get a note? When it escalates, and when it re-opened a
+// dismissed ticket (so the agent knows why the ticket came back).
+const wantsNote = (record) => Boolean(record) && (record.escalate === true || record.reopened === true);
 const noteOpen = (property, record) => !record.noteCommentId && !record.noteError && !property.noteError;
 
 // A record without its claim fields.
@@ -309,22 +305,53 @@ const withPsr = (property, current, signals, texts, needs = psrNeedsFor()) => {
   return out;
 };
 
+const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
+
 /**
- * Was the stored ticket support-eligible (PR #52 review round 2, B1)? Only a
- * property that says `supportEligible: true` and has no blocking comment.
- * A property without the flag (written before it existed) is not eligible.
+ * Does this comment bring new information about urgency (issue #39)? True
+ * when the comment is not fully on the support allowlist (this includes any
+ * harm language, see supportEligible in ../detection/allowlist.js), carries a
+ * crisis, or adds or raises a signal to medium or high. Such a comment:
+ *   - re-opens a ticket an agent marked as a support need (see
+ *     mergeCommentIntoProperty): new information overrides an earlier human
+ *     downgrade;
+ *   - blocks the panel's "support" suggestion for good
+ *     (`supportBlockedByComment`, also when processIssue checks the ticket
+ *     again).
+ * `changes` are the merge changes (see mergeCommentSignals).
  */
-export const isTicketSupportEligible = (property) =>
-  Boolean(property) && property.supportEligible === true && property.supportBlockedByComment !== true;
+export const bringsNewInformation = ({ text, names = [], signals = [], changes = [] }) =>
+  !supportEligible(text, { names }) ||
+  hasCrisis(signals) ||
+  changes.some((c) => c.newCrisis === true || rank(c.confidence) >= rank('medium'));
+
+// Could the panel still suggest "support" for this ticket (issue #39)? Then a
+// comment with new information records `supportBlockedByComment`. Only
+// written when it changes something, so every other comment is stored
+// exactly as before.
+const suggestionOpen = (property) =>
+  Boolean(property) &&
+  property.supportBlockedByComment !== true &&
+  (property.suggestedOutcome === 'support' || property.supportEligible === true);
+
+// The suggestion blocked (see suggestionOpen): the flag set, the suggestion
+// removed.
+const blockSuggestion = (property) => {
+  const out = { ...property, supportBlockedByComment: true };
+  delete out.suggestedOutcome;
+  return out;
+};
 
 /**
  * Merge one comment into a stored property. Pure: returns a new property and
  * never changes the input.
  *
  * A comment with no signals only adds its id to `quietComments` (record is
- * then null, see the top of this file).
+ * then null, see the top of this file). The exception (issue #39): on a
+ * ticket an agent marked as a support need, a comment that is not fully on
+ * the support allowlist gets a record, because it re-opens the ticket.
  *
- * `text` is the comment's plain text (optional). It is only used for the
+ * `text` is the comment's plain text (optional). It is used for the
  * Priority Services Register suggestions: when the ticket has a signal that
  * is not low, a few needs that no signal covers (young children, pensionable
  * age, life changes, English) are also looked for in it, and only the
@@ -332,10 +359,13 @@ export const isTicketSupportEligible = (property) =>
  * ticket text is not available here, so earlier suggestions are kept.
  * Before such a signal exists, the matching sentences wait in `pendingPsr`
  * (see withPsr), so the order the comments arrive in does not matter.
+ * It is also checked against the support allowlist (issue #39, see
+ * bringsNewInformation); `names` is the reporter's name words, so their own
+ * sign-off passes.
  *
  * @returns {{ property, record, changes, escalate, reopened }}
  *   record  what is stored in `property.comments` for this comment:
- *           { id, at, signals, changed, escalate, noteCommentId, claim?, claimAt?, reopened? }
+ *           { id, at, signals, changed, escalate, noteCommentId, claim?, claimAt?, reopened?, supportReopened? }
  *           `signals` is the comment's own signals without quotes (see
  *           recordSignals), so a re-run of processIssue can apply them again;
  *           `changed` lists the categories the comment added or raised.
@@ -347,61 +377,62 @@ export const isTicketSupportEligible = (property) =>
  *   - "dismissed" goes back to "pending" when the comment adds or raises a
  *     signal to medium or high, or adds a crisis. The agent's decision moves
  *     to `history` ({ status, decidedBy, decidedAt, reopenedAt, commentId });
+ *   - marked as a support need by an agent (issue #39, see isMarkedSupport):
+ *     goes back to "pending" in Priority Care (`escalated: "true"`, outcome
+ *     priority or crisis) when the comment brings new information (see
+ *     bringsNewInformation). The record escalates, so the priority is raised
+ *     again per the settings and a note says why. The agent's mark moves to
+ *     `history` ({ status: 'support', decidedBy, decidedAt, reopenedAt,
+ *     commentId }). Any other comment leaves the mark as it is;
  *   - "confirmed" stays confirmed; the new signals are added.
  * A dismissed ticket that is not re-opened is never escalated.
  */
-export const mergeCommentIntoProperty = (current, { commentId, signals, at, token, text = '', preset }) => {
+export const mergeCommentIntoProperty = (current, { commentId, signals, at, token, text = '', preset, names = [] }) => {
   // The PSR needs list of the industry preset, or null for none (issue #37).
   const needs = psrNeedsFor(preset);
   const before = Array.isArray(current.signals) ? current.signals : [];
-  // The support allowlist (PR #52 review round 2, B1 and S3; see
-  // ../detection/allowlist.js). This comment is eligible only when every
-  // sentence of it is on the allowlist and nothing points to harm now.
-  const commentEligible = supportEligible(text);
-  // The comment's signals can only be support needs when the stored ticket
-  // was eligible too (a property without the flag counts as not eligible).
-  const compact = compactSignals(
-    commentEligible && isTicketSupportEligible(current) ? signals : withoutSupport(signals)
-  );
-  // A comment that is not on the allowlist blocks support for the ticket
-  // from now on, also when processIssue checks the ticket again. Only
-  // written when it changes something (the ticket was still eligible), so
-  // every other comment is stored exactly as before.
-  const block = !commentEligible && isTicketSupportEligible(current) ? { supportBlockedByComment: true } : {};
+  const compact = compactSignals(signals);
   // This comment's text, for the PSR full-text scan (issue #28).
   const texts = typeof text === 'string' && text ? [{ text, comment: true }] : [];
-  // A comment that is not on the allowlist, on a ticket with a support need
-  // (PR #52 review round 2, S3): the support need becomes priority, even
-  // when the comment has no signal of its own. Conservative by design:
-  // unknown text means not support. The record keeps the old name `harm`.
-  const harm = !commentEligible && before.some(isSupportSignal);
-  if (compact.length === 0 && !harm) {
+  // Issue #39: a ticket an agent marked as a support need, and whether this
+  // comment says more than an adjustment request (before any signal merge).
+  const marked = isMarkedSupport(current);
+  const unrecognised = !supportEligible(text, { names });
+  if (compact.length === 0 && !(marked && unrecognised)) {
     const quiet = isQuiet(current, commentId) ? quietOf(current) : [...quietOf(current), commentId];
     // A comment without signals can still name a PSR need ("my 2 year old
     // lives with me"). On a ticket whose signals open the full-text scan it
     // goes straight into `psr`. Otherwise only the need and its quoted
     // sentence wait in `pendingPsr` until a signal arrives (issue #28 review
     // item 5, see pendingFromTexts in ../detection/psr.js).
-    const base = { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS), ...block };
+    // A comment the allowlist does not recognise blocks the suggestion.
+    const base = { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) };
+    const blocked = unrecognised && suggestionOpen(current) ? blockSuggestion(base) : base;
     return {
-      property: texts.length ? withPsr(base, current, before, texts, needs) : base,
+      property: texts.length ? withPsr(blocked, current, before, texts, needs) : blocked,
       record: null,
       changes: [],
       escalate: false,
       reopened: false,
     };
   }
-  const merged = mergeCommentSignals(before, { id: commentId, signals: compact, ...(harm ? { harm: true } : {}) });
-  const reopened = current.status === 'dismissed' && shouldReopen(merged.changes);
+  const merged = mergeCommentSignals(before, { id: commentId, signals: compact });
+  const newInformation = bringsNewInformation({ text, names, signals: compact, changes: merged.changes });
+  // Re-open a ticket an agent marked as a support need (see the status
+  // rules above). Any other comment leaves the human mark alone: outcome
+  // "support" and not escalated.
+  const supportReopened = marked && newInformation;
+  const keepMark = marked && !supportReopened;
+  const reopened = (current.status === 'dismissed' && shouldReopen(merged.changes)) || supportReopened;
   const escalate =
-    shouldEscalateComment(before, merged.signals, merged.changes) && (current.status !== 'dismissed' || reopened);
-  // A support need from the comment (issue #39): a "Support needs" note,
-  // never a priority change. Same dismissed-ticket rule as `escalate`.
-  const support =
-    !escalate &&
-    shouldNoteSupportComment(before, merged.signals, merged.changes) &&
-    (current.status !== 'dismissed' || reopened);
-  const outcome = outcomeOf(merged.signals);
+    !keepMark &&
+    (supportReopened ||
+      (shouldEscalateComment(before, merged.signals, merged.changes) && (current.status !== 'dismissed' || reopened)));
+  // The automated outcome after this comment, or the agent's mark.
+  const automated = outcomeOf(merged.signals);
+  // A re-opened ticket is back in Priority Care even if (unusually) its
+  // signals are all low now.
+  const outcome = keepMark ? 'support' : supportReopened && automated === 'none' ? 'priority' : automated;
 
   const record = {
     id: commentId,
@@ -410,10 +441,9 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     changed: merged.changes.map((c) => c.category),
     escalate,
     noteCommentId: null,
-    ...(escalate || reopened || support ? { claim: token, claimAt: at } : {}),
+    ...(escalate || reopened ? { claim: token, claimAt: at } : {}),
     ...(reopened ? { reopened: true } : {}),
-    ...(support ? { support: true } : {}),
-    ...(harm ? { harm: true } : {}),
+    ...(supportReopened ? { supportReopened: true } : {}),
   };
 
   // PSR suggestions, with the pending ones moved in once the scan is open
@@ -429,41 +459,48 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     comments: [...recordsOf(current), record],
     // Issue #39: the outcome after this comment.
     outcome,
-    ...block,
     // Set once (issue #46): this comment's time when it brings the ticket's
     // first signal; otherwise whatever was stored (see firstDetectedAtFor).
     ...firstDetectedAtFor(current, merged.signals.length > 0, at),
   }, current, merged.signals, texts, needs);
+  // New information blocks the suggestion for good (see suggestionOpen).
+  const result = newInformation && (suggestionOpen(current) || supportReopened) ? blockSuggestion(property) : property;
 
   if (reopened) {
-    property.status = 'pending';
-    property.history = [
+    result.status = 'pending';
+    result.history = [
       ...(Array.isArray(current.history) ? current.history : []),
       {
-        status: 'dismissed',
+        status: supportReopened ? 'support' : 'dismissed',
         decidedBy: current.decidedBy || null,
         decidedAt: current.decidedAt || null,
         reopenedAt: at,
         commentId,
       },
     ].slice(-MAX_HISTORY);
-    delete property.decidedBy;
-    delete property.decidedAt;
+    delete result.decidedBy;
+    delete result.decidedAt;
+    if (supportReopened) {
+      delete result.supportMarked;
+      // The agent may have lowered the priority after marking the ticket.
+      // Priority Care again means the priority is raised again (per the
+      // settings): our one priority decision is open again.
+      result.priorityChecked = false;
+    }
   } else if (current.status !== 'confirmed' && current.status !== 'dismissed') {
-    property.status = merged.signals.length > 0 ? 'pending' : 'clear';
+    result.status = merged.signals.length > 0 ? 'pending' : 'clear';
   }
 
-  return { property, record, changes: merged.changes, escalate, reopened };
+  return { property: result, record, changes: merged.changes, escalate, reopened };
 };
 
 const NOTE_REOPENED =
   'An agent had dismissed this ticket. A later comment from the customer brought a new or stronger signal, so it has been re-opened for review (status back to pending; the earlier decision is kept in the history).';
 
-// A comment that is not a plain adjustment request on a support ticket (PR
-// #52 review round 2, S3). The comment is not quoted: it may have no signal
-// of its own.
-const NOTE_HARM =
-  'The ticket had only support needs, but a later comment from the customer says more than an adjustment request and may point to harm or urgency now, so it has been raised to priority. Please read the latest comment.';
+// A comment that re-opened a ticket an agent marked as a support need (issue
+// #39). The comment is not quoted here: it may have no signal of its own.
+const NOTE_SUPPORT_REOPENED =
+  'An agent had marked this ticket as a support need, so it had left Priority Care. A later comment from the customer says more than an adjustment request, or brings a new or stronger signal, so it is back in Priority Care for review (status back to pending; the earlier decision is kept in the history). Please read the latest comment.';
 
 /**
  * The internal note for a comment that escalated the ticket or re-opened a
@@ -513,19 +550,16 @@ export const buildCommentNoteText = (property, record, ownSignals = null, text =
       ...(isModerated(s) ? { reason: MODERATED_REASON } : {}),
     }));
 
+  // A ticket an agent had marked as a support need, re-opened (issue #39).
+  const supportReopened = record.supportReopened === true;
   const intro =
-    record.escalate === true
+    record.escalate === true && !supportReopened
       ? 'possible vulnerability signals in a later comment from the customer.'
-      : record.reopened === true
-        ? 'this ticket was re-opened by a later comment from the customer.'
-        : 'possible support needs in a later comment from the customer.';
+      : 'this ticket was re-opened by a later comment from the customer.';
   return [
     `${commentNoteMarker(record.id)}: ${intro} This note is internal and not visible to the customer.`,
-    ...(record.reopened === true ? ['', NOTE_REOPENED] : []),
-    ...(record.harm === true ? ['', NOTE_HARM] : []),
+    ...(record.reopened === true ? ['', supportReopened ? NOTE_SUPPORT_REOPENED : NOTE_REOPENED] : []),
     ...crisisLine(noteSignals),
-    // A support need (issue #39): the "Support needs" line.
-    ...supportLines(record.support === true ? 'support' : null),
     '',
     ...noteSignals.map((s) => `* ${signalLine(s)}`),
     ...(needs ? psrLine(suggestPsr(noteSignals, { texts: isText(text) ? [{ text, comment: true }] : [], needs })) : []),
@@ -608,6 +642,9 @@ export const processComment = async (issueId, commentId, options = {}) => {
   if (isOwnNote(text, comment.author)) return { outcome: 'skipped', reason: 'own-note', errors: [] };
   if (!isCustomerSide(comment.author, fields.reporter)) return { outcome: 'skipped', reason: 'not-customer', errors: [] };
   if (text.trim() === '') return { outcome: 'skipped', reason: 'empty', errors: [] };
+  // The reporter's name words, so their own sign-off passes the support
+  // allowlist (issue #39, see bringsNewInformation).
+  const names = reporterNames(fields.reporter);
 
   // 3. A quick look at the property, so a repeat delivery or a full ticket
   //    costs no detection call. The merge below checks again.
@@ -634,9 +671,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
       const timeoutMs = llmTimeBudget(startedMs, clock(), base.timeoutMs ?? DEFAULT_TIMEOUT_MS, commentReserveMs(settleMs));
       if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
     }
-    // A comment can only be a support need when the stored ticket was
-    // support-eligible (PR #52 review round 2, B1); the merge checks again.
-    detection = await detect(text, { llm: llmOption, log: logger, ticketEligible: isTicketSupportEligible(early) });
+    detection = await detect(text, { llm: llmOption, log: logger, names });
   }
   // This comment's own signals, with their quotes (for the note).
   const ownSignals = detection ? compactSignals(detection.signals) : null;
@@ -647,9 +682,9 @@ export const processComment = async (issueId, commentId, options = {}) => {
   //     the id. When `psr` or `pendingPsr` changes, the write is checked and
   //     merged again like 5b (issue #28 review item 7), so a concurrent
   //     writer cannot silently drop the suggestion.
-  //     The exception (PR #52 review, item S2): a comment with harm or a
-  //     plea for help on a ticket with a support need goes on to 5b, where
-  //     the support need becomes priority (see mergeCommentIntoProperty).
+  //     The exception (issue #39): on a ticket an agent marked as a support
+  //     need, a comment the support allowlist does not recognise goes on to
+  //     5b, where it re-opens the ticket (see mergeCommentIntoProperty).
   let quietCurrent = null;
   if (ownSignals && ownSignals.length === 0) {
     const current = await readProperty(requestJira, issueId);
@@ -659,21 +694,16 @@ export const processComment = async (issueId, commentId, options = {}) => {
     }
     quietCurrent = current;
   }
-  // A comment that is not on the allowlist, on a support ticket (PR #52
-  // review round 2, S3), goes on to 5b, where the support need becomes
-  // priority (see mergeCommentIntoProperty).
-  const harmUpgrade =
-    quietCurrent !== null &&
-    !supportEligible(text) &&
-    Array.isArray(quietCurrent.signals) &&
-    quietCurrent.signals.some(isSupportSignal);
-  if (quietCurrent !== null && !harmUpgrade) {
+  const reopensSupport = quietCurrent !== null && isMarkedSupport(quietCurrent) && !supportEligible(text, { names });
+  if (quietCurrent !== null && !reopensSupport) {
     const current = quietCurrent;
-    const mergeQuiet = (latest) => mergeCommentIntoProperty(latest, { commentId: id, signals: [], at: now().toISOString(), token, text, preset });
+    const mergeQuiet = (latest) =>
+      mergeCommentIntoProperty(latest, { commentId: id, signals: [], at: now().toISOString(), token, text, preset, names });
     let quietProperty = mergeQuiet(current).property;
-    // The support block (see mergeCommentIntoProperty) is checked like the
-    // PSR fields, so a concurrent writer cannot silently drop it.
-    const psrKey = (p) => JSON.stringify([p.psr ?? null, p.pendingPsr ?? null, p.supportBlockedByComment === true]);
+    // The suggestion block (see mergeCommentIntoProperty) is checked like
+    // the PSR fields, so a concurrent writer cannot silently drop it.
+    const psrKey = (p) =>
+      JSON.stringify([p.psr ?? null, p.pendingPsr ?? null, p.supportBlockedByComment === true, p.suggestedOutcome ?? null]);
     if (psrKey(quietProperty) === psrKey(current)) {
       await writeProperty(requestJira, issueId, quietProperty);
     } else {
@@ -736,7 +766,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
         // replaced it). Nothing was detected, so let a retry start over.
         return { done: { outcome: 'conflict', reason: 'record-lost', errors: [conflictError()] } };
       }
-      const result = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at, token, text, preset });
+      const result = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at, token, text, preset, names });
       // No action to take (both turned off, or only the priority and it was
       // already checked): store the record without a claim, so no stale
       // `claim`/`claimAt` is left behind (PR #43 review, item 11).
@@ -748,8 +778,9 @@ export const processComment = async (issueId, commentId, options = {}) => {
     },
     check: (after) => {
       const record = recordFor(after, id);
-      // A harm-only comment (see 5a) on a ticket whose support need was
-      // gone by the time of the merge is stored as a quiet comment.
+      // A comment with no signals that went on to 5b (see 5a) on a ticket
+      // whose support mark was undone by the time of the merge is stored as
+      // a quiet comment.
       if (!record) return after && isQuiet(after, id) && ownSignals && ownSignals.length === 0 ? 'ok' : 'lost';
       if (needsActions(after, record, settings) && record.claim !== token) return 'other';
       return 'ok';
@@ -864,7 +895,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
         // A run that only claimed (a retry) has no detection to merge
         // again: ask Forge to retry, and that run merges from scratch.
         if (!detection) return { done: { lost: true } };
-        latest = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at: record.at, token, text, preset }).property;
+        latest = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at: record.at, token, text, preset, names }).property;
       }
       const comments = recordsOf(latest).map((c) => (String(c.id) === id ? finish(c) : c));
       return {

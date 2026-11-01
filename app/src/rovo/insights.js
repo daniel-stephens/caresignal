@@ -427,7 +427,7 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
       },
       notes: [
         COUNTS_NOTE,
-        'Escalated means the outcome was Priority or Crisis, so the ticket went to the escalated (Priority Care) queue. Support needs means a current need that calls for an adjustment, a record or a register offer, with no urgent action, so it is recorded but not escalated. Crisis means a possible risk to life. A ticket with signals in two categories counts in both. The dismiss rate is dismissed ÷ (confirmed + dismissed).',
+        'Escalated means a medium or high confidence signal, so the ticket went to the escalated (Priority Care) queue. Support needs means an agent read the ticket and marked it as a request for an adjustment, not an emergency, so it left that queue; CareSignal never does this on its own. Crisis means a possible risk to life. A ticket with signals in two categories counts in both. The dismiss rate is dismissed ÷ (confirmed + dismissed).',
       ],
     };
   };

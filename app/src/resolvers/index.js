@@ -1,7 +1,7 @@
 // Forge resolver for the CareSignal agent panel and the dashboard gadget
 // (see manifest.yml).
 //
-// getPanel, decide, getHistory, getDashboard, getDashboardMedian, getSettings,
+// getPanel, decide, markSupport, getHistory, getDashboard, getDashboardMedian, getSettings,
 // saveSettings and the "Get started" resolvers (issue #56) run every Jira call as the signed-in user (`asUser()`), so
 // Jira's own permission checks apply. check
 // proves the agent may edit the ticket (as the user) and then runs
@@ -61,7 +61,7 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   // current settings and no copy outlives it. A failed read gives the
   // defaults (see ../settings/store.js).
   const loadSettings = deps.loadSettings || (() => loadStoredSettings({ kvs: deps.kvs || forgeKvs, logger: deps.logger || console }));
-  const { getPanel, decide, check } = createPanelResolvers({
+  const { getPanel, decide, markSupport, check } = createPanelResolvers({
     requestJira: userRequester(),
     appRequestJira: appRequester(),
     ...deps,
@@ -69,6 +69,8 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   });
   resolver.define('getPanel', getPanel);
   resolver.define('decide', decide);
+  // "Mark as support need" and its undo (issue #39), as the agent.
+  resolver.define('markSupport', markSupport);
   resolver.define('check', check);
   // Earlier flagged tickets from the same reporter (issue #31). Its own
   // resolver, so the search never slows down getPanel; see ./history.js.

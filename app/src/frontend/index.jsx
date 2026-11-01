@@ -47,7 +47,6 @@ import {
   psrDisplay,
   FROM_COMMENT_TEXT,
   RAISED_BY_COMMENT_TEXT,
-  SUPPORT_SIGNAL_TEXT,
   HISTORY_TITLE,
   HISTORY_INTRO_TEXT,
   HISTORY_SEEN_BEFORE_TEXT,
@@ -195,8 +194,6 @@ const SignalItem = ({ signal }) => {
             (issue #27), or only raised the confidence of a ticket signal. */}
         {shown.fromComment ? <Lozenge appearance="new">{FROM_COMMENT_TEXT}</Lozenge> : null}
         {shown.raisedByComment ? <Lozenge appearance="default">{RAISED_BY_COMMENT_TEXT}</Lozenge> : null}
-        {/* A support need (issue #39): a calm grey tag, never red or yellow. */}
-        {shown.support ? <Lozenge appearance="default">{SUPPORT_SIGNAL_TEXT}</Lozenge> : null}
       </Inline>
       {shown.evidence.map((quote, i) => (
         <Text key={i}>
@@ -287,7 +284,82 @@ const RegisterNote = ({ view }) => {
   );
 };
 
-const SignalsView = ({ view, notice, deciding, onDecide }) => {
+// Support needs (issue #39). CareSignal never lowers urgency on its own:
+//   - a ticket an agent marked shows a calm note, the hint that the priority
+//     is theirs to lower, and "Move back to Priority Care";
+//   - a Priority Care ticket that may be marked (never a crisis or abuse)
+//     shows CareSignal's suggestion when it has one, and "Mark as support
+//     need", which first asks for an inline confirm that says it removes the
+//     ticket from Priority Care.
+// "Mark as support need" with its inline confirm.
+const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
+  const [confirming, setConfirming] = useState(false);
+  const busy = Boolean(deciding);
+  if (!confirming) {
+    return (
+      <Box>
+        <Button isDisabled={busy} onClick={() => setConfirming(true)}>
+          Mark as support need
+        </Button>
+      </Box>
+    );
+  }
+  return (
+    <Stack space="space.100">
+      <Text>{view.markSupportConfirm}</Text>
+      {view.lowerPriorityHint ? <Text color="color.text.subtle">{view.lowerPriorityHint}</Text> : null}
+      <Inline space="space.100" alignBlock="center">
+        <LoadingButton
+          appearance="primary"
+          isLoading={deciding === 'markSupport'}
+          isDisabled={busy}
+          onClick={async () => {
+            await onMarkSupport(false);
+            setConfirming(false);
+          }}
+        >
+          Yes, mark as support need
+        </LoadingButton>
+        <Button appearance="subtle" isDisabled={busy} onClick={() => setConfirming(false)}>
+          Cancel
+        </Button>
+      </Inline>
+    </Stack>
+  );
+};
+
+// The top of the panel: the marked note, or the suggestion with the button.
+const SupportSection = ({ view, deciding, onMarkSupport }) => {
+  const busy = Boolean(deciding);
+  if (view.supportNote) {
+    return (
+      <SectionMessage appearance="information" title={view.supportNote.title}>
+        <Stack space="space.100">
+          <Text>{view.supportNote.text}</Text>
+          {view.supportNote.hint ? <Text color="color.text.subtle">{view.supportNote.hint}</Text> : null}
+          {view.canUndoSupport ? (
+            <Box>
+              <LoadingButton isLoading={deciding === 'undoSupport'} isDisabled={busy} onClick={() => onMarkSupport(true)}>
+                Move back to Priority Care
+              </LoadingButton>
+            </Box>
+          ) : null}
+        </Stack>
+      </SectionMessage>
+    );
+  }
+  if (!view.canMarkSupport || !view.suggestion) return null;
+  return (
+    <SectionMessage appearance="information" title={view.suggestion.title}>
+      <Stack space="space.100">
+        <Text>{view.suggestion.text}</Text>
+        <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
+      </Stack>
+    </SectionMessage>
+  );
+};
+
+const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
   const [reply, setReply] = useState(view.reply);
   // Reset the draft when the suggested reply itself changes.
   useEffect(() => {
@@ -314,12 +386,9 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
         </SectionMessage>
       ) : null}
 
-      {/* A support outcome (issue #39): calm, blue, no urgency. */}
-      {!banner && view.supportNote ? (
-        <SectionMessage appearance="information" title={view.supportNote.title}>
-          <Text>{view.supportNote.text}</Text>
-        </SectionMessage>
-      ) : null}
+      {/* Issue #39: a support need an agent marked, or CareSignal's calm
+          suggestion and the "Mark as support need" button. */}
+      {!banner ? <SupportSection view={view} deciding={deciding} onMarkSupport={onMarkSupport} /> : null}
 
       {notice}
 
@@ -410,6 +479,11 @@ const SignalsView = ({ view, notice, deciding, onDecide }) => {
             Dismiss
           </LoadingButton>
         </Inline>
+        {/* Without a suggestion an agent can still mark a Priority Care
+            ticket as a support need (issue #39). */}
+        {view.canMarkSupport && !view.suggestion ? (
+          <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
+        ) : null}
       </Stack>
     </Stack>
   );
@@ -452,6 +526,18 @@ const App = () => {
     const result = await call('decide', { decision, revision: view && view.revision });
     if (result.ok) setView(result.view);
     setNotice(noticeFor(decision, result));
+    setDeciding(null);
+  };
+
+  // "Mark as support need" (undo false) or "Move back to Priority Care"
+  // (undo true), issue #39.
+  const markSupport = async (undo) => {
+    const action = undo ? 'undoSupport' : 'markSupport';
+    setDeciding(action);
+    setNotice(null);
+    const result = await call('markSupport', { undo, revision: view && view.revision });
+    if (result.ok) setView(result.view);
+    setNotice(noticeFor(action, result));
     setDeciding(null);
   };
 
@@ -518,7 +604,7 @@ const App = () => {
       );
       break;
     case 'signals':
-      body = <SignalsView view={view} notice={noticeBox} deciding={deciding} onDecide={decide} />;
+      body = <SignalsView view={view} notice={noticeBox} deciding={deciding} onDecide={decide} onMarkSupport={markSupport} />;
       break;
     default:
       body = (
