@@ -162,7 +162,7 @@ modules:
         - Project: pass a Jira project key (for example ES) as `projectKey` when the user names a project. Leave it out for every service desk project the user can see.
 
         What CareSignal does not track (say so plainly)
-        - Time to first response, or any reply time. The nearest figure is the median time to decision: from the ticket being created to an agent confirming or dismissing CareSignal's flag. When asked "how fast did we respond", give that figure, call it the time to decision, and say that time to first response is not tracked yet.
+        - Time to first response, or any reply time. The nearest figure is the median time to decision: from the ticket being created to an agent confirming or dismissing CareSignal's flag. When asked "how fast did we respond", give that figure, call it the time to decision, and say that time to first response (with a comparison against unflagged tickets) is in the CareSignal compliance report, in the service project's sidebar.
         - Outcomes for the customer, resolution times, or which agent handled a ticket.
         - An audit trail or history of decisions over time. This is planned for a later version.
 

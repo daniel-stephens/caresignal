@@ -180,7 +180,7 @@ Each answer says which project and period the figures cover. With no project, th
 
 So "last month" is the last 30 days, not the previous calendar month, and the answer says so. Other periods ("today", "this year", a date range) are refused with the periods CareSignal can count, never guessed. The full list of phrases is `PERIOD_PHRASES` in `app/src/rovo/insights.js`.
 
-**What it can't answer.** CareSignal does not track time to first response or any reply time; asked "how fast did we respond", the agent gives the median time to decision (ticket created to the agent's Confirm or Dismiss, decided tickets only) and says that first response is not tracked yet. It has no outcomes, resolution times or per-agent figures, and no audit trail of decisions over time (planned for later).
+**What it can't answer.** The agent has no time to first response or any reply time; asked "how fast did we respond", it gives the median time to decision (ticket created to the agent's Confirm or Dismiss, decided tickets only) and points to the compliance evidence report, which has time to first response against a baseline of unflagged tickets. It has no outcomes, resolution times or per-agent figures, and no audit trail of decisions over time (planned for later).
 
 **Data rules.** The same as the gadget. The actions run as the person asking (`asUser()`), so Jira only counts tickets they can browse, and a project they can't see gets "not found, or you can't see it" and no figures. Answers hold counts, ticket keys and durations only: no quotes, summaries, customer names or comment text. Asked about a specific customer or what a ticket says, the agent declines and points to the CareSignal panel on the ticket.
 
