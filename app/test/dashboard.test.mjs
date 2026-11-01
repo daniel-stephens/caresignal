@@ -4,10 +4,12 @@
 // `npm test`.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
 import {
   createDashboardResolver,
   createDashboardMedianResolver,
+  projectPath,
   waitingScopeJql,
   retryWaitMs,
   WAITING_DAYS,
@@ -44,6 +46,9 @@ import {
   MEDIAN_LABEL,
   WAITING_DAYS as VIEW_WAITING_DAYS,
   configToSave,
+  configFromForm,
+  editDefaults,
+  fieldValue,
   savedConfig,
   scopeText,
   countText,
@@ -240,12 +245,24 @@ describe('aggregation helpers', () => {
 });
 
 // A fake Jira for the resolver. `counts` maps a JQL string to a count (or a
-// status code to fail with); searches are answered by `search(body)`.
-const fakeJira = ({ counts = {}, search = () => response(200, { issues: [], isLast: true }), defaultCount = 0 } = {}) => {
+// status code to fail with); searches are answered by `search(body)`. The
+// project lookup (GET /rest/api/3/project/{key}, issue #35) is answered by
+// `project(key)`, which finds every project unless a test says otherwise.
+const fakeJira = ({
+  counts = {},
+  search = () => response(200, { issues: [], isLast: true }),
+  defaultCount = 0,
+  project = (key) => response(200, { id: '10000', key }),
+} = {}) => {
   const calls = [];
   const requestJira = async (path, init) => {
-    const body = JSON.parse(init.body);
+    const body = init.body === undefined ? undefined : JSON.parse(init.body);
     calls.push({ path, init, body });
+    if (path.startsWith('/rest/api/3/project/')) {
+      const answer = project(decodeURIComponent(path.slice('/rest/api/3/project/'.length)));
+      if (answer instanceof Error) throw answer;
+      return answer;
+    }
     if (path === COUNT_PATH) {
       const answer = Object.prototype.hasOwnProperty.call(counts, body.jql) ? counts[body.jql] : defaultCount;
       if (typeof answer === 'function') return answer(body);
@@ -310,12 +327,18 @@ describe('getDashboard', () => {
     // The median is its own resolver now (review item 4).
     assert.equal('decision' in o, false);
 
-    // 13 counts and one oldest search; no decided search; all POST.
-    assert.equal(jira.calls.filter((c) => c.path === COUNT_PATH).length, 7 + CATEGORY_KEYS.length);
-    assert.equal(jira.calls.filter((c) => c.path === SEARCH_PATH).length, 1);
-    assert.ok(jira.calls.every((c) => c.init.method === 'POST' && c.init.headers['Content-Type'] === 'application/json'));
-    assert.ok(jira.calls.every((c) => !c.body.properties));
-    const oldest = jira.calls.find((c) => c.body.jql === oldestWaitingJql(config)).body;
+    // First one project lookup (a GET, issue #35), then 13 counts and one
+    // oldest search; no decided search; all of those POST.
+    assert.equal(jira.calls[0].path, projectPath('SUP'));
+    assert.equal(jira.calls[0].init.method, 'GET');
+    assert.equal(jira.calls.filter((c) => c.path === projectPath('SUP')).length, 1);
+    const posts = jira.calls.slice(1);
+    assert.equal(posts.filter((c) => c.path === COUNT_PATH).length, 7 + CATEGORY_KEYS.length);
+    assert.equal(posts.filter((c) => c.path === SEARCH_PATH).length, 1);
+    assert.equal(posts.length, 7 + CATEGORY_KEYS.length + 1);
+    assert.ok(posts.every((c) => c.init.method === 'POST' && c.init.headers['Content-Type'] === 'application/json'));
+    assert.ok(posts.every((c) => !c.body.properties));
+    const oldest = posts.find((c) => c.body.jql === oldestWaitingJql(config)).body;
     assert.deepEqual(oldest, { jql: oldestWaitingJql(config), fields: ['created'], maxResults: 1 });
 
     // getDashboardMedian: one decided search with the property, nothing of
@@ -398,6 +421,92 @@ describe('getDashboard', () => {
     const mixed = fakeJira({ defaultCount: { fail: 400 }, counts: { [q.crisis]: { fail: 503 } } });
     const mixedResult = await createDashboardResolver({ requestJira: mixed.requestJira, logger: quietLogger() })({ payload: config });
     assert.equal(mixedResult.ok, true);
+  });
+
+  test('projectPath: only a valid key reaches the URL', () => {
+    assert.equal(projectPath('SUP'), '/rest/api/3/project/SUP');
+    assert.equal(projectPath('ES_2'), '/rest/api/3/project/ES_2');
+    for (const bad of ['', 'sup', '../myself', 'SUP/1', 'SUP?x=1', 'S UP', null, undefined, 12]) {
+      assert.equal(projectPath(bad), null, String(bad));
+    }
+  });
+
+  test('a project Jira does not know gives unknown-project, even though the counts would say 0 (issue #35)', async () => {
+    // As found live: approximate-count answers 200 { count: 0 } for key "S".
+    const logger = quietLogger();
+    const jira = fakeJira({ defaultCount: 0, project: () => response(404, { errorMessages: ['No project could be found with key \'S\'.'] }) });
+    const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger });
+    const result = await getDashboard({ payload: { projectKey: 's', days: '7' } });
+    assert.deepEqual(result, { ok: false, error: { code: 'unknown-project' }, config: { projectKey: 'S', days: 7 } });
+    // One GET, as given, and no count or search at all; nothing logged.
+    assert.equal(jira.calls.length, 1);
+    assert.equal(jira.calls[0].path, '/rest/api/3/project/S');
+    assert.deepEqual(jira.calls[0].init, { method: 'GET', headers: { Accept: 'application/json' } });
+    assert.equal(logger.errors.length, 0);
+    // The gadget then names the key instead of showing zeros.
+    const shown = dashboardDisplay(result);
+    assert.equal(shown.state, 'unknown-project');
+    assert.equal(shown.text, unknownProjectText('S'));
+  });
+
+  test('a 403 from the project lookup is unknown-project too', async () => {
+    const jira = fakeJira({ project: () => response(403, null) });
+    const result = await createDashboardResolver({ requestJira: jira.requestJira, logger: quietLogger() })({ payload: config });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'unknown-project');
+    assert.equal(jira.calls.length, 1);
+  });
+
+  test('no project key: no project lookup', async () => {
+    const jira = fakeJira({ project: () => assert.fail('the project must not be looked up') });
+    const result = await createDashboardResolver({ requestJira: jira.requestJira, logger: quietLogger() })({ payload: { days: 30 } });
+    assert.equal(result.ok, true);
+    assert.ok(jira.calls.every((c) => c.init.method === 'POST'));
+  });
+
+  test('a failed project lookup is logged and the counts still run', async () => {
+    const logger = quietLogger();
+    const jira = fakeJira({ defaultCount: 5, project: () => response(503, null) });
+    const result = await createDashboardResolver({ requestJira: jira.requestJira, logger })({ payload: config });
+    assert.equal(result.ok, true);
+    assert.equal(result.overview.flagged, 5);
+    assert.equal(logger.errors.length, 1);
+    assert.match(logger.errors[0], /^CareSignal dashboard: project lookup failed: .*503/);
+    assert.ok(!logger.errors[0].includes('SUP'));
+    // A thrown error (network) is the same: logged, and the counts run.
+    const thrown = fakeJira({ defaultCount: 1, project: () => new Error('socket hang up') });
+    const thrownResult = await createDashboardResolver({ requestJira: thrown.requestJira, logger: quietLogger() })({ payload: config });
+    assert.equal(thrownResult.ok, true);
+    // And when the lookup fails, every count a 400 still gives unknown-project.
+    const allBad = fakeJira({ defaultCount: { fail: 400 }, project: () => response(500, null) });
+    const allBadResult = await createDashboardResolver({ requestJira: allBad.requestJira, logger: quietLogger() })({ payload: config });
+    assert.equal(allBadResult.error.code, 'unknown-project');
+  });
+
+  test('a 429 on the project lookup is retried once', async () => {
+    const logger = quietLogger();
+    const { waits, sleep } = fakeSleep();
+    let tries = 0;
+    const jira = fakeJira({
+      project: () => {
+        tries += 1;
+        return tries === 1 ? response(429, null, { 'Retry-After': '1' }) : response(404, null);
+      },
+    });
+    const result = await createDashboardResolver({ requestJira: jira.requestJira, logger, sleep })({ payload: config });
+    assert.equal(result.error.code, 'unknown-project');
+    assert.equal(tries, 2);
+    assert.deepEqual(waits, [1000]);
+    assert.match(logger.errors[0], /^CareSignal dashboard: project lookup rate limited \(HTTP 429\), retrying once in 1000 ms$/);
+  });
+
+  test('the consent error from the project lookup is rethrown', async () => {
+    const consent = Object.assign(new Error('needs auth'), { name: 'NEEDS_AUTHENTICATION_ERR' });
+    const jira = fakeJira({ project: () => consent });
+    await assert.rejects(
+      () => createDashboardResolver({ requestJira: jira.requestJira, logger: quietLogger() })({ payload: config }),
+      consent
+    );
   });
 
   test('a 429 is retried once after Retry-After, and logged (review item 3)', async () => {
@@ -718,6 +827,47 @@ describe('view model', () => {
     assert.deepEqual(savedConfig(undefined), { projectKey: '', days: 30 });
     assert.deepEqual(savedConfig({ projectKey: 'SUP', days: 90 }), { projectKey: 'SUP', days: 90 });
     assert.deepEqual(savedConfig({ projectKey: 5, days: 'x' }), { projectKey: '', days: 30 });
+  });
+
+  test('edit: Save submits the key as typed, from the form values (issue #35)', () => {
+    // What useForm's handleSubmit passes to save() after typing "ES" and
+    // choosing "Last 7 days".
+    assert.deepEqual(configFromForm({ projectKey: 'ES', days: '7' }), { config: { projectKey: 'ES', days: 7 } });
+    assert.deepEqual(configFromForm({ projectKey: ' es ', days: '90' }), { config: { projectKey: 'ES', days: 90 } });
+    // Emptied: all projects.
+    assert.deepEqual(configFromForm({ projectKey: '', days: '30' }), { config: { projectKey: '', days: 30 } });
+    // If useForm ever stores the raw onChange event, its value is still used.
+    assert.deepEqual(configFromForm({ projectKey: { target: { value: 'ES' } }, days: { target: { value: '90' } } }), {
+      config: { projectKey: 'ES', days: 90 },
+    });
+    assert.deepEqual(configFromForm({ projectKey: 'E S', days: '7' }), { error: PROJECT_INVALID_TEXT });
+    assert.deepEqual(configFromForm(undefined), { config: { projectKey: '', days: 30 } });
+    assert.equal(fieldValue(7), '7');
+    assert.equal(fieldValue(null), '');
+    assert.equal(fieldValue({}), '');
+    // The form starts from the saved values; the period as the radio's string.
+    assert.deepEqual(editDefaults({ projectKey: 'SUP', days: 90 }), { projectKey: 'SUP', days: '90' });
+    assert.deepEqual(editDefaults({}), { projectKey: '', days: '30' });
+    // Round trip: the defaults, saved unchanged, give the same config.
+    assert.deepEqual(configFromForm(editDefaults({ projectKey: 'SUP', days: 7 })), { config: { projectKey: 'SUP', days: 7 } });
+  });
+
+  test('edit: the project Textfield is uncontrolled, in a UI Kit Form (issue #35)', () => {
+    // A controlled Textfield (`value` + onChange state) dropped keystrokes
+    // live. Guard against it coming back: the edit form uses Form + useForm,
+    // the fields get their props from register() (defaultValue, never
+    // value), and Save is the Form's submit button.
+    const source = readFileSync(new URL('../src/frontend/dashboard.jsx', import.meta.url), 'utf8');
+    const textfields = source.match(/<Textfield\b[^>]*\/>/g) || [];
+    assert.equal(textfields.length, 1);
+    assert.match(textfields[0], /\{\.\.\.register\(PROJECT_FIELD\)\}/);
+    assert.doesNotMatch(textfields[0], /\bvalue=/);
+    const radio = source.match(/<RadioGroup\b[\s\S]*?\/>/)[0];
+    assert.match(radio, /register\(PERIOD_FIELD\)/);
+    assert.doesNotMatch(radio, /\bvalue=/);
+    assert.match(source, /useForm\(\{ defaultValues: editDefaults\(initial\) \}\)/);
+    assert.match(source, /<Form onSubmit=\{handleSubmit\(save\)\}>/);
+    assert.match(source, /<Button appearance="primary" type="submit"/);
   });
 
   test('edit: Cancel resubmits the saved config unchanged, only when there is one (review item 8)', () => {

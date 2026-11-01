@@ -65,6 +65,40 @@ export const configToSave = ({ projectKey, days } = {}) => {
   return { config: { projectKey: key, days: cleanPeriod(days) } };
 };
 
+/**
+ * The value of one form field as UI Kit's useForm hands it to the submit
+ * handler. useForm stores the text of a Textfield (or the value of a radio)
+ * as a string; if an onChange event ever reaches it in a shape useForm does
+ * not recognise, it stores the event-like object itself ({ target: { value
+ * } }), so that is unwrapped here too. Anything else becomes ''.
+ */
+export const fieldValue = (value) => {
+  if (value && typeof value === 'object' && value.target && 'value' in value.target) return fieldValue(value.target.value);
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return '';
+};
+
+/**
+ * The edit form's starting values for useForm({ defaultValues }): the saved
+ * key, and the period as a string, because the radio options' values are
+ * strings (see periodOptions).
+ */
+export const editDefaults = (initial = {}) => ({
+  projectKey: typeof initial.projectKey === 'string' ? initial.projectKey : '',
+  days: String(cleanPeriod(initial.days)),
+});
+
+/**
+ * What Save submits, from the values useForm's handleSubmit passes in
+ * ({ projectKey, days }): the same as configToSave, after fieldValue. The
+ * key comes from the uncontrolled Textfield as typed (issue #35, item 1).
+ */
+export const configFromForm = (data) => {
+  const values = data && typeof data === 'object' ? data : {};
+  return configToSave({ projectKey: fieldValue(values.projectKey), days: fieldValue(values.days) });
+};
+
 /** The saved gadget configuration, cleaned, for the edit form and the view. */
 export const savedConfig = (gadgetConfiguration) => {
   const raw = gadgetConfiguration && typeof gadgetConfiguration === 'object' ? gadgetConfiguration : {};
