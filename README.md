@@ -88,6 +88,30 @@ It shows counts and ticket keys only: no quotes, no summaries, no customer names
 
 Note: Atlassian plans to deprecate `jira:dashboardGadget` by 17 May 2027 in favour of the new `dashboards:widget` module; the gadget will need to move to it before then.
 
+## My support preferences (customer portal)
+
+CareSignal guesses at needs from what customers write. The more respectful way is to ask. In the help centre, customers can tell us how they want to be supported, in their own words and in their own time, and they can change it or delete it whenever they like ("tell us once"). The customer UI never says "flagged", "detected", "vulnerable" or "risk": it talks about support and preferences. Nothing is pre-ticked, everything is optional, and the tests check the wording.
+
+**What customers see.** Two UI Kit panels, both with `unlicensedAccess: [customer]` (portal customers have no Jira licence; anonymous visitors are not supported):
+
+- **Profile page → "My support preferences"** (`jiraServiceManagement:portalProfilePanel`). In words, the screens are:
+  1. *First visit.* A heading, "How we can support you", then: "You can tell us how you would like us to help you. Then you will not have to tell us again each time you get in touch. Everything here is optional. Share as much or as little as you like. You can change it or remove it at any time. Only our support team can see this." One button: **Tell us your preferences**.
+  2. *The form.* "Your support preferences. Everything is optional. Leave anything you do not need." Six short groups, each saying why we ask:
+     - **How should we contact you?** "So we can contact you in the way that works for you. Tick any that suit you." Email, Text message, Phone call, Letter, Please don't phone me.
+     - **Would another format help?** "So you can read and understand what we send you." Large print, Braille, Audio, Easy read, Another language, and a "Which language?" box ("For example, Welsh or Polish.").
+     - **Time to talk things through.** "So we can go at a pace that suits you." I may need extra time, or for things to be explained more than once.
+     - **Someone who helps you.** "So we know who helps you with your account." Someone helps me manage my account, "Their name" and "How they know you" ("For example, my daughter or my carer."), and: "Telling us their name does not give them access to your account. We will still need your permission before we talk to them."
+     - **Free extra support.** "The Priority Services Register is a free service. It can give you extra help, for example during a power cut." I'd like to hear about the Priority Services Register.
+     - **Anything else you'd like us to know**, a text box: "Only our support team can see this. Up to 500 characters."
+     Then **Save my preferences** and **Cancel**.
+  3. *Saved.* A green "Thank you: Your preferences are saved. Our support team will see them when they help you." Below it, a calm summary in the customer's own words ("How to contact me: Email, Letter · Please don't phone me", "Someone who helps me: Sam (my son)", ...), "Saved on 1 November 2026. Only our support team can see this.", and two buttons: **Change** and **Remove my preferences**.
+  4. *Removing.* An inline step, not a browser dialog: "Remove your preferences? This deletes everything you have told us here. Our support team will not see it any more. You can tell us again at any time." **Yes, remove them** / **Keep them**. Then: "Your preferences have been removed. We have deleted what you told us. You can add your preferences again whenever you like."
+- **Each request → "Support preferences"** (`jiraServiceManagement:portalRequestDetailPanel`, in the request's side panel). If nothing is saved: "Need anything to make this easier? You can tell us your support preferences." with a link, **Set my support preferences**, to the Profile page. If something is saved: "Your support preferences are saved." and **Change them**. It shows the *viewer's* own state, never the reporter's, so a request participant never learns what someone else shared. If it cannot load, it shows nothing.
+
+**What agents see.** At the top of the CareSignal agent panel, when the ticket's reporter has saved preferences: "Customer's own support preferences. Shared by the customer on 1 November 2026. Only the customer can change this, from their help centre profile." and one line per choice (for example "Contact by: Email, Letter", "Please do not phone", "Someone helps them manage their account: Sam (my son). Check you have the customer's permission before you discuss the account with them.", "In their own words: ..."). Agents cannot edit it. The reporter is read as the agent (`asUser()`), so the section only appears on tickets the agent can open.
+
+**Storage and privacy.** One Forge KVS record per person (`@forge/kvs`, scope `storage:app`), key `caresignal-preferences:<accountId>`, with `version` and `updatedAt`. The portal resolvers run on their own function (`portal-resolver`), which defines only `getMyPreferences`, `saveMyPreferences` and `removeMyPreferences`; each one uses `req.context.accountId` and ignores any accountId in the payload, so a customer can only read or write their own record. The shared anonymous accountId (`unidentified`) is refused. Free text is length-capped (language 60, helper name 80, relationship 60, notes 500 characters), stored as plain text and always shown as text, never as markup. Saving an empty form, or **Remove my preferences**, deletes the record; no copy is kept anywhere else. Nothing a customer writes is ever logged. UI Kit, a Forge function and Forge KVS, with no egress, keep the app eligible for Runs on Atlassian.
+
 ## LLM settings
 
 Detection uses the phrase rules plus a Forge LLM (Atlassian-hosted Claude). Two Forge environment variables control it:

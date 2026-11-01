@@ -82,6 +82,50 @@ modules:
       edit:
         resource: dashboard
         render: native
+  # "My support preferences" (issue #38): the app's only customer-facing UI.
+  # Customers tell us, in their own time, how they want to be supported, and
+  # can change or delete it at any time. Both modules are UI Kit
+  # (`render: native`) and run on their own function, `portal-resolver`,
+  # which defines only getMyPreferences, saveMyPreferences and
+  # removeMyPreferences, so a customer can never reach the agent resolvers.
+  #
+  # Why these modules (Forge docs checked Nov 1, 2026):
+  #   - jiraServiceManagement:portalProfilePanel adds a panel to the
+  #     customer's Profile page in the help centre. That is where a person
+  #     looks after their own details, so it is the natural home for
+  #     preferences that are about them, not about one request. It supports
+  #     UI Kit and customer and unlicensed accounts, not anonymous ones.
+  #   - jiraServiceManagement:portalRequestDetailPanel adds a small panel to
+  #     the side of each request: a gentle pointer to the Profile page. The
+  #     docs give it `request.key` and `portal.id` in its context; we do not
+  #     need them, because it only shows the viewer's own state.
+  #     (portalRequestDetail, below the Activity panel, would be louder, so
+  #     the side panel is the better fit.)
+  # `unlicensedAccess: [customer]` is required: without it, portal customers
+  # (who have no Jira licence) cannot load the module. The docs list both
+  # modules as supporting customer accounts. Anonymous visitors are not
+  # supported, and the resolver also refuses the shared anonymous accountId.
+  #
+  # Runs on Atlassian: UI Kit plus a Forge function and Forge KVS (no
+  # `remote`, no egress) keeps the app eligible.
+  jiraServiceManagement:portalProfilePanel:
+    - key: caresignal-support-preferences
+      title: My support preferences
+      resource: preferences
+      render: native
+      resolver:
+        function: portal-resolver
+      unlicensedAccess:
+        - customer
+  jiraServiceManagement:portalRequestDetailPanel:
+    - key: caresignal-support-preferences-nudge
+      title: Support preferences
+      resource: nudge
+      render: native
+      resolver:
+        function: portal-resolver
+      unlicensedAccess:
+        - customer
   # Runs detection on every newly created issue. The handler itself skips
   # anything that is not a Jira Service Management (service_desk) project.
   #
@@ -162,6 +206,9 @@ modules:
     # Returns the status lozenge for the jira:issueContext module.
     - key: status-glance
       handler: index.statusHandler
+    # The customer portal resolvers (issue #38); see the portal modules above.
+    - key: portal-resolver
+      handler: index.portalHandler
 resources:
   - key: main
     path: src/frontend/index.jsx
@@ -169,6 +216,10 @@ resources:
     path: src/frontend/status.jsx
   - key: dashboard
     path: src/frontend/dashboard.jsx
+  - key: preferences
+    path: src/frontend/preferences.jsx
+  - key: nudge
+    path: src/frontend/requestNudge.jsx
 permissions:
   scopes:
     # Read issue fields, issue properties, edit metadata (the priorities this
@@ -182,6 +233,9 @@ permissions:
     # Add the internal note through the documented Jira Service Management
     # endpoint POST /rest/servicedeskapi/request/{id}/comment (public: false).
     - write:servicedesk-request
+    # Forge KVS: customers' own support preferences (issue #38), shared with
+    # the admin settings (issue #37).
+    - storage:app
 app:
   runtime:
     name: nodejs24.x

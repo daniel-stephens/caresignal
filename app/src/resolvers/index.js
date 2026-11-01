@@ -14,6 +14,8 @@ import { createPanelResolvers } from './panel.js';
 import { createStatusHandler } from './status.js';
 import { createHistoryResolver } from './history.js';
 import { createDashboardResolver, createDashboardMedianResolver } from './dashboard.js';
+import { kvs } from '@forge/kvs';
+import { createPortalResolvers, createCustomerPreferencesResolver } from './preferences.js';
 
 // @forge/resolver is CommonJS. The Forge bundler gives us the class as the
 // default import; plain Node (unit tests) gives the module object instead.
@@ -76,10 +78,40 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
     'getDashboardMedian',
     createDashboardMedianResolver({ requestJira: deps.requestJira || userRequester(), logger: deps.logger || console })
   );
+  // The reporter's own support preferences (issue #38), read-only, for the
+  // top of the panel. The reporter is read as the agent; see ./preferences.js.
+  resolver.define(
+    'getCustomerPreferences',
+    createCustomerPreferencesResolver({
+      requestJira: deps.requestJira || userRequester(),
+      store: deps.store || kvs,
+      logger: deps.logger || console,
+    })
+  );
   return resolver;
 };
 
 export const handler = defineResolvers().getDefinitions();
+
+/**
+ * The portal resolvers (issue #38), on their own Forge function
+ * (`portal-resolver` in manifest.yml), so the customer portal modules can
+ * reach only these three and none of the agent resolvers above. Each one
+ * works on the signed-in person's own record only; see ./preferences.js.
+ */
+export const definePortalResolvers = (resolver = new Resolver(), deps = {}) => {
+  const { getMyPreferences, saveMyPreferences, removeMyPreferences } = createPortalResolvers({
+    store: deps.store || kvs,
+    logger: deps.logger || console,
+    ...(deps.now ? { now: deps.now } : {}),
+  });
+  resolver.define('getMyPreferences', getMyPreferences);
+  resolver.define('saveMyPreferences', saveMyPreferences);
+  resolver.define('removeMyPreferences', removeMyPreferences);
+  return resolver;
+};
+
+export const portalHandler = definePortalResolvers().getDefinitions();
 
 /**
  * The dynamicProperties function of the status module (jira:issueContext).

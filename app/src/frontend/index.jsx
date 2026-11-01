@@ -57,6 +57,7 @@ import {
   historyDisplay,
   showsHistory,
 } from './view.js';
+import { AGENT_TITLE, AGENT_READ_ONLY_TEXT, agentPreferencesDisplay } from './preferencesView.js';
 
 // Links the "Suggested reply" heading to the text area, so a screen reader
 // reads the heading as the field's name.
@@ -132,6 +133,44 @@ const HistorySection = () => {
         </Text>
       ) : null}
     </Stack>
+  );
+};
+
+// The reporter's own support preferences (issue #38), at the top of the
+// panel: what the customer chose to tell us from their help centre profile,
+// in their words. Read-only; only the customer can change it. Its own
+// resolver (getCustomerPreferences, ../resolvers/preferences.js), so it never
+// holds up the rest of the panel. Shows nothing when there is nothing saved.
+const CustomerPreferencesSection = () => {
+  const [shown, setShown] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const result = await call('getCustomerPreferences');
+      if (active) setShown(agentPreferencesDisplay(result));
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (!shown) return null;
+  return (
+    <Box padding="space.150" backgroundColor="color.background.information">
+      <Stack space="space.100">
+        <Heading size="small">{AGENT_TITLE}</Heading>
+        <Text size="small" color="color.text.subtle">
+          {shown.sharedLine} {AGENT_READ_ONLY_TEXT}
+        </Text>
+        {shown.items.map((item) => (
+          <Text key={item.key}>
+            <Strong>{item.label}: </Strong>
+            {item.quote ? <Em>“{item.text}”</Em> : item.text}
+          </Text>
+        ))}
+      </Stack>
+    </Box>
   );
 };
 
@@ -471,6 +510,7 @@ const App = () => {
 
   return (
     <Stack space="space.300">
+      <CustomerPreferencesSection />
       {body}
       {showsHistory(shown) ? <HistorySection /> : null}
       <Footer />
