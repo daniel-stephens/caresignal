@@ -9,6 +9,11 @@
 export const PERIODS = [7, 30, 90];
 export const DEFAULT_PERIOD = 30;
 
+// "Waiting for review" looks back this many days, whatever the period, so
+// the oldest backlog is never hidden by a short period. The approximate-count
+// API needs a bounded query; 12 months is wide enough for any real backlog.
+export const WAITING_DAYS = 365;
+
 // A Jira project key: an uppercase letter, then uppercase letters, digits or
 // underscores. Jira's default rule is 2 to 10 characters; admins can allow
 // longer ones, so up to 255 is accepted. Anything else is refused rather

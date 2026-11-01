@@ -11,9 +11,17 @@
 //   - review status: pending, confirmed, dismissed, and the dismiss rate
 //     (dismissed / decided), a quality signal for the detector;
 //   - "waiting for review": pending escalated tickets, with the oldest one's
-//     key and created date, so a lead can act on it;
+//     key and created date, so a lead can act on it. These two use their own,
+//     wider bound (tickets created in the last WAITING_DAYS days, not the
+//     period), because the oldest backlog is exactly what a lead must see: a
+//     ticket created 45 days ago and still pending (or escalated yesterday by
+//     a customer comment, #27) must not drop out of a 30-day view (PR #34
+//     review, item 1);
 //   - the median time from ticket created to the agent's decision, for
 //     decided tickets (from `decidedAt` in the property, capped sample).
+//     This is a separate resolver, getDashboardMedian, which the gadget calls
+//     after the counts have rendered, so the slower paged search never holds
+//     up the rest (PR #34 review, item 4).
 //
 // What it never returns: quotes, summaries, customer names or any other
 // ticket text. Only counts, ticket keys and dates. The property (which holds
@@ -35,9 +43,10 @@
 //      the index can lag a few seconds behind a property write, which is
 //      fine for an overview. The gadget says the figures are approximate.
 //   2. POST /rest/api/3/search/jql (the enhanced search), for the oldest
-//      waiting ticket (maxResults 1, fields ['created']) and for the median
-//      (fields ['created'], properties ['caresignal'], pages of
-//      DECISION_PAGE_SIZE, at most DECISION_CAP tickets).
+//      waiting ticket (maxResults 1, fields ['created']) and, in
+//      getDashboardMedian, for the median (fields ['created'], properties
+//      ['caresignal'], pages of DECISION_PAGE_SIZE, at most DECISION_CAP
+//      tickets).
 // POST keeps the JQL in the JSON body, so it never has to be escaped for the
 // URL. Only JQL quoting is needed (jqlString in ./history.js).
 //
@@ -58,26 +67,50 @@
 // `project = "KEY"` is added.
 //
 // Fail safe: every figure is fetched on its own. A figure whose query fails
-// is null (the gadget shows "—"), and the rest still render.
+// is null (the gadget shows "—"), and the rest still render. Two exceptions:
+//   - with a project key set, when EVERY count fails with HTTP 400, the key
+//     is almost certainly a project that does not exist or that the user
+//     cannot browse (Jira answers "The value 'X' does not exist for the field
+//     'project'"). The resolver then returns { code: 'unknown-project' } so
+//     the gadget can say so, instead of a silent wall of "—" (review item 2);
+//   - a 429 (rate limited, for example several leads opening the same
+//     dashboard at 09:00) is retried once, after Retry-After but never longer
+//     than MAX_RETRY_WAIT_MS, so the resolver stays well inside the Forge
+//     function time limit (25 s). The 13 counts run in parallel, so their
+//     waits overlap. A 429 is logged, like a 5xx (review item 3).
 //
 // This module does not import @forge/api; ./index.js passes the requester in,
 // so tests can use a fake Jira.
 
 import { jqlString, SEARCH_PATH } from './history.js';
 import { isConsentError } from './panel.js';
-import { PROPERTY_KEY, errorSummary } from '../processing/processIssue.js';
+import { PROPERTY_KEY, errorSummary, isTransientStatus, retryAfterSeconds } from '../processing/processIssue.js';
 import { CATEGORIES } from '../detection/rules.js';
-import { PERIODS, DEFAULT_PERIOD, PROJECT_KEY, cleanProjectKey, cleanPeriod } from '../shared/dashboard.js';
+import {
+  PERIODS,
+  DEFAULT_PERIOD,
+  WAITING_DAYS,
+  PROJECT_KEY,
+  cleanProjectKey,
+  cleanPeriod,
+} from '../shared/dashboard.js';
 
 // Re-exported so tests and callers can import everything from here.
-export { PERIODS, DEFAULT_PERIOD, PROJECT_KEY, cleanProjectKey, cleanPeriod };
+export { PERIODS, DEFAULT_PERIOD, WAITING_DAYS, PROJECT_KEY, cleanProjectKey, cleanPeriod };
 
 export const COUNT_PATH = '/rest/api/3/search/approximate-count';
 
 // The median is worked out from at most this many decided tickets (the most
-// recently created first), fetched in pages of this size.
-export const DECISION_CAP = 500;
+// recently created first), fetched in pages of this size. Each result
+// carries the whole `caresignal` property (Jira cannot return one field of
+// it), so the cap is kept low (PR #34 review, item 4).
+export const DECISION_CAP = 200;
 export const DECISION_PAGE_SIZE = 100;
+
+// A 429 is retried once, after Retry-After, but never waiting longer than
+// this (ms). With no Retry-After header, DEFAULT_RETRY_WAIT_MS is used.
+export const MAX_RETRY_WAIT_MS = 2000;
+export const DEFAULT_RETRY_WAIT_MS = 1000;
 
 // The six categories, in the order the detector uses.
 export const CATEGORY_KEYS = Object.keys(CATEGORIES);
@@ -99,10 +132,25 @@ export const cleanConfig = (config) => {
  */
 export const scopeJql = ({ projectKey, days } = {}) => {
   if (!PERIODS.includes(days)) return null;
+  return boundedScope(projectKey, days);
+};
+
+// The project (if any) and `created >= -Nd`, or null for a bad key.
+const boundedScope = (projectKey, days) => {
   const period = `created >= -${days}d`;
   if (projectKey === '' || projectKey === undefined) return period;
   if (typeof projectKey !== 'string' || !PROJECT_KEY.test(projectKey)) return null;
   return `project = ${jqlString(projectKey)} AND ${period}`;
+};
+
+/**
+ * The scope for "waiting for review": the same project rule, but tickets
+ * created in the last WAITING_DAYS days, whatever the period. Still null for
+ * a config that is not valid, so a bad period or key searches nothing.
+ */
+export const waitingScopeJql = ({ projectKey, days } = {}) => {
+  if (!PERIODS.includes(days)) return null;
+  return boundedScope(projectKey, WAITING_DAYS);
 };
 
 const FLAGGED = 'caresignalFlagged = "true"';
@@ -115,15 +163,19 @@ const status = (value) => `caresignalStatus = "${value}"`;
  */
 export const countQueries = (config) => {
   const scope = scopeJql(config);
-  if (!scope) return null;
+  const wide = waitingScopeJql(config);
+  if (!scope || !wide) return null;
   const queries = {
     flagged: `${scope} AND ${FLAGGED}`,
     escalated: `${scope} AND ${ESCALATED}`,
-    crisis: `${scope} AND caresignalCrisis = "true"`,
+    // ANDed with FLAGGED like every other figure. Crisis implies flagged
+    // today, but this keeps all counts on the same rule (review item 9).
+    crisis: `${scope} AND ${FLAGGED} AND caresignalCrisis = "true"`,
     pending: `${scope} AND ${FLAGGED} AND ${status('pending')}`,
     confirmed: `${scope} AND ${FLAGGED} AND ${status('confirmed')}`,
     dismissed: `${scope} AND ${FLAGGED} AND ${status('dismissed')}`,
-    waiting: `${scope} AND ${ESCALATED} AND ${status('pending')}`,
+    // The wide bound, not the period (see WAITING_DAYS).
+    waiting: `${wide} AND ${ESCALATED} AND ${status('pending')}`,
   };
   for (const category of CATEGORY_KEYS) {
     queries[`category:${category}`] = `${scope} AND ${FLAGGED} AND caresignalCategory = "${category}"`;
@@ -131,9 +183,12 @@ export const countQueries = (config) => {
   return queries;
 };
 
-/** The oldest pending escalated ticket in the scope: one result, oldest first. */
+/**
+ * The oldest pending escalated ticket, within the wide waiting bound (see
+ * WAITING_DAYS): one result, oldest first.
+ */
 export const oldestWaitingJql = (config) => {
-  const scope = scopeJql(config);
+  const scope = waitingScopeJql(config);
   return scope ? `${scope} AND ${ESCALATED} AND ${status('pending')} ORDER BY created ASC` : null;
 };
 
@@ -204,6 +259,59 @@ const POST_JSON = (body) => ({
   body: JSON.stringify(body),
 });
 
+const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * How long to wait before retrying a 429: Retry-After (seconds or a date),
+ * or DEFAULT_RETRY_WAIT_MS without one, and never more than
+ * MAX_RETRY_WAIT_MS, so the resolver stays inside its time limit.
+ */
+export const retryWaitMs = (response, nowMs = Date.now()) => {
+  const seconds = retryAfterSeconds(response, nowMs);
+  const wanted = seconds === undefined ? DEFAULT_RETRY_WAIT_MS : seconds * 1000;
+  return Math.min(wanted, MAX_RETRY_WAIT_MS);
+};
+
+// The Jira calls and error handling that both resolvers share.
+const dashboardJira = ({ requestJira, logger, sleep }) => {
+  // Log a failed figure without the JQL (it holds the project key) or any
+  // ticket content. A routine 4xx (for example a project the user cannot
+  // see, which Jira reports as a JQL error) is not logged; a 429, a 5xx and
+  // unexpected errors are (isTransientStatus).
+  const fail = (name, error) => {
+    if (isConsentError(error)) throw error;
+    const statusCode = error && Number(error.status);
+    if (!(statusCode >= 400 && statusCode < 500) || isTransientStatus(statusCode)) {
+      logger.error(`CareSignal dashboard: ${name} failed: ${errorSummary(error)}`);
+    }
+    return null;
+  };
+
+  // One POST, retried once on a 429 after a short, capped wait (review
+  // item 3). The retry is logged with the figure's name and the wait only.
+  const post = async (name, path, body) => {
+    const init = POST_JSON(body);
+    const response = await requestJira(path, init);
+    if (!response || response.status !== 429) return response;
+    const waitMs = retryWaitMs(response);
+    logger.error(`CareSignal dashboard: ${name} rate limited (HTTP 429), retrying once in ${waitMs} ms`);
+    await sleep(waitMs);
+    return requestJira(path, init);
+  };
+
+  const search = async (name, body) => {
+    const response = await post(name, SEARCH_PATH, body);
+    if (!response.ok) throw httpError('Searching', response.status);
+    return (await response.json()) || {};
+  };
+
+  return { fail, post, search };
+};
+
+const checkDeps = (name, requestJira) => {
+  if (typeof requestJira !== 'function') throw new TypeError(`${name} needs requestJira`);
+};
+
 /**
  * Build the getDashboard resolver. The payload is the gadget configuration
  * ({ projectKey, days }); it is cleaned and validated here, never trusted.
@@ -211,56 +319,105 @@ const POST_JSON = (body) => ({
  * Resolves to { ok: true, config, overview } where overview is
  *   { flagged, escalated, crisis, pending, confirmed, dismissed,
  *     categories: [{ key, label, count }, ...] (the six, in order),
- *     waiting: { count, oldest: { key, created } | null } ,
- *     decision: { medianMs, sample, capped } | null }
- * and every number is null when its query failed. With a project key that is
- * not valid it resolves to { ok: false, error: { code: 'bad-project' } }
- * without calling Jira. Only the consent error is thrown, so Forge can show
- * "Allow access".
+ *     waiting: { count, oldest: { key, created } | null, days } }
+ * and every number is null when its query failed. `waiting.days` is
+ * WAITING_DAYS, the wide bound the waiting figures use. The median is not
+ * here: see createDashboardMedianResolver.
+ *
+ * Errors, as { ok: false, error: { code }, config }:
+ *   'bad-project'      the key is not a valid project key (Jira not called);
+ *   'unknown-project'  a key is set and every count failed with HTTP 400,
+ *                      so the project does not exist or the user cannot
+ *                      see it.
+ * Only the consent error is thrown, so Forge can show "Allow access".
  *
  * @param {object} deps
  * @param {Function} deps.requestJira  (path, init) => Response, as the USER.
  * @param {object} [deps.logger]
+ * @param {Function} [deps.sleep]  (ms) => Promise, for the 429 retry (tests).
  */
-export const createDashboardResolver = ({ requestJira, logger = console } = {}) => {
-  if (typeof requestJira !== 'function') throw new TypeError('createDashboardResolver needs requestJira');
+export const createDashboardResolver = ({ requestJira, logger = console, sleep = defaultSleep } = {}) => {
+  checkDeps('createDashboardResolver', requestJira);
+  const { fail, post, search } = dashboardJira({ requestJira, logger, sleep });
 
-  // Log a failed figure without the JQL (it holds the project key) or any
-  // ticket content. A 4xx is often routine (for example a project the user
-  // cannot see, which Jira reports as a JQL error), so only 5xx and
-  // unexpected errors are logged.
-  const fail = (name, error) => {
-    if (isConsentError(error)) throw error;
-    const statusCode = error && Number(error.status);
-    if (!(statusCode >= 400 && statusCode < 500)) {
-      logger.error(`CareSignal dashboard: ${name} failed: ${errorSummary(error)}`);
-    }
-    return null;
-  };
-
+  // Resolves to { count, status }: status is the HTTP status of a failed
+  // call (or null), so the caller can spot "every count was a 400".
   const count = async (name, jql) => {
     try {
-      const response = await requestJira(COUNT_PATH, POST_JSON({ jql }));
+      const response = await post(name, COUNT_PATH, { jql });
       if (!response.ok) throw httpError('Counting', response.status);
-      return countFrom(await response.json());
+      return { count: countFrom(await response.json()), status: null };
     } catch (error) {
-      return fail(name, error);
+      return { count: fail(name, error), status: Number(error && error.status) || null };
     }
-  };
-
-  const search = async (body) => {
-    const response = await requestJira(SEARCH_PATH, POST_JSON(body));
-    if (!response.ok) throw httpError('Searching', response.status);
-    return (await response.json()) || {};
   };
 
   const oldest = async (config) => {
     try {
-      return oldestFrom(await search({ jql: oldestWaitingJql(config), fields: ['created'], maxResults: 1 }));
+      return oldestFrom(
+        await search('oldest waiting', { jql: oldestWaitingJql(config), fields: ['created'], maxResults: 1 })
+      );
     } catch (error) {
       return fail('oldest waiting', error);
     }
   };
+
+  return async (req) => {
+    const config = cleanConfig(req && req.payload);
+    if (config.projectKey === null) return { ok: false, error: { code: 'bad-project' }, config };
+    const queries = countQueries(config);
+    const names = Object.keys(queries);
+    const [counts, oldestWaiting] = await Promise.all([
+      Promise.all(names.map((name) => count(name, queries[name]))),
+      oldest(config),
+    ]);
+    // Every count a 400 with a project set: the project is unknown to this
+    // user (review item 2). Without a project the JQL is ours alone, so a
+    // 400 there is not about the user's input, and is left to show "—".
+    if (config.projectKey !== '' && counts.every((c) => c.status === 400)) {
+      return { ok: false, error: { code: 'unknown-project' }, config };
+    }
+    const byName = Object.fromEntries(names.map((name, i) => [name, counts[i].count]));
+    // In the detector's order, with the label agents see, so the gadget does
+    // not need to import the detection rules.
+    const categories = CATEGORY_KEYS.map((key) => ({ key, label: CATEGORIES[key], count: byName[`category:${key}`] }));
+    return {
+      ok: true,
+      config,
+      overview: {
+        flagged: byName.flagged,
+        escalated: byName.escalated,
+        crisis: byName.crisis,
+        pending: byName.pending,
+        confirmed: byName.confirmed,
+        dismissed: byName.dismissed,
+        categories,
+        // The oldest ticket is shown only when the count says something is
+        // waiting (the two queries can disagree for a moment while the index
+        // catches up; a count of 0 wins).
+        waiting: { count: byName.waiting, oldest: byName.waiting === 0 ? null : oldestWaiting, days: WAITING_DAYS },
+      },
+    };
+  };
+};
+
+/**
+ * Build the getDashboardMedian resolver: the median time from created to
+ * decision for decided tickets in the period, from at most DECISION_CAP of
+ * them (newest first). The gadget calls it after the counts have rendered
+ * (review item 4), so this slower, paged search never holds them up.
+ *
+ * Resolves to { ok: true, config, decision } where decision is
+ * { medianMs, sample, capped } or null when the search failed, or to
+ * { ok: false, error: { code: 'bad-project' }, config } without calling
+ * Jira. Only `decidedAt` and the status are read from each property, and
+ * nothing from it is returned.
+ *
+ * @param {object} deps  Same as createDashboardResolver.
+ */
+export const createDashboardMedianResolver = ({ requestJira, logger = console, sleep = defaultSleep } = {}) => {
+  checkDeps('createDashboardMedianResolver', requestJira);
+  const { fail, search } = dashboardJira({ requestJira, logger, sleep });
 
   // Pages through decided tickets until DECISION_CAP, then takes the median.
   const decision = async (config) => {
@@ -269,7 +426,7 @@ export const createDashboardResolver = ({ requestJira, logger = console } = {}) 
       let nextPageToken;
       let more = true;
       while (more && issues.length < DECISION_CAP) {
-        const body = await search({
+        const body = await search('decision time', {
           jql: decidedJql(config),
           fields: ['created'],
           properties: [PROPERTY_KEY],
@@ -291,34 +448,6 @@ export const createDashboardResolver = ({ requestJira, logger = console } = {}) 
   return async (req) => {
     const config = cleanConfig(req && req.payload);
     if (config.projectKey === null) return { ok: false, error: { code: 'bad-project' }, config };
-    const queries = countQueries(config);
-    const names = Object.keys(queries);
-    const [counts, oldestWaiting, decided] = await Promise.all([
-      Promise.all(names.map((name) => count(name, queries[name]))),
-      oldest(config),
-      decision(config),
-    ]);
-    const byName = Object.fromEntries(names.map((name, i) => [name, counts[i]]));
-    // In the detector's order, with the label agents see, so the gadget does
-    // not need to import the detection rules.
-    const categories = CATEGORY_KEYS.map((key) => ({ key, label: CATEGORIES[key], count: byName[`category:${key}`] }));
-    return {
-      ok: true,
-      config,
-      overview: {
-        flagged: byName.flagged,
-        escalated: byName.escalated,
-        crisis: byName.crisis,
-        pending: byName.pending,
-        confirmed: byName.confirmed,
-        dismissed: byName.dismissed,
-        categories,
-        // The oldest ticket is shown only when the count says something is
-        // waiting (the two queries can disagree for a moment while the index
-        // catches up; a count of 0 wins).
-        waiting: { count: byName.waiting, oldest: byName.waiting === 0 ? null : oldestWaiting },
-        decision: decided,
-      },
-    };
+    return { ok: true, config, decision: await decision(config) };
   };
 };

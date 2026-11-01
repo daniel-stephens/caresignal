@@ -74,10 +74,17 @@ describe('userRequester and appRequester', () => {
 });
 
 describe('defineResolvers', () => {
-  test('defines getPanel, decide, check, getHistory and getDashboard', () => {
+  test('defines getPanel, decide, check, getHistory, getDashboard and getDashboardMedian', () => {
     const resolver = fakeResolver();
     defineResolvers(resolver, { requestJira: async () => ({}), appRequestJira: async () => ({}) });
-    assert.deepEqual(Object.keys(resolver.defs).sort(), ['check', 'decide', 'getDashboard', 'getHistory', 'getPanel']);
+    assert.deepEqual(Object.keys(resolver.defs).sort(), [
+      'check',
+      'decide',
+      'getDashboard',
+      'getDashboardMedian',
+      'getHistory',
+      'getPanel',
+    ]);
   });
 
   test('getHistory runs its Jira calls through asUser only', async () => {
@@ -114,7 +121,11 @@ describe('defineResolvers', () => {
     const result = await resolver.defs.getDashboard({ payload: { days: 7 }, context: {} });
     assert.equal(result.ok, true);
     assert.equal(result.overview.flagged, 2);
+    const median = await resolver.defs.getDashboardMedian({ payload: { days: 7 }, context: {} });
+    assert.equal(median.ok, true);
+    assert.deepEqual(median.decision, { medianMs: null, sample: 0, capped: false });
     assert.ok(api.calls.requests.length > 0);
+    assert.ok(api.calls.requests.some((r) => r.route.value === '/rest/api/3/search/jql' && Array.isArray(JSON.parse(r.init.body).properties)));
     assert.ok(api.calls.requests.every((r) => r.who === 'user' && r.init.method === 'POST'));
     assert.equal(api.calls.asApp, 0);
   });

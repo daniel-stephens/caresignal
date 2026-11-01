@@ -7,6 +7,12 @@ import assert from 'node:assert/strict';
 
 import {
   createDashboardResolver,
+  createDashboardMedianResolver,
+  waitingScopeJql,
+  retryWaitMs,
+  WAITING_DAYS,
+  MAX_RETRY_WAIT_MS,
+  DEFAULT_RETRY_WAIT_MS,
   cleanProjectKey,
   cleanPeriod,
   cleanConfig,
@@ -30,6 +36,13 @@ import { PROPERTY_KEY } from '../src/processing/processIssue.js';
 import { CATEGORIES } from '../src/detection/rules.js';
 import {
   dashboardDisplay,
+  medianDisplay,
+  hasSavedConfig,
+  cancelConfig,
+  unknownProjectText,
+  waitingScopeText,
+  MEDIAN_LABEL,
+  WAITING_DAYS as VIEW_WAITING_DAYS,
   configToSave,
   savedConfig,
   scopeText,
@@ -43,12 +56,21 @@ import {
   PROJECT_INVALID_TEXT,
 } from '../src/frontend/dashboardView.js';
 
-const response = (status, body) => ({
+const response = (status, body, headers = {}) => ({
   ok: status >= 200 && status < 300,
   status,
-  headers: { get: () => null },
+  headers: { get: (name) => (Object.prototype.hasOwnProperty.call(headers, name) ? headers[name] : null) },
   json: async () => body,
 });
+
+// A sleep that records its waits and returns at once.
+const fakeSleep = () => {
+  const waits = [];
+  const sleep = async (ms) => {
+    waits.push(ms);
+  };
+  return { waits, sleep };
+};
 
 const quietLogger = () => {
   const errors = [];
@@ -124,15 +146,20 @@ describe('JQL builders', () => {
     const scope = 'project = "SUP" AND created >= -30d';
     assert.equal(q.flagged, `${scope} AND caresignalFlagged = "true"`);
     assert.equal(q.escalated, `${scope} AND caresignalEscalated = "true"`);
-    assert.equal(q.crisis, `${scope} AND caresignalCrisis = "true"`);
+    // Review item 9: crisis is ANDed with FLAGGED like every other figure.
+    assert.equal(q.crisis, `${scope} AND caresignalFlagged = "true" AND caresignalCrisis = "true"`);
     assert.equal(q.pending, `${scope} AND caresignalFlagged = "true" AND caresignalStatus = "pending"`);
     assert.equal(q.confirmed, `${scope} AND caresignalFlagged = "true" AND caresignalStatus = "confirmed"`);
     assert.equal(q.dismissed, `${scope} AND caresignalFlagged = "true" AND caresignalStatus = "dismissed"`);
-    assert.equal(q.waiting, `${scope} AND caresignalEscalated = "true" AND caresignalStatus = "pending"`);
+    // Review item 1: waiting uses its own wide bound, not the period.
+    assert.equal(
+      q.waiting,
+      'project = "SUP" AND created >= -365d AND caresignalEscalated = "true" AND caresignalStatus = "pending"'
+    );
     assert.equal(q['category:medical'], `${scope} AND caresignalFlagged = "true" AND caresignalCategory = "medical"`);
   });
 
-  test('one category count per CareSignal category, and every query is bounded by the period', () => {
+  test('one category count per CareSignal category, and every query but waiting is bounded by the period', () => {
     assert.deepEqual(CATEGORY_KEYS, Object.keys(CATEGORIES));
     assert.equal(CATEGORY_KEYS.length, 6);
     const q = countQueries({ projectKey: '', days: 7 });
@@ -140,13 +167,30 @@ describe('JQL builders', () => {
       Object.keys(q).filter((k) => k.startsWith('category:')),
       CATEGORY_KEYS.map((k) => `category:${k}`)
     );
-    for (const jql of Object.values(q)) assert.ok(jql.startsWith('created >= -7d AND '), jql);
+    for (const [name, jql] of Object.entries(q)) {
+      assert.ok(jql.startsWith(name === 'waiting' ? 'created >= -365d AND ' : 'created >= -7d AND '), jql);
+    }
+  });
+
+  test('the waiting scope is 12 months for every period, and refuses what scopeJql refuses (review item 1)', () => {
+    assert.equal(WAITING_DAYS, 365);
+    assert.equal(VIEW_WAITING_DAYS, WAITING_DAYS);
+    for (const days of PERIODS) {
+      assert.equal(waitingScopeJql({ projectKey: '', days }), 'created >= -365d');
+      assert.equal(waitingScopeJql({ projectKey: 'SUP', days }), 'project = "SUP" AND created >= -365d');
+      assert.ok(oldestWaitingJql({ projectKey: '', days }).startsWith('created >= -365d AND '));
+      // The trend figures keep the period.
+      assert.ok(decidedJql({ projectKey: '', days }).startsWith(`created >= -${days}d AND `));
+    }
+    assert.equal(waitingScopeJql({ projectKey: '', days: 14 }), null);
+    assert.equal(waitingScopeJql({ projectKey: 'bad key', days: 30 }), null);
+    assert.equal(waitingScopeJql(), null);
   });
 
   test('oldest waiting: escalated and pending, oldest first; decided: confirmed OR dismissed, newest first', () => {
     assert.equal(
       oldestWaitingJql({ projectKey: '', days: 30 }),
-      'created >= -30d AND caresignalEscalated = "true" AND caresignalStatus = "pending" ORDER BY created ASC'
+      'created >= -365d AND caresignalEscalated = "true" AND caresignalStatus = "pending" ORDER BY created ASC'
     );
     assert.equal(
       decidedJql({ projectKey: 'SUP', days: 7 }),
@@ -204,6 +248,7 @@ const fakeJira = ({ counts = {}, search = () => response(200, { issues: [], isLa
     calls.push({ path, init, body });
     if (path === COUNT_PATH) {
       const answer = Object.prototype.hasOwnProperty.call(counts, body.jql) ? counts[body.jql] : defaultCount;
+      if (typeof answer === 'function') return answer(body);
       if (answer && typeof answer === 'object' && answer.fail) return response(answer.fail, { errorMessages: ['x'] });
       if (answer instanceof Error) throw answer;
       return response(200, { count: answer });
@@ -261,20 +306,31 @@ describe('getDashboard', () => {
       o.categories.map((c) => [c.key, c.label, c.count]),
       CATEGORY_KEYS.map((k) => [k, CATEGORIES[k], k === 'medical' ? 9 : k === 'financial' ? 7 : 0])
     );
-    assert.deepEqual(o.waiting, { count: 3, oldest: { key: 'SUP-5', created: '2026-10-20T10:00:00.000Z' } });
-    assert.deepEqual(o.decision, { medianMs: 4 * HOUR, sample: 1, capped: false });
-    // No ticket text ever leaves the resolver.
-    assert.ok(!JSON.stringify(result).includes('secret quote'));
+    assert.deepEqual(o.waiting, { count: 3, oldest: { key: 'SUP-5', created: '2026-10-20T10:00:00.000Z' }, days: 365 });
+    // The median is its own resolver now (review item 4).
+    assert.equal('decision' in o, false);
 
-    // 13 counts, one oldest search, one decided search; all POST.
+    // 13 counts and one oldest search; no decided search; all POST.
     assert.equal(jira.calls.filter((c) => c.path === COUNT_PATH).length, 7 + CATEGORY_KEYS.length);
-    assert.equal(jira.calls.filter((c) => c.path === SEARCH_PATH).length, 2);
+    assert.equal(jira.calls.filter((c) => c.path === SEARCH_PATH).length, 1);
     assert.ok(jira.calls.every((c) => c.init.method === 'POST' && c.init.headers['Content-Type'] === 'application/json'));
+    assert.ok(jira.calls.every((c) => !c.body.properties));
     const oldest = jira.calls.find((c) => c.body.jql === oldestWaitingJql(config)).body;
     assert.deepEqual(oldest, { jql: oldestWaitingJql(config), fields: ['created'], maxResults: 1 });
-    const decided = jira.calls.find((c) => c.body.jql === decidedJql(config)).body;
-    assert.deepEqual(decided.properties, [PROPERTY_KEY]);
-    assert.deepEqual(decided.fields, ['created']);
+
+    // getDashboardMedian: one decided search with the property, nothing of
+    // which leaves the resolver but the median.
+    const getMedian = createDashboardMedianResolver({ requestJira: jira.requestJira, logger: quietLogger() });
+    const before = jira.calls.length;
+    const med = await getMedian({ payload: { projectKey: ' sup ', days: '30' } });
+    assert.deepEqual(med, { ok: true, config, decision: { medianMs: 4 * HOUR, sample: 1, capped: false } });
+    assert.ok(!JSON.stringify(med).includes('secret quote'));
+    const medianCalls = jira.calls.slice(before);
+    assert.equal(medianCalls.length, 1);
+    assert.equal(medianCalls[0].path, SEARCH_PATH);
+    assert.equal(medianCalls[0].body.jql, decidedJql(config));
+    assert.deepEqual(medianCalls[0].body.properties, [PROPERTY_KEY]);
+    assert.deepEqual(medianCalls[0].body.fields, ['created']);
   });
 
   test('a bad project key calls Jira not at all', async () => {
@@ -283,16 +339,137 @@ describe('getDashboard', () => {
     const result = await getDashboard({ payload: { projectKey: 'SUP" OR "x" = "x' } });
     assert.equal(result.ok, false);
     assert.equal(result.error.code, 'bad-project');
+    const getMedian = createDashboardMedianResolver({ requestJira: jira.requestJira, logger: quietLogger() });
+    const median = await getMedian({ payload: { projectKey: 'SUP" OR "x" = "x' } });
+    assert.equal(median.ok, false);
+    assert.equal(median.error.code, 'bad-project');
     assert.equal(jira.calls.length, 0);
   });
 
-  test('no payload means all projects over 30 days', async () => {
+  test('no payload means all projects over 30 days (waiting over 12 months)', async () => {
     const jira = fakeJira();
     const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger: quietLogger() });
     const result = await getDashboard({});
     assert.equal(result.ok, true);
     assert.deepEqual(result.config, { projectKey: '', days: 30 });
-    assert.ok(jira.calls.every((c) => c.body.jql.startsWith('created >= -30d AND ')));
+    const waitingJql = [countQueries(result.config).waiting, oldestWaitingJql(result.config)];
+    for (const c of jira.calls) {
+      assert.ok(c.body.jql.startsWith(waitingJql.includes(c.body.jql) ? 'created >= -365d AND ' : 'created >= -30d AND '));
+    }
+  });
+
+  test('a waiting ticket created before the period still counts (review item 1)', async () => {
+    // Jira here only answers the oldest search when the JQL reaches back 12
+    // months, as a 45-day-old pending ticket would need on a 30-day view.
+    const jira = fakeJira({
+      counts: { [q.waiting]: 1 },
+      search: (body) =>
+        body.jql.includes('created >= -365d')
+          ? response(200, { issues: [{ key: 'SUP-45', fields: { created: '2026-09-17T09:00:00.000Z' } }], isLast: true })
+          : response(200, { issues: [], isLast: true }),
+    });
+    const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger: quietLogger() });
+    const { overview } = await getDashboard({ payload: config });
+    assert.deepEqual(overview.waiting, { count: 1, oldest: { key: 'SUP-45', created: '2026-09-17T09:00:00.000Z' }, days: 365 });
+  });
+
+  test('every count a 400 with a project set gives unknown-project (review item 2)', async () => {
+    const logger = quietLogger();
+    const jira = fakeJira({ defaultCount: { fail: 400 }, search: () => response(400, { errorMessages: ['x'] }) });
+    const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger });
+    const result = await getDashboard({ payload: { projectKey: 'SUPP', days: 30 } });
+    assert.deepEqual(result, { ok: false, error: { code: 'unknown-project' }, config: { projectKey: 'SUPP', days: 30 } });
+    assert.equal(logger.errors.length, 0);
+  });
+
+  test('unknown-project needs a project key, and needs every count to be a 400', async () => {
+    // No project: a 400 on everything is not about the user's input.
+    const allBad = fakeJira({ defaultCount: { fail: 400 } });
+    const noProject = await createDashboardResolver({ requestJira: allBad.requestJira, logger: quietLogger() })({ payload: { days: 7 } });
+    assert.equal(noProject.ok, true);
+    assert.equal(noProject.overview.flagged, null);
+    // One count answered: the project exists, the 400s are figure by figure.
+    const oneGood = fakeJira({ defaultCount: { fail: 400 }, counts: { [q.flagged]: 4 } });
+    const partial = await createDashboardResolver({ requestJira: oneGood.requestJira, logger: quietLogger() })({ payload: config });
+    assert.equal(partial.ok, true);
+    assert.equal(partial.overview.flagged, 4);
+    assert.equal(partial.overview.escalated, null);
+    // A mix of 400 and 503: not a clean "unknown project".
+    const mixed = fakeJira({ defaultCount: { fail: 400 }, counts: { [q.crisis]: { fail: 503 } } });
+    const mixedResult = await createDashboardResolver({ requestJira: mixed.requestJira, logger: quietLogger() })({ payload: config });
+    assert.equal(mixedResult.ok, true);
+  });
+
+  test('a 429 is retried once after Retry-After, and logged (review item 3)', async () => {
+    const logger = quietLogger();
+    const { waits, sleep } = fakeSleep();
+    let tries = 0;
+    const jira = fakeJira({
+      defaultCount: 1,
+      counts: {
+        [q.flagged]: () => {
+          tries += 1;
+          return tries === 1 ? response(429, null, { 'Retry-After': '1' }) : response(200, { count: 9 });
+        },
+      },
+    });
+    const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger, sleep });
+    const { overview } = await getDashboard({ payload: config });
+    assert.equal(overview.flagged, 9);
+    assert.equal(tries, 2);
+    assert.deepEqual(waits, [1000]);
+    assert.equal(logger.errors.length, 1);
+    assert.match(logger.errors[0], /^CareSignal dashboard: flagged rate limited \(HTTP 429\), retrying once in 1000 ms$/);
+  });
+
+  test('a second 429 gives "—" and is logged; the wait is capped', async () => {
+    const logger = quietLogger();
+    const { waits, sleep } = fakeSleep();
+    let tries = 0;
+    const jira = fakeJira({
+      defaultCount: 1,
+      counts: {
+        [q.dismissed]: () => {
+          tries += 1;
+          return response(429, null, { 'Retry-After': '120' });
+        },
+      },
+    });
+    const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger, sleep });
+    const { overview } = await getDashboard({ payload: config });
+    assert.equal(overview.dismissed, null);
+    assert.equal(overview.flagged, 1);
+    assert.equal(tries, 2);
+    assert.deepEqual(waits, [MAX_RETRY_WAIT_MS]);
+    assert.equal(logger.errors.length, 2);
+    assert.match(logger.errors[1], /^CareSignal dashboard: dismissed failed: .*429/);
+    assert.ok(logger.errors.every((m) => !m.includes('SUP')));
+  });
+
+  test('retryWaitMs: Retry-After seconds or date, a default, and a cap', () => {
+    const now = Date.parse('2026-11-01T12:00:00.000Z');
+    assert.equal(retryWaitMs(response(429, null, { 'Retry-After': '1' }), now), 1000);
+    assert.equal(retryWaitMs(response(429, null, {}), now), DEFAULT_RETRY_WAIT_MS);
+    assert.equal(retryWaitMs(response(429, null, { 'Retry-After': '30' }), now), MAX_RETRY_WAIT_MS);
+    assert.equal(retryWaitMs(response(429, null, { 'Retry-After': 'Sun, 01 Nov 2026 12:00:01 GMT' }), now), 1000);
+    assert.equal(retryWaitMs(response(429, null, { 'Retry-After': 'soon' }), now), DEFAULT_RETRY_WAIT_MS);
+    // Well inside the 25 s Forge function limit, even with every figure waiting.
+    assert.ok(MAX_RETRY_WAIT_MS <= 2000);
+  });
+
+  test('the median search retries a 429 too', async () => {
+    const { waits, sleep } = fakeSleep();
+    let tries = 0;
+    const jira = fakeJira({
+      search: () => {
+        tries += 1;
+        return tries === 1 ? response(429, null) : response(200, { issues: [], isLast: true });
+      },
+    });
+    const getMedian = createDashboardMedianResolver({ requestJira: jira.requestJira, logger: quietLogger(), sleep });
+    const result = await getMedian({ payload: config });
+    assert.deepEqual(result.decision, { medianMs: null, sample: 0, capped: false });
+    assert.deepEqual(waits, [DEFAULT_RETRY_WAIT_MS]);
   });
 
   test('a failed query gives null for that figure only; 4xx not logged, 5xx logged without the JQL', async () => {
@@ -300,9 +477,9 @@ describe('getDashboard', () => {
     const jira = fakeJira({
       counts: { [q.crisis]: { fail: 400 }, [q.dismissed]: { fail: 503 }, [q['category:abuse']]: new Error('socket hang up') },
       defaultCount: 2,
-      search: (body) => (body.jql === oldestWaitingJql(config) ? response(500, null) : response(429, null)),
+      search: (body) => (body.jql === oldestWaitingJql(config) ? response(500, null) : response(403, null)),
     });
-    const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger });
+    const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger, sleep: fakeSleep().sleep });
     const result = await getDashboard({ payload: config });
     assert.equal(result.ok, true);
     const o = result.overview;
@@ -311,11 +488,15 @@ describe('getDashboard', () => {
     assert.equal(o.flagged, 2);
     assert.equal(o.categories.find((c) => c.key === 'abuse').count, null);
     assert.equal(o.categories.find((c) => c.key === 'medical').count, 2);
-    assert.deepEqual(o.waiting, { count: 2, oldest: null });
-    assert.equal(o.decision, null);
-    // 503, the thrown error and the 500 are logged; the 400 and 429 are not.
+    assert.deepEqual(o.waiting, { count: 2, oldest: null, days: 365 });
+    // 503, the thrown error and the 500 are logged; the 400 is not.
     assert.equal(logger.errors.length, 3);
     assert.ok(logger.errors.every((m) => m.startsWith('CareSignal dashboard: ') && !m.includes('SUP')));
+    // The median: a 403 gives null and is not logged.
+    const medLogger = quietLogger();
+    const med = await createDashboardMedianResolver({ requestJira: jira.requestJira, logger: medLogger })({ payload: config });
+    assert.deepEqual(med, { ok: true, config, decision: null });
+    assert.equal(medLogger.errors.length, 0);
   });
 
   test('the consent error is rethrown so Forge can ask for access', async () => {
@@ -336,10 +517,10 @@ describe('getDashboard', () => {
     });
     const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger: quietLogger() });
     const { overview } = await getDashboard({ payload: config });
-    assert.deepEqual(overview.waiting, { count: 0, oldest: null });
+    assert.deepEqual(overview.waiting, { count: 0, oldest: null, days: 365 });
   });
 
-  test('the decision sample is paged with nextPageToken and capped', async () => {
+  test('the decision sample is paged with nextPageToken and capped at 200 (review item 4)', async () => {
     const pageOf = (n, start) =>
       Array.from({ length: n }, (_, i) => ({
         key: `SUP-${start + i}`,
@@ -355,17 +536,19 @@ describe('getDashboard', () => {
         return response(200, { issues, nextPageToken: `t${page}`, isLast: false });
       },
     });
-    const getDashboard = createDashboardResolver({ requestJira: jira.requestJira, logger: quietLogger() });
-    const { overview } = await getDashboard({ payload: config });
-    const decided = jira.calls.filter((c) => c.path === SEARCH_PATH && c.body.maxResults !== 1);
+    const getMedian = createDashboardMedianResolver({ requestJira: jira.requestJira, logger: quietLogger() });
+    const { decision } = await getMedian({ payload: config });
+    assert.equal(DECISION_CAP, 200);
+    const decided = jira.calls.filter((c) => c.path === SEARCH_PATH);
     assert.equal(decided.length, DECISION_CAP / DECISION_PAGE_SIZE);
     assert.equal(decided[0].body.nextPageToken, undefined);
     assert.equal(decided[1].body.nextPageToken, 't1');
-    assert.deepEqual(overview.decision, { medianMs: 249.5 * HOUR, sample: DECISION_CAP, capped: true });
+    assert.deepEqual(decision, { medianMs: 99.5 * HOUR, sample: DECISION_CAP, capped: true });
   });
 
   test('needs a requester', () => {
     assert.throws(() => createDashboardResolver({}), TypeError);
+    assert.throws(() => createDashboardMedianResolver({}), TypeError);
   });
 });
 
@@ -382,8 +565,7 @@ describe('view model', () => {
       confirmed: 6,
       dismissed: 2,
       categories: CATEGORY_KEYS.map((key, i) => ({ key, label: CATEGORIES[key], count: i === 0 ? null : i - 1 })),
-      waiting: { count: 3, oldest: { key: 'SUP-5', created: '2026-10-29T10:00:00.000Z' } },
-      decision: { medianMs: 5 * HOUR, sample: 8, capped: false },
+      waiting: { count: 3, oldest: { key: 'SUP-5', created: '2026-10-29T10:00:00.000Z' }, days: 365 },
     },
   };
 
@@ -413,20 +595,69 @@ describe('view model', () => {
       [1, 2, 3, 4]
     );
     assert.equal(shown.categories.empty, false);
-    assert.deepEqual(shown.waiting, { count: '3', oldest: { key: 'SUP-5', href: '/browse/SUP-5', age: '3 days' }, empty: false });
-    assert.deepEqual(shown.decision, { text: '5 hours', sample: 8, capped: false });
+    // Review items 1 and 6: the wide bound is labelled, and the age says
+    // "created", not "waiting".
+    assert.deepEqual(shown.waiting, {
+      count: '3',
+      scope: 'All pending (last 12 months)',
+      oldest: { key: 'SUP-5', href: '/browse/SUP-5', age: 'created 3 days ago' },
+      empty: false,
+    });
+    assert.equal('decision' in shown, false);
+  });
+
+  test('the oldest ticket age is "created ... ago", or says the date is unknown (review item 6)', () => {
+    const at = (created) =>
+      dashboardDisplay({ ...full, overview: { ...full.overview, waiting: { count: 1, oldest: { key: 'SUP-1', created }, days: 365 } } }, NOW)
+        .waiting.oldest.age;
+    assert.equal(at('2026-11-01T11:30:00.000Z'), 'created under 1 hour ago');
+    assert.equal(at('2026-09-22T12:00:00.000Z'), 'created 40 days ago');
+    assert.equal(at('not a date'), 'created date unknown');
+    assert.equal(at(undefined), 'created date unknown');
+    assert.equal(at('2026-11-02T12:00:00.000Z'), 'created date unknown');
+  });
+
+  test('the waiting scope label', () => {
+    assert.equal(waitingScopeText(365), 'All pending (last 12 months)');
+    assert.equal(waitingScopeText(), 'All pending (last 12 months)');
+    assert.equal(waitingScopeText(180), 'All pending (last 180 days)');
+    assert.equal(waitingScopeText('x'), 'All pending (last 12 months)');
+  });
+
+  test('the median line, from getDashboardMedian (review items 4 and 7)', () => {
+    assert.equal(MEDIAN_LABEL, 'Median time to decision (decided tickets only)');
+    assert.deepEqual(medianDisplay({ ok: true, decision: { medianMs: 5 * HOUR, sample: 8, capped: false } }), {
+      label: MEDIAN_LABEL,
+      text: '5 hours',
+      note: '8 decided tickets',
+    });
+    assert.deepEqual(medianDisplay({ ok: true, decision: { medianMs: 2 * DAY, sample: 200, capped: true } }), {
+      label: MEDIAN_LABEL,
+      text: '2 days',
+      note: 'latest 200 decided tickets',
+    });
+    assert.equal(medianDisplay({ ok: true, decision: { medianMs: HOUR, sample: 1, capped: false } }).note, '1 decided ticket');
+    for (const none of [
+      null,
+      undefined,
+      { ok: false, error: { code: 'bad-project' } },
+      { ok: true, decision: null },
+      { ok: true, decision: { medianMs: null, sample: 0, capped: false } },
+      { ok: true, decision: { medianMs: NaN, sample: 3 } },
+    ]) {
+      assert.equal(medianDisplay(none), null, JSON.stringify(none));
+    }
   });
 
   test('missing figures show as a dash and nothing breaks', () => {
-    const shown = dashboardDisplay({ ok: true, config: {}, overview: { categories: null, waiting: null, decision: null } }, NOW);
+    const shown = dashboardDisplay({ ok: true, config: {}, overview: { categories: null, waiting: null } }, NOW);
     assert.equal(shown.state, 'ready');
     assert.equal(shown.scope, 'All service desk projects · last 30 days');
     assert.ok(shown.tiles.every((t) => t.value === MISSING && t.crisis === false));
     assert.ok(shown.review.items.every((i) => i.value === MISSING));
     assert.equal(shown.review.dismissRate, MISSING);
     assert.deepEqual(shown.categories, { rows: [], chart: [], missing: [], empty: false });
-    assert.deepEqual(shown.waiting, { count: MISSING, oldest: null, empty: false });
-    assert.equal(shown.decision, null);
+    assert.deepEqual(shown.waiting, { count: MISSING, scope: 'All pending (last 12 months)', oldest: null, empty: false });
   });
 
   test('all categories zero is "empty"; zero waiting is "empty"', () => {
@@ -451,6 +682,14 @@ describe('view model', () => {
     assert.deepEqual(dashboardDisplay(null), { state: 'error', text: LOAD_FAILED_TEXT });
     assert.deepEqual(dashboardDisplay({ ok: false, error: { code: 'unexpected' } }), { state: 'error', text: LOAD_FAILED_TEXT });
     assert.deepEqual(dashboardDisplay({ ok: false, error: { code: 'bad-project' } }), { state: 'bad-project', text: BAD_PROJECT_TEXT });
+  });
+
+  test('unknown-project names the key (review item 2)', () => {
+    const shown = dashboardDisplay({ ok: false, error: { code: 'unknown-project' }, config: { projectKey: 'SUPP', days: 30 } });
+    assert.equal(shown.state, 'unknown-project');
+    assert.equal(shown.text, unknownProjectText('SUPP'));
+    assert.match(shown.text, /^Project SUPP not found, or you can't see it\./);
+    assert.match(dashboardDisplay({ ok: false, error: { code: 'unknown-project' } }).text, /^Project in this gadget not found/);
   });
 
   test('small helpers', () => {
@@ -479,5 +718,19 @@ describe('view model', () => {
     assert.deepEqual(savedConfig(undefined), { projectKey: '', days: 30 });
     assert.deepEqual(savedConfig({ projectKey: 'SUP', days: 90 }), { projectKey: 'SUP', days: 90 });
     assert.deepEqual(savedConfig({ projectKey: 5, days: 'x' }), { projectKey: '', days: 30 });
+  });
+
+  test('edit: Cancel resubmits the saved config unchanged, only when there is one (review item 8)', () => {
+    assert.equal(hasSavedConfig(undefined), false);
+    assert.equal(hasSavedConfig(null), false);
+    assert.equal(hasSavedConfig({}), false);
+    assert.equal(hasSavedConfig('x'), false);
+    assert.equal(hasSavedConfig({ projectKey: '' }), true);
+    assert.equal(hasSavedConfig({ days: 7 }), true);
+    assert.equal(cancelConfig(undefined), null);
+    assert.equal(cancelConfig({}), null);
+    assert.deepEqual(cancelConfig({ projectKey: 'SUP', days: 90 }), { projectKey: 'SUP', days: 90 });
+    assert.deepEqual(cancelConfig({ projectKey: '', days: 7, other: 'x' }), { projectKey: '', days: 7 });
+    assert.deepEqual(cancelConfig({ days: 30 }), { days: 30 });
   });
 });

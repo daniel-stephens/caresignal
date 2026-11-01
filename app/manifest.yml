@@ -58,9 +58,10 @@ modules:
   # One UI Kit resource serves both the view and the edit mode
   # (`render: native` on both, as the Forge jira:dashboardGadget docs say;
   # the app checks `extension.entryPoint === 'edit'`). The edit mode saves
-  # the configuration with view.submit. The getDashboard resolver runs JQL
-  # counts as the signed-in user (`asUser()`), so a lead only ever counts
-  # tickets they can browse; see src/resolvers/dashboard.js.
+  # the configuration with view.submit. The getDashboard and
+  # getDashboardMedian resolvers run JQL as the signed-in user (`asUser()`),
+  # so a lead only ever counts tickets they can browse; see
+  # src/resolvers/dashboard.js.
   #
   # Scopes: search and approximate-count need only read:jira-work, which the
   # app already has. Runs on Atlassian: a UI Kit module with a Forge function

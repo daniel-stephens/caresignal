@@ -8,8 +8,16 @@
 // @forge/bridge, and Jira then shows the view again, with the saved values in
 // `extension.gadgetConfiguration`.
 //
-// All figures come from the getDashboard resolver (../resolvers/dashboard.js),
-// which runs JQL counts as the signed-in user. Only aggregates and ticket
+// The figures come from the getDashboard resolver (../resolvers/dashboard.js),
+// which runs JQL counts as the signed-in user. Once they have rendered, the
+// view asks getDashboardMedian for the median time to decision, a slower
+// paged search, and shows it when it arrives (PR #34 review, item 4).
+//
+// Cancel in edit mode: the jira:dashboardGadget docs document only
+// `view.submit` for leaving edit mode (nothing about view.close for
+// gadgets), so Cancel submits the saved configuration again, unchanged. It
+// is shown only when there is a saved configuration to keep (PR #34 review,
+// item 8). Only aggregates and ticket
 // keys are shown: no quotes, no summaries, no customer names.
 
 import React, { useEffect, useState } from 'react';
@@ -44,21 +52,34 @@ import {
   PROJECT_HELP,
   PERIOD_LABEL,
   SAVE_TEXT,
+  CANCEL_TEXT,
+  MEDIAN_LOADING_TEXT,
   periodOptions,
   configToSave,
   savedConfig,
+  cancelConfig,
   dashboardDisplay,
+  medianDisplay,
 } from './dashboardView.js';
 
 const PROJECT_FIELD_ID = 'caresignal-gadget-project';
-const PERIOD_FIELD_ID = 'caresignal-gadget-period';
+// RadioGroup takes no `id` (RadioGroupProps picks only name, aria-labelledby
+// and a few others), so `labelFor` cannot reach it. The Label gets this id
+// instead, and the group points at it with aria-labelledby, which is what
+// associates the two (PR #34 review, item 5). UI Kit's Label still requires
+// `labelFor`; it is given the group's name, which no element uses as an id,
+// so it labels nothing on its own.
+const PERIOD_LABEL_ID = 'caresignal-gadget-period-label';
+const PERIOD_FIELD_NAME = 'days';
 
 // UI Kit passes an event-like object ({ target: { value } }) to onChange for
 // text fields and radio groups. Accept a bare value too, to be safe.
 const valueOf = (event) => (event && event.target ? event.target.value : event);
 
 // Edit mode: project key and period. Nothing is saved until the key is valid.
-const Edit = ({ initial }) => {
+// `previous` is what Cancel submits (the saved configuration, unchanged), or
+// null when nothing is saved yet, and then Cancel is not shown.
+const Edit = ({ initial, previous }) => {
   const [projectKey, setProjectKey] = useState(initial.projectKey);
   const [days, setDays] = useState(String(initial.days));
   const [error, setError] = useState(null);
@@ -79,6 +100,15 @@ const Edit = ({ initial }) => {
     }
   };
 
+  const cancel = async () => {
+    setSaving(true);
+    try {
+      await view.submit(previous);
+    } catch {
+      setSaving(false);
+    }
+  };
+
   return (
     <Stack space="space.200">
       <Stack space="space.050">
@@ -87,19 +117,26 @@ const Edit = ({ initial }) => {
         {error ? <ErrorMessage>{error}</ErrorMessage> : <HelperMessage>{PROJECT_HELP}</HelperMessage>}
       </Stack>
       <Stack space="space.050">
-        <Label labelFor={PERIOD_FIELD_ID}>{PERIOD_LABEL}</Label>
+        <Label id={PERIOD_LABEL_ID} labelFor={PERIOD_FIELD_NAME}>
+          {PERIOD_LABEL}
+        </Label>
         <RadioGroup
-          id={PERIOD_FIELD_ID}
-          name="days"
+          aria-labelledby={PERIOD_LABEL_ID}
+          name={PERIOD_FIELD_NAME}
           options={periodOptions()}
           value={days}
           onChange={(e) => setDays(String(valueOf(e)))}
         />
       </Stack>
-      <Inline>
+      <Inline space="space.100">
         <Button appearance="primary" onClick={save} isDisabled={saving}>
           {SAVE_TEXT}
         </Button>
+        {previous ? (
+          <Button appearance="subtle" onClick={cancel} isDisabled={saving}>
+            {CANCEL_TEXT}
+          </Button>
+        ) : null}
       </Inline>
     </Stack>
   );
@@ -121,9 +158,13 @@ const Tile = ({ tile }) => (
 const Overview = ({ config }) => {
   const { projectKey, days } = config;
   const [shown, setShown] = useState(null);
+  // undefined while loading, then the medianDisplay result (null hides it).
+  const [decision, setDecision] = useState(undefined);
 
   useEffect(() => {
     let active = true;
+    setShown(null);
+    setDecision(undefined);
     (async () => {
       let result;
       try {
@@ -132,7 +173,18 @@ const Overview = ({ config }) => {
       } catch {
         result = null;
       }
-      if (active) setShown(dashboardDisplay(result));
+      if (!active) return;
+      const display = dashboardDisplay(result);
+      setShown(display);
+      // Only once the counts are on screen, and only when they loaded.
+      if (display.state !== 'ready') return;
+      let median;
+      try {
+        median = await invoke('getDashboardMedian', { projectKey, days });
+      } catch {
+        median = null;
+      }
+      if (active) setDecision(medianDisplay(median));
     })();
     return () => {
       active = false;
@@ -142,13 +194,13 @@ const Overview = ({ config }) => {
   if (!shown) return <Spinner label="Loading CareSignal overview" />;
   if (shown.state !== 'ready') {
     return (
-      <SectionMessage appearance={shown.state === 'bad-project' ? 'warning' : 'error'} title={GADGET_TITLE}>
+      <SectionMessage appearance={shown.state === 'error' ? 'error' : 'warning'} title={GADGET_TITLE}>
         <Text>{shown.text}</Text>
       </SectionMessage>
     );
   }
 
-  const { scope, tiles, review, categories, waiting, decision } = shown;
+  const { scope, tiles, review, categories, waiting } = shown;
   return (
     <Stack space="space.200">
       <Text color="color.text.subtle">{scope}</Text>
@@ -161,6 +213,9 @@ const Overview = ({ config }) => {
 
       <Stack space="space.100">
         <Heading size="small">Waiting for review</Heading>
+        <Text size="small" color="color.text.subtle">
+          {waiting.scope}
+        </Text>
         <Inline space="space.100" alignBlock="center" shouldWrap>
           <Strong>{waiting.count}</Strong>
           <Text>escalated tickets pending review</Text>
@@ -173,7 +228,7 @@ const Overview = ({ config }) => {
                 {waiting.oldest.key}
               </Link>
             </Text>
-            <Text color="color.text.subtle">waiting {waiting.oldest.age}</Text>
+            <Text color="color.text.subtle">{waiting.oldest.age}</Text>
           </Inline>
         ) : waiting.empty ? (
           <Text color="color.text.subtle">{NO_WAITING_TEXT}</Text>
@@ -196,10 +251,15 @@ const Overview = ({ config }) => {
         <Text size="small" color="color.text.subtle">
           {DISMISS_RATE_HELP}
         </Text>
-        {decision ? (
+        {decision === undefined ? (
+          <Text size="small" color="color.text.subtle">
+            {MEDIAN_LOADING_TEXT}
+          </Text>
+        ) : decision ? (
           <Text>
-            Median time to decision: <Strong>{decision.text}</Strong>
-            {` (${decision.capped ? 'latest ' : ''}${decision.sample} decided tickets)`}
+            {`${decision.label}: `}
+            <Strong>{decision.text}</Strong>
+            {` (${decision.note})`}
           </Text>
         ) : null}
       </Stack>
@@ -244,7 +304,11 @@ const App = () => {
   if (!context) return <Spinner label="Loading CareSignal overview" />;
   const extension = context.extension || {};
   const config = savedConfig(extension.gadgetConfiguration);
-  return extension.entryPoint === 'edit' ? <Edit initial={config} /> : <Overview config={config} />;
+  return extension.entryPoint === 'edit' ? (
+    <Edit initial={config} previous={cancelConfig(extension.gadgetConfiguration)} />
+  ) : (
+    <Overview config={config} />
+  );
 };
 
 ForgeReconciler.render(

@@ -9,9 +9,9 @@
 
 // The period choices and the project key rule are shared with the resolver
 // (../shared/dashboard.js), so the two can never disagree.
-import { PERIODS, DEFAULT_PERIOD, cleanProjectKey, cleanPeriod } from '../shared/dashboard.js';
+import { PERIODS, DEFAULT_PERIOD, WAITING_DAYS, cleanProjectKey, cleanPeriod } from '../shared/dashboard.js';
 
-export { PERIODS, DEFAULT_PERIOD };
+export { PERIODS, DEFAULT_PERIOD, WAITING_DAYS };
 
 export const GADGET_TITLE = 'CareSignal overview';
 export const MISSING = '—';
@@ -19,8 +19,27 @@ export const MISSING = '—';
 export const APPROXIMATE_TEXT =
   'Counts are approximate and include only tickets you can see. Ticket keys only, never ticket text.';
 export const BAD_PROJECT_TEXT = 'The project key in this gadget is not valid. Edit the gadget to fix it.';
+/**
+ * Shown when a project key is set and Jira refused every count (HTTP 400):
+ * the project does not exist, or the viewer cannot browse it (PR #34 review,
+ * item 2). The key has passed PROJECT_KEY, so it is safe to show.
+ */
+export const unknownProjectText = (projectKey) =>
+  `Project ${projectKey || 'in this gadget'} not found, or you can't see it. Edit the gadget to change it, or ask a Jira admin for access.`;
 export const LOAD_FAILED_TEXT = 'CareSignal could not load the overview. Reload the dashboard to try again.';
 export const NO_WAITING_TEXT = 'Nothing escalated is waiting for review.';
+// Under "Waiting for review": these figures use a wider bound than the
+// period, so the oldest backlog is never hidden (PR #34 review, item 1).
+// The resolver sends the bound it used (`waiting.days`); WAITING_DAYS is
+// the shared default.
+export const waitingScopeText = (days = WAITING_DAYS) => {
+  const n = Number.isInteger(days) && days > 0 ? days : WAITING_DAYS;
+  return n === 365 ? 'All pending (last 12 months)' : `All pending (last ${n} days)`;
+};
+// The median is right-censored: tickets still waiting are not in it, so the
+// label says so (PR #34 review, item 7).
+export const MEDIAN_LABEL = 'Median time to decision (decided tickets only)';
+export const MEDIAN_LOADING_TEXT = 'Working out the median time to decision…';
 export const NO_CATEGORIES_TEXT = 'No flagged tickets in this period.';
 export const DISMISS_RATE_HELP =
   'Share of decided tickets that agents dismissed. A high rate means CareSignal flags too much.';
@@ -31,6 +50,7 @@ export const PROJECT_HELP = 'For example SUP. Leave empty for all service desk p
 export const PROJECT_INVALID_TEXT = 'Enter a project key such as SUP: letters, digits or _, starting with a letter.';
 export const PERIOD_LABEL = 'Period';
 export const SAVE_TEXT = 'Save';
+export const CANCEL_TEXT = 'Cancel';
 
 /** The radio options for the period, such as { label: 'Last 30 days', value: '30' }. */
 export const periodOptions = () => PERIODS.map((days) => ({ label: `Last ${days} days`, value: String(days) }));
@@ -51,6 +71,31 @@ export const savedConfig = (gadgetConfiguration) => {
   return {
     projectKey: typeof raw.projectKey === 'string' ? raw.projectKey : '',
     days: raw.days == null ? DEFAULT_PERIOD : cleanPeriod(raw.days),
+  };
+};
+
+/**
+ * True when the gadget already has a saved configuration. The edit view
+ * shows Cancel only then: Cancel saves the stored values again, unchanged,
+ * which is how a jira:dashboardGadget leaves edit mode (view.submit is the
+ * only documented way out). A gadget that was just added has nothing to
+ * keep, so it shows Save only.
+ */
+export const hasSavedConfig = (gadgetConfiguration) =>
+  Boolean(gadgetConfiguration) &&
+  typeof gadgetConfiguration === 'object' &&
+  ('projectKey' in gadgetConfiguration || 'days' in gadgetConfiguration);
+
+/**
+ * What Cancel submits: the stored configuration exactly as it is (only the
+ * two known fields), so nothing changes. Null when nothing is saved.
+ */
+export const cancelConfig = (gadgetConfiguration) => {
+  if (!hasSavedConfig(gadgetConfiguration)) return null;
+  const { projectKey, days } = gadgetConfiguration;
+  return {
+    ...(projectKey !== undefined ? { projectKey } : {}),
+    ...(days !== undefined ? { days } : {}),
   };
 };
 
@@ -97,7 +142,8 @@ const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
  * The view model for the gadget, from the getDashboard result. Returns
  *   { state: 'error', text }                      the call failed;
  *   { state: 'bad-project', text }                the saved key is not valid;
- *   { state: 'ready', scope, tiles, review, categories, waiting, decision }.
+ *   { state: 'unknown-project', text }            no such project, or no access;
+ *   { state: 'ready', scope, tiles, review, categories, waiting }.
  *
  * tiles       [{ label, value, crisis }] for flagged, escalated and crisis;
  *             `crisis` is true when the crisis count is above 0 (shown red).
@@ -105,8 +151,13 @@ const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
  * categories  { rows: [{ label, count }], chart: [{ label, count }],
  *               missing: [label], empty }. `chart` holds only known counts
  *             above 0; `empty` is true when every count is known and 0.
- * waiting     { count, oldest: { key, href, age } | null, empty }.
- * decision    { text, sample, capped } or null when it is not known.
+ * waiting     { count, scope, oldest: { key, href, age } | null, empty }.
+ *             `scope` says which tickets count ("All pending (last 12
+ *             months)"). `age` is "created 12 days ago": the time since the
+ *             ticket was created, not since it was flagged, because the
+ *             property has no reliable escalation time (see below).
+ *
+ * The median time to decision is not here; see medianDisplay.
  *
  * `now` can be passed in tests.
  */
@@ -114,6 +165,10 @@ export const dashboardDisplay = (result, now = Date.now()) => {
   if (!result || typeof result !== 'object') return { state: 'error', text: LOAD_FAILED_TEXT };
   if (!result.ok) {
     if (result.error && result.error.code === 'bad-project') return { state: 'bad-project', text: BAD_PROJECT_TEXT };
+    if (result.error && result.error.code === 'unknown-project') {
+      const key = result.config && typeof result.config.projectKey === 'string' ? result.config.projectKey : '';
+      return { state: 'unknown-project', text: unknownProjectText(key) };
+    }
     return { state: 'error', text: LOAD_FAILED_TEXT };
   }
   const o = result.overview && typeof result.overview === 'object' ? result.overview : {};
@@ -145,19 +200,34 @@ export const dashboardDisplay = (result, now = Date.now()) => {
   const w = o.waiting && typeof o.waiting === 'object' ? o.waiting : {};
   const oldestKey = w.oldest && typeof w.oldest.key === 'string' && ISSUE_KEY.test(w.oldest.key) ? w.oldest.key : null;
   const created = oldestKey && typeof w.oldest.created === 'string' ? new Date(w.oldest.created).getTime() : NaN;
+  // Why "created", not "waiting": the property has no reliable time for
+  // when the ticket was escalated. `detectedAt` is rewritten every time
+  // processIssue runs again (for example the panel's "Check again"), and a
+  // comment that escalates (#27) only records its own time in `comments`.
+  // Neither is in the search index, so the oldest ticket is found by
+  // `created` anyway. Saying "created" keeps the figure honest for a ticket
+  // that a comment escalated today (PR #34 review, item 6).
+  const age = Number.isNaN(created) || now < created ? 'created date unknown' : `created ${durationText(now - created)} ago`;
   const waiting = {
     count: countText(w.count),
-    oldest: oldestKey
-      ? { key: oldestKey, href: `/browse/${oldestKey}`, age: Number.isNaN(created) ? MISSING : durationText(now - created) }
-      : null,
+    scope: waitingScopeText(w.days),
+    oldest: oldestKey ? { key: oldestKey, href: `/browse/${oldestKey}`, age } : null,
     empty: w.count === 0,
   };
 
-  const d = o.decision && typeof o.decision === 'object' ? o.decision : null;
-  const decision =
-    d && Number.isFinite(d.medianMs) && Number.isInteger(d.sample) && d.sample > 0
-      ? { text: durationText(d.medianMs), sample: d.sample, capped: d.capped === true }
-      : null;
+  return { state: 'ready', scope: scopeText(result.config || {}), tiles, review, categories, waiting };
+};
 
-  return { state: 'ready', scope: scopeText(result.config || {}), tiles, review, categories, waiting, decision };
+/**
+ * The median line, from the getDashboardMedian result:
+ *   { label, text, note } when there is a median, for example
+ *     { label: MEDIAN_LABEL, text: '5 hours', note: 'latest 200 decided tickets' };
+ *   null when the call failed or nothing was decided (the line is hidden).
+ */
+export const medianDisplay = (result) => {
+  if (!result || typeof result !== 'object' || !result.ok) return null;
+  const d = result.decision && typeof result.decision === 'object' ? result.decision : null;
+  if (!d || !Number.isFinite(d.medianMs) || !Number.isInteger(d.sample) || d.sample <= 0) return null;
+  const tickets = `${d.sample} decided ${d.sample === 1 ? 'ticket' : 'tickets'}`;
+  return { label: MEDIAN_LABEL, text: durationText(d.medianMs), note: d.capped === true ? `latest ${tickets}` : tickets };
 };

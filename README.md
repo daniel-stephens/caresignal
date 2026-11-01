@@ -70,21 +70,21 @@ So a customer does not have to explain their situation again ("tell us once"), t
 Team leads and vulnerability champions can add a **CareSignal overview** gadget to a Jira dashboard. It shows, for one period and optionally one project:
 
 - tickets **flagged**, **escalated** (a medium or high confidence signal) and **crisis** (possible risk to life; red when above 0);
-- **waiting for review**: escalated tickets still pending, with the key of the oldest one (a link) and how long ago it was created;
+- **waiting for review**: escalated tickets still pending, with the key of the oldest one (a link) and how long ago it was created ("created 12 days ago"; CareSignal has no reliable "escalated at" time, because a later comment can escalate a ticket). These two figures cover **all pending tickets created in the last 12 months**, whatever the period, so an old backlog never drops out of a short view;
 - **review status**: pending, confirmed and dismissed counts, and the **dismiss rate** (dismissed ÷ decided), a quality signal for the detector;
-- the **median time to decision** (from ticket created to the agent's Confirm or Dismiss), from the latest 500 decided tickets at most;
+- the **median time to decision (decided tickets only)**, from ticket created to the agent's Confirm or Dismiss, from the latest 200 decided tickets at most. Tickets still pending are not in it, so slow reviews do not show here: read it next to the waiting figures. It loads just after the other figures;
 - flagged tickets **by category** (the six categories), as a UI Kit `HorizontalBarChart` with the same figures as text below it.
 
-It shows counts and ticket keys only: no quotes, no summaries, no customer names. Every figure has its own query, so if one fails it shows "—" and the rest still show.
+It shows counts and ticket keys only: no quotes, no summaries, no customer names. Every figure has its own query, so if one fails it shows "—" and the rest still show. If a project key is set and Jira refuses every count (the project does not exist, or you cannot browse it), the gadget says "Project SUPP not found, or you can't see it" instead. If Jira rate-limits a query (HTTP 429), it is retried once after a short wait (at most 2 seconds).
 
 **Adding it to a dashboard**
 
 1. In Jira, open **Dashboards**, then open a dashboard you can edit (or **Create dashboard**).
 2. Click **Edit** (or **Add gadget**), search for **CareSignal overview** and click **Add**.
 3. The gadget opens in edit mode. Enter a **Project key** such as `SUP`, or leave it empty for every service desk project you can see. Choose a **Period**: last 7, 30 or 90 days. Click **Save**.
-4. To change it later, open the gadget's **⋯** menu and choose **Edit**.
+4. To change it later, open the gadget's **⋯** menu and choose **Edit**. **Cancel** leaves edit mode and keeps the saved settings.
 
-**How the figures are worked out.** The gadget's resolver runs as the person viewing the dashboard (`asUser()`), so each viewer only counts tickets they can browse; two leads can see different numbers on the same dashboard. Counts use `POST /rest/api/3/search/approximate-count` with the JQL aliases above, for example `created >= -30d AND caresignalFlagged = "true" AND caresignalStatus = "dismissed"` (13 counts in all). Jira describes these as estimates, and very recent changes may take a moment to appear. The oldest waiting ticket and the median use `POST /rest/api/3/search/jql`; the median reads only `decidedAt` from the `caresignal` property. Both need only `read:jira-work`, which the app already has, so the gadget adds no scope, and it stays eligible for Runs on Atlassian. The period counts tickets **created** in that period. A blocked AI check is stored as a medical crisis signal, so it is counted under medical and crisis until an agent reviews it. A ticket with signals in two categories counts in both.
+**How the figures are worked out.** The gadget's resolver runs as the person viewing the dashboard (`asUser()`), so each viewer only counts tickets they can browse; two leads can see different numbers on the same dashboard. Counts use `POST /rest/api/3/search/approximate-count` with the JQL aliases above, for example `created >= -30d AND caresignalFlagged = "true" AND caresignalStatus = "dismissed"` (13 counts in all; the waiting count uses `created >= -365d` instead of the period). Jira describes these as estimates, and very recent changes may take a moment to appear. The oldest waiting ticket and the median use `POST /rest/api/3/search/jql`; the median is a second resolver call (`getDashboardMedian`) made after the counts have rendered, and reads only `decidedAt` from the `caresignal` property. Both need only `read:jira-work`, which the app already has, so the gadget adds no scope, and it stays eligible for Runs on Atlassian. The period counts tickets **created** in that period (except the waiting figures, as above). A blocked AI check is stored as a medical crisis signal, so it is counted under medical and crisis until an agent reviews it. A ticket with signals in two categories counts in both.
 
 Note: Atlassian plans to deprecate `jira:dashboardGadget` by 17 May 2027 in favour of the new `dashboards:widget` module; the gadget will need to move to it before then.
 
