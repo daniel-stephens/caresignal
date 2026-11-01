@@ -29,19 +29,25 @@ import { cleanEvent } from './events.js';
 export const AUDIT_ENTITY = 'audit-event';
 export const SNAPSHOT_ENTITY = 'report-snapshot';
 
-// Retention (see README.md, "Audit log"): 5 years. FCA SYSC 9.1.2R asks
-// common platform firms to keep records of MiFID business for at least five
-// years, and DISP Sch 1 sets three years for most complaint records (five
-// for collective portfolio management). Five years is the longest of those
-// minimums, so the default does not cut a record short for any of them. A
-// firm with a longer duty (or a shorter one under its data protection
-// policy) should tell us; the period is one constant.
-export const RETENTION_YEARS = 5;
-
-// The purge stops starting new pages after this long, well inside the 25 s
-// a Forge function may run, and carries on at the next weekly run.
-export const PURGE_BUDGET_MS = 15000;
+// Retention: how many whole years audit events and saved reports are kept
+// is an admin setting (`auditRetentionYears`, issue #55; default 6, at least
+// 1, see ../shared/settings.js). The firm sets it to meet its own
+// record-keeping obligations and UK GDPR storage limitation.
+//
+// The purge runs from a daily scheduled trigger (../auditTrigger.js). Each
+// invocation works for at most PURGE_BUDGET_MS and then, if there is more to
+// delete, pushes one event onto the `caresignal-audit-purge` queue, whose
+// consumer carries on (at most MAX_PURGE_HOPS times per day, so a key that
+// can never be deleted cannot loop forever). Scheduled-trigger and consumer
+// functions have a 55 s default timeout; manifest.yml sets
+// `timeoutSeconds: 120` for both, which leaves room after the budget.
+export const PURGE_BUDGET_MS = 60000;
+export const MAX_PURGE_HOPS = 50;
+export const PURGE_QUEUE_KEY = 'caresignal-audit-purge';
 const PAGE = 100;
+// kvs.batchDelete takes at most 25 keys ("Batch operations for custom
+// entities", Forge docs, checked 1 Nov 2026).
+const BATCH = 25;
 
 // A short, safe name for an error: its code or name, never its message.
 export const errorName = (error) => {
@@ -58,13 +64,17 @@ export const toRecord = (event) => ({
 });
 
 /**
- * Build the `audit(events)` function that the triggers, the panel and the
- * settings page call. It takes one event, a list, or null, and resolves to
- * { written, duplicate, failed }. It never throws.
+ * Build the `audit(events, options)` function that the triggers, the panel
+ * and the settings page call. It takes one event, a list, or null, and
+ * resolves to { written, duplicate, failed }. It never throws.
+ *
+ * `options.checkFirst`: read the key before writing, and write only when it
+ * is missing. For events that are usually already there (the panel making
+ * sure a stored decision has its event), so the common case is one read.
  */
 export const createAuditWriter =
   ({ kvs = forgeKvs, logger = console } = {}) =>
-  async (input) => {
+  async (input, { checkFirst = false } = {}) => {
     const events = (Array.isArray(input) ? input : [input]).filter(Boolean);
     const counts = { written: 0, duplicate: 0, failed: 0 };
     const errors = new Set();
@@ -77,6 +87,10 @@ export const createAuditWriter =
       }
       try {
         const store = kvs.entity(AUDIT_ENTITY);
+        if (checkFirst && (await store.get(clean.id))) {
+          counts.duplicate += 1;
+          continue;
+        }
         try {
           await store.set(clean.id, toRecord(clean), { keyPolicy: 'FAIL_IF_EXISTS' });
           counts.written += 1;
@@ -98,36 +112,40 @@ export const createAuditWriter =
     return counts;
   };
 
-/** The retention cutoff: `now` minus RETENTION_YEARS, as an ISO time. */
-export const retentionCutoff = (now, years = RETENTION_YEARS) => {
+/** The retention cutoff: `now` minus `years`, as an ISO time. */
+export const retentionCutoff = (now, years) => {
   const cutoff = new Date(now.getTime());
   cutoff.setUTCFullYear(cutoff.getUTCFullYear() - years);
   return cutoff.toISOString();
 };
 
 /**
- * Delete audit events and report snapshots older than the retention period.
- * Pages through each entity's time index (`at` for events, `savedAt` for
- * snapshots) with LESS_THAN the cutoff, 100 at a time, until nothing is
- * left or the budget is used up. Never throws; logs counts only.
+ * Delete audit events and saved reports older than `years`. Pages through
+ * each entity's time index (`at` for events, `savedAt` for snapshots) with
+ * LESS_THAN the cutoff, 100 keys a page, deleted with kvs.batchDelete 25 at
+ * a time, until nothing is left or the budget is used up.
+ *
+ * Never throws. Returns { deleted, failed, complete }; `complete` is false
+ * when there may be more to delete (the budget ran out, a page could not be
+ * deleted, or a read failed). Logs counts only.
  */
-export const purgeExpired = async ({ kvs = forgeKvs, logger = console, now = () => new Date(), clock = Date.now, budgetMs = PURGE_BUDGET_MS } = {}) => {
-  const cutoff = retentionCutoff(now());
-  const started = clock();
+export const purgeExpired = async ({ kvs = forgeKvs, logger = console, now = () => new Date(), clock = Date.now, budgetMs = PURGE_BUDGET_MS, years }) => {
   const result = { deleted: 0, failed: 0, complete: true };
+  const cutoff = retentionCutoff(now(), years);
+  const started = clock();
   const targets = [
     [AUDIT_ENTITY, 'by-at'],
     [SNAPSHOT_ENTITY, 'by-saved-at'],
   ];
   try {
-    for (const [entity, index] of targets) {
+    for (const [entityName, index] of targets) {
       for (;;) {
         if (clock() - started > budgetMs) {
           result.complete = false;
           break;
         }
         const page = await kvs
-          .entity(entity)
+          .entity(entityName)
           .query()
           .index(index)
           .where({ condition: 'LESS_THAN', values: [cutoff] })
@@ -136,22 +154,22 @@ export const purgeExpired = async ({ kvs = forgeKvs, logger = console, now = () 
         const keys = ((page && page.results) || []).map((r) => r.key);
         if (keys.length === 0) break;
         let deletedThisPage = 0;
-        for (const key of keys) {
-          try {
-            await kvs.entity(entity).delete(key);
-            result.deleted += 1;
-            deletedThisPage += 1;
-          } catch {
-            result.failed += 1;
-          }
+        for (let i = 0; i < keys.length; i += BATCH) {
+          const batch = await kvs.batchDelete(keys.slice(i, i + BATCH).map((key) => ({ key, entityName })));
+          const ok = ((batch && batch.successfulKeys) || []).length;
+          deletedThisPage += ok;
+          result.deleted += ok;
+          result.failed += ((batch && batch.failedKeys) || []).length;
         }
-        // Nothing could be deleted: stop instead of reading the same page
-        // again; the next run tries again.
+        // Nothing on this page could be deleted: stop instead of reading the
+        // same page again; the next run tries again.
         if (deletedThisPage === 0) {
           result.complete = false;
+          result.stuck = true;
           break;
         }
       }
+      if (!result.complete) break;
     }
   } catch (error) {
     result.complete = false;
@@ -159,4 +177,41 @@ export const purgeExpired = async ({ kvs = forgeKvs, logger = console, now = () 
   }
   logger.log(`CareSignal audit: retention purge deleted=${result.deleted} failed=${result.failed} complete=${result.complete}`);
   return result;
+};
+
+/**
+ * One purge step, for the scheduled trigger (hop 0) and the queue consumer
+ * (hop 1, 2, ...). Reads the retention setting first: if the settings cannot
+ * be read, nothing is deleted (the stored period might be longer than the
+ * default). When the step did not finish, it pushes the next hop onto the
+ * queue, up to MAX_PURGE_HOPS; past that it logs that a backlog is left for
+ * the next day. Never throws.
+ */
+export const runPurgeStep = async ({ kvs = forgeKvs, logger = console, readSettings, enqueue, hop = 0, now, clock, budgetMs } = {}) => {
+  let current;
+  try {
+    current = await readSettings();
+  } catch {
+    current = { source: 'fallback' };
+  }
+  if (!current || current.source === 'fallback' || !current.settings) {
+    logger.error('CareSignal audit: settings could not be read; retention purge skipped');
+    return { skipped: true };
+  }
+  const result = await purgeExpired({ kvs, logger, now, clock, budgetMs, years: current.settings.auditRetentionYears });
+  // Done, or stuck on keys that cannot be deleted right now (a queue
+  // continuation would only read the same page again): the next daily run
+  // carries on.
+  if (result.complete || result.stuck) return result;
+  if (hop >= MAX_PURGE_HOPS) {
+    logger.warn(`CareSignal audit: retention purge left a backlog after ${hop} continuations; the next daily run carries on`);
+    return result;
+  }
+  try {
+    await enqueue({ hop: hop + 1 });
+    return { ...result, continued: true };
+  } catch (error) {
+    logger.error(`CareSignal audit: could not queue the rest of the retention purge (${errorName(error)})`);
+    return result;
+  }
 };

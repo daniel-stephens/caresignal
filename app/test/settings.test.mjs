@@ -117,6 +117,8 @@ describe('settings schema', () => {
       aiCheck: true,
       monitorComments: true,
       showHistory: true,
+      // Issue #55: the audit log retention, 6 years by default.
+      auditRetentionYears: 6,
     });
     assert.ok(Object.isFrozen(DEFAULT_SETTINGS));
     assert.deepEqual(PRESET_KEYS, ['energy', 'water', 'telecoms', 'finance']);
@@ -133,7 +135,7 @@ describe('settings schema', () => {
 
   test('validateSettings refuses missing or wrong fields, and names them', () => {
     assert.deepEqual(validateSettings(null).errors.sort(), [
-      'addNote', 'aiCheck', 'monitorComments', 'preset', 'raisePriority', 'showHistory', 'targetPriority',
+      'addNote', 'aiCheck', 'auditRetentionYears', 'monitorComments', 'preset', 'raisePriority', 'showHistory', 'targetPriority',
     ]);
     assert.deepEqual(validateSettings({ ...DEFAULT_SETTINGS, preset: 'gas' }).errors, ['preset']);
     assert.deepEqual(validateSettings({ ...DEFAULT_SETTINGS, addNote: 'false' }).errors, ['addNote']);
@@ -141,6 +143,17 @@ describe('settings schema', () => {
       assert.deepEqual(validateSettings({ ...DEFAULT_SETTINGS, targetPriority: bad }).errors, ['targetPriority'], JSON.stringify(bad));
     }
     assert.deepEqual(cleanPriority({ id: '', name: 'Low' }), { id: null, name: 'Low' });
+    // Issue #55: whole years, at least 1, at most 30.
+    for (const bad of [0, -1, 2.5, '6', null, 31]) {
+      assert.deepEqual(validateSettings({ ...DEFAULT_SETTINGS, auditRetentionYears: bad }).errors, ['auditRetentionYears'], String(bad));
+    }
+    assert.equal(validateSettings({ ...DEFAULT_SETTINGS, auditRetentionYears: 1 }).settings.auditRetentionYears, 1);
+    // A stored value without it (saved before #55), or with a broken one, reads as 6.
+    assert.equal(settingsOf({ version: SETTINGS_VERSION, preset: 'water' }).auditRetentionYears, 6);
+    assert.equal(settingsOf({ version: SETTINGS_VERSION, auditRetentionYears: 0 }).auditRetentionYears, 6);
+    assert.deepEqual(auditEntry({ before: DEFAULT_SETTINGS, after: { ...DEFAULT_SETTINGS, auditRetentionYears: 10 }, accountId: 'a', at: 't' }).changes, [
+      { field: 'auditRetentionYears', from: 6, to: 10 },
+    ]);
   });
 
   test('normaliseSettings: nothing stored gives the defaults', () => {

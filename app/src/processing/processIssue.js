@@ -805,11 +805,11 @@ export const processIssue = async (issueId, options = {}) => {
   };
 
   // 5b. Store the result BEFORE acting. A failure here throws (the trigger
-  //    retries on 429/5xx). The audit event goes first, so a crash between
-  //    the two cannot lose it: a retry finds the same change and the same
-  //    event id (issue #55).
-  await audit(ticketDetectionEvent(issueId, prior, property, detectedAt));
+  //    retries on 429/5xx). The audit event (issue #55) is written only
+  //    once the property is stored, so the log never holds a check that
+  //    was not saved.
   await writeProperty(requestJira, issueId, property);
+  await audit(ticketDetectionEvent(issueId, prior, property, detectedAt));
   if (!escalated) return { outcome: 'stored', property, errors: [] };
   // A crisis forces both actions; otherwise the settings decide (issue #37,
   // PR #43 review item 1). Both off and no crisis: nothing else to do.

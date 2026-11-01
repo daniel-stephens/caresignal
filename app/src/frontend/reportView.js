@@ -487,9 +487,16 @@ export const summaryRows = (display, baseline, result) => {
 // --- Saved reports (issue #55) ------------------------------------------------
 
 export const SAVE_HELP_TEXT =
-  'Save this report to keep these exact figures. CareSignal stores both CSV files as they are now, with when they were generated and saved and a SHA-256 hash of each, so you can show later that they have not changed. Saved reports cannot be edited or deleted; they are kept for 5 years.';
+  'Save this report to keep these exact figures. CareSignal stores both CSV files as they are now, with when they were generated and saved and a SHA-256 hash of each, so you can show later that they have not changed. Saved reports cannot be edited, and are kept for the audit log retention set on the CareSignal settings page. Only you and Jira admins can see the reports you save.';
 export const SAVE_UNAVAILABLE_TEXT = 'This report cannot be saved right now. Run it again to save it.';
 export const SAVED_EMPTY_TEXT = 'No saved reports for this project yet.';
+// Who can see saved reports (issue #55 review): a saved report can show
+// tickets other agents cannot browse, so only its saver and Jira admins see it.
+export const SAVED_WHO_TEXT = {
+  own: 'You see the reports you saved. Saved reports are visible only to the person who saved them and to Jira admins.',
+  all: 'As a Jira admin you see every saved report for this project. Other people see only the reports they saved.',
+};
+export const savedWhoText = (visible) => SAVED_WHO_TEXT[visible] || SAVED_WHO_TEXT.own;
 export const VERIFY_TEXT =
   "The last line of each saved file is its SHA-256 hash, of every byte above that line. To check a file yourself: sed '$d' FILE.csv | shasum -a 256";
 

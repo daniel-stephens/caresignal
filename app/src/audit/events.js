@@ -40,17 +40,21 @@
 // Forge retries a trigger up to four times, and processComment can run
 // twice for one comment. Each event's id is a SHA-256 of what makes it one
 // real change, never of the time the run happened:
-//   detection (ticket)   issue, the stored signals before this run and the
-//                        signals this run stores. A retry that finds the
-//                        same thing gives the same id; a run that changes
-//                        the result (A then B then A again) gives a new one
-//                        for each change. No change at all gives no event.
+//   detection (ticket)   issue, the stored signals before this run, the
+//                        stored check's `detectedAt`, and the signals this
+//                        run stores. A retry of the same transition starts
+//                        from the same stored property, so it gives the same
+//                        id; a later change (A to B, B to A, A to B again)
+//                        starts from a different `detectedAt`, so each one
+//                        gets its own. No change at all gives no event.
 //   detection (comment)  issue and comment id: a comment is merged once.
 //   reopen               issue and comment id.
 //   action               issue, what was done, and the ticket or comment
 //                        run that did it (and the note's own id for a note).
 //   decision             issue, decision, agent and the decision's time.
-//                        `decide` keeps one time across its own retries.
+//                        `decide` keeps one time across its own retries,
+//                        and the panel can rebuild a missing one from the
+//                        stored decidedBy/decidedAt (previous "unknown").
 //   settings             the new revision and the save time.
 // ./log.js writes with KVS `keyPolicy: 'FAIL_IF_EXISTS'`, so the second
 // write of the same id changes nothing.
@@ -74,7 +78,9 @@ const CATEGORY = /^[a-z][a-z_]{0,29}$/;
 const CONFIDENCE = ['low', 'medium', 'high'];
 const SOURCES = ['rules', 'llm', 'both', 'comment'];
 const LLM_STATUSES = ['off', 'ok', 'failed', 'skipped'];
-const STATUSES = ['pending', 'clear', 'confirmed', 'dismissed', 'none'];
+// 'unknown': a decision event rebuilt from the stored property, where the
+// status before the decision is no longer known.
+const STATUSES = ['pending', 'clear', 'confirmed', 'dismissed', 'none', 'unknown'];
 const DECISIONS = ['confirmed', 'dismissed'];
 const ACTIONS = ['priority-raised', 'note-added'];
 const ORIGINS = ['ticket', 'comment'];
@@ -85,7 +91,8 @@ const ISSUE_KEY = /^[A-Z][A-Z0-9_]{0,49}-\d{1,20}$/;
 // Atlassian accountIds: letters, digits, ':' and '-' (for example
 // "5b10ac8d82e05b22cc7d4ef5" or "557058:f58131cb-b67d-43c7-b30d-6b58d40bd077").
 const ACCOUNT_ID = /^[A-Za-z0-9:_-]{1,128}$/;
-// Settings field names and their non-text values: a preset key or a boolean.
+// Settings field names and their non-text values: a preset key, a boolean or
+// a whole number (the audit log retention in years).
 const SETTING_FIELD = /^[A-Za-z]{1,40}$/;
 const SETTING_VALUE = /^[a-z]{1,20}$/;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
@@ -158,7 +165,7 @@ export const cleanEvent = (event) => {
       event.changes
         .filter((c) => c && matches(SETTING_FIELD, c.field))
         .map((c) => {
-          const value = (v) => (typeof v === 'boolean' ? v : matches(SETTING_VALUE, v));
+          const value = (v) => (typeof v === 'boolean' || (Number.isInteger(v) && v >= 0 && v <= 1000) ? v : matches(SETTING_VALUE, v));
           const from = value(c.from);
           const to = value(c.to);
           return from !== undefined && to !== undefined ? { field: c.field, from, to } : { field: c.field };
@@ -175,15 +182,15 @@ export const cleanEvent = (event) => {
 
 /**
  * processIssue stored a check of the ticket. `prior` is the property it read
- * just before (or {}), `property` the one it is about to store. Null when the
- * signals did not change (a retry that found the same thing).
+ * just before (or {}), `property` the one it stored. Null when the signals
+ * did not change (a retry that found the same thing).
  */
 export const ticketDetectionEvent = (issueId, prior, property, at) => {
   const before = signature(prior);
   const after = signature(property);
   if (!property || before === after) return null;
   return {
-    id: eventId(['detection', String(issueId), 'ticket', before, after]),
+    id: eventId(['detection', String(issueId), 'ticket', before, (prior && prior.detectedAt) || null, after]),
     type: 'detection',
     origin: 'ticket',
     at,

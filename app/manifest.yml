@@ -593,7 +593,7 @@ modules:
       handler: index.privacyContinueHandler
     # Audit log retention (issue #55): the daily scheduled trigger and the
     # consumer of the `caresignal-audit-purge` queue. 120 seconds each: a
-    # run works for at most AUDIT_PURGE_BUDGET_MS (60 s, see
+    # run works for at most PURGE_BUDGET_MS (60 s, see
     # src/audit/log.js) and then hands the rest to the queue.
     - key: audit-retention
       handler: index.auditRetentionHandler
@@ -668,7 +668,9 @@ app:
   #
   # report-snapshot: a saved report (src/report/snapshot.js), keyed by its
   # id, written once with FAIL_IF_EXISTS and never updated.
-  #   by-project   a project's saved reports, newest first (the report page)
+  #   by-project   a project's saved reports, newest first (Jira admins)
+  #   by-saver     one person's saved reports in a project, newest first
+  #                (everyone else sees only their own)
   #   by-saved-at  all snapshots by time (the retention purge)
   storage:
     entities:
@@ -705,6 +707,12 @@ app:
           - name: by-project
             partition:
               - projectKey
+            range:
+              - savedAt
+          - name: by-saver
+            partition:
+              - projectKey
+              - savedBy
             range:
               - savedAt
           - name: by-saved-at

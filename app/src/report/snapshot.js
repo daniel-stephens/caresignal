@@ -35,11 +35,17 @@
 // the period, the generation and save times, the hashes, and the accountId
 // of the person who saved it (in the record, not in the files).
 //
-// Who can read snapshots: anyone who can open the CareSignal report page
-// and browse the project (checked as the viewer on every call, the same
-// check the report makes). A snapshot can list keys of tickets the viewer
-// cannot browse, because it shows what the person who saved it could see;
-// the README says so.
+// Who can read snapshots: only the person who saved it, and Jira admins
+// (the "Administer Jira" permission, the same check as the settings page),
+// and only while they can browse the project. A snapshot shows what the
+// person who saved it could see, including ticket keys and categories of
+// tickets with an issue security level, so it is never shown to other
+// agents. ../resolvers/report.js checks this on every call.
+//
+// The baseline: getReportBaseline works out the dates to search on the
+// server, from the draft's own sample (not from the browser), and attaches
+// its result to the draft only when its project, period and time zone are
+// the draft's own, once (FAIL_IF_EXISTS).
 
 import { kvs as forgeKvs } from '@forge/kvs';
 import { sha256Hex } from '../audit/events.js';
@@ -60,6 +66,14 @@ const SNAPSHOT_ID = /^[0-9a-f]{64}$/;
 const HASH = /[0-9a-f]{64}/;
 
 const draftKey = (draftId) => `${DRAFT_PREFIX}${draftId}`;
+
+/** Same project, period and time zone? */
+export const sameScope = (a, b) =>
+  Boolean(a && b && a.period && b.period) &&
+  a.projectKey === b.projectKey &&
+  a.period.from === b.period.from &&
+  a.period.to === b.period.to &&
+  (a.timeZone || null) === (b.timeZone || null);
 const baselineKey = (draftId) => `${DRAFT_PREFIX}${draftId}:baseline`;
 
 export const isDraftId = (value) => typeof value === 'string' && DRAFT_ID.test(value);
@@ -159,13 +173,30 @@ export const createSnapshotStore = ({ kvs = forgeKvs, now = () => new Date(), ra
     return draftId;
   },
 
-  /** Attach the baseline result to a draft of the same viewer. */
+  /** The getReport result of this viewer's draft, or null. */
+  loadDraft: async (draftId, accountId) => {
+    if (!isDraftId(draftId)) return null;
+    const draft = await kvs.get(draftKey(draftId));
+    return draft && draft.accountId === accountId && draft.result && draft.result.ok ? draft.result : null;
+  },
+
+  /**
+   * Attach the baseline result to a draft of the same viewer, only when it
+   * covers the draft's own project, period and time zone, and only once
+   * (FAIL_IF_EXISTS: the first baseline stays). Returns true when stored.
+   */
   saveBaseline: async (draftId, accountId, baseline) => {
     if (!isDraftId(draftId)) return false;
     const draft = await kvs.get(draftKey(draftId));
-    if (!draft || draft.accountId !== accountId) return false;
-    await kvs.set(baselineKey(draftId), { accountId, baseline }, { ttl: DRAFT_TTL });
-    return true;
+    if (!draft || draft.accountId !== accountId || !draft.result) return false;
+    if (!baseline || !sameScope(baseline.scope, draft.result.scope)) return false;
+    try {
+      await kvs.set(baselineKey(draftId), { accountId, baseline }, { keyPolicy: 'FAIL_IF_EXISTS', ttl: DRAFT_TTL });
+      return true;
+    } catch (error) {
+      if (await kvs.get(baselineKey(draftId))) return false;
+      throw error;
+    }
   },
 
   /**
@@ -184,7 +215,8 @@ export const createSnapshotStore = ({ kvs = forgeKvs, now = () => new Date(), ra
     if (existing) return { ok: true, snapshot: metaOf(existing.details), existing: true };
 
     const extra = await kvs.get(baselineKey(draftId));
-    const baseline = extra && extra.accountId === accountId ? extra.baseline : null;
+    const baseline =
+      extra && extra.accountId === accountId && extra.baseline && sameScope(extra.baseline.scope, draft.result.scope) ? extra.baseline : null;
     const { result } = draft;
     const savedAt = now().toISOString();
     const value = {
@@ -206,12 +238,16 @@ export const createSnapshotStore = ({ kvs = forgeKvs, now = () => new Date(), ra
     return { ok: true, snapshot: metaOf(value) };
   },
 
-  /** The newest saved reports of a project, without file text. */
-  list: async (projectKey) => {
+  /**
+   * The newest saved reports of a project, without file text. With
+   * `savedBy`, only that person's (the `by-saver` index); without, all of
+   * them (for Jira admins).
+   */
+  list: async (projectKey, { savedBy = null } = {}) => {
     const page = await kvs
       .entity(SNAPSHOT_ENTITY)
       .query()
-      .index('by-project', { partition: [projectKey] })
+      .index(savedBy ? 'by-saver' : 'by-project', { partition: savedBy ? [projectKey, savedBy] : [projectKey] })
       .sort('DESC')
       .limit(LIST_LIMIT)
       .getMany();

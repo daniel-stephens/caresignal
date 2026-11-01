@@ -72,6 +72,7 @@ import {
   SAVE_UNAVAILABLE_TEXT,
   SAVED_EMPTY_TEXT,
   VERIFY_TEXT,
+  savedWhoText,
   saveResultText,
   savedReportText,
   hashText,
@@ -241,6 +242,7 @@ const SavedReports = ({ projectKey, version }) => {
       <Covers>{VERIFY_TEXT}</Covers>
       {list === undefined ? <Spinner label="Loading saved reports" /> : null}
       {list === null || (list && !list.ok) ? <Text>CareSignal could not load the saved reports.</Text> : null}
+      {list && list.ok ? <Covers>{savedWhoText(list.visible)}</Covers> : null}
       {list && list.ok && list.reports.length === 0 ? <Text>{SAVED_EMPTY_TEXT}</Text> : null}
       {list && list.ok
         ? list.reports.map((r) => (

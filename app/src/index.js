@@ -9,7 +9,7 @@ export { overviewTool, categoryStatsTool, reviewBacklogTool, responseTimesTool }
 // "Check recent tickets" (issue #56): the backfill queue's consumer.
 export { handler as backfillHandler } from './backfill';
 // Daily audit log retention (issue #55).
-export { handler as auditRetentionHandler } from './auditTrigger';
+export { handler as auditRetentionHandler, continueHandler as auditPurgeContinueHandler } from './auditTrigger';
 // DEV ONLY: live evaluation web trigger. Answers 404 unless the
 // CARESIGNAL_EVAL_KEY Forge variable is set (see README.md).
 export { handler as liveEvalHandler } from './eval/webtrigger';

@@ -563,6 +563,10 @@ export const processComment = async (issueId, commentId, options = {}) => {
   if (!early) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
   const earlyRecord = recordFor(early, id);
   if ((earlyRecord && !needsActions(early, earlyRecord, settings)) || (!earlyRecord && isQuiet(early, id))) {
+    // Write this comment's audit events again (issue #55): if the first
+    // delivery's audit write failed, this is the only chance. Same ids, so
+    // a duplicate changes nothing.
+    await audit(commentEvents(issueId, id, earlyRecord, {}, now().toISOString()));
     return { outcome: 'skipped', reason: 'already-checked', property: early, errors: [] };
   }
   if (!earlyRecord && recordsOf(early).length >= MAX_COMMENTS) {
@@ -681,7 +685,11 @@ export const processComment = async (issueId, commentId, options = {}) => {
       return 'ok';
     },
   });
-  if (merge.done) return merge.done;
+  if (merge.done) {
+    // As above: an already-checked comment gets its audit events again.
+    if (merge.done.reason === 'already-checked') await audit(commentEvents(issueId, id, recordFor(merge.done.property, id), {}, now().toISOString()));
+    return merge.done;
+  }
   if (merge.conflict) return { outcome: 'conflict', reason: 'merge-conflict', errors: [conflictError()] };
 
   let property = merge.property;

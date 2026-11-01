@@ -411,10 +411,25 @@ export const createPanelResolvers = ({
     }
   };
 
+  // Make sure a stored decision has its audit event (issue #55). `decide`
+  // writes it after its read-back; if that read-back or the audit write
+  // failed, the decision is on the ticket without an event. The event id
+  // does not include the status before the decision, so it can be rebuilt
+  // from decidedBy/decidedAt (with previous "unknown"): when the original
+  // is there, this is one read and nothing is written. Never throws.
+  const ensureDecisionEvent = async (issueId, property) => {
+    if (!property || !DECIDED_STATUSES.includes(property.status) || !property.decidedBy || !property.decidedAt) return;
+    await audit(
+      decisionEvent({ issueId, decision: property.status, previous: 'unknown', by: property.decidedBy, at: property.decidedAt }),
+      { checkFirst: true }
+    );
+  };
+
   const getPanel = (req) =>
     guarded('getPanel', logger, async () => {
       const issueId = issueOf(req);
       const property = await read(requestJira, issueId);
+      await ensureDecisionEvent(issueId, property);
       if (property) return { ok: true, view: buildView(property, { settings: await settingsFor() }) };
       // No property yet. One more GET (as the user) tells us whether this is
       // a non-service-desk ticket or a brand-new one, so the panel can say so
@@ -460,6 +475,8 @@ export const createPanelResolvers = ({
         if (cleanSignals(current.signals).length === 0) throw panelError(ERROR.NOTHING_TO_DECIDE);
 
         if (attempt === 0) {
+          // An earlier decision on this ticket gets its event if it is missing.
+          await ensureDecisionEvent(issueId, current);
           if (typeof payload.revision !== 'string' || payload.revision !== revisionOf(current)) {
             return { ok: true, conflict: true, view: buildView(current, { settings }) };
           }

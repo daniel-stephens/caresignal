@@ -55,6 +55,8 @@ import { cleanProjectKey, dismissPercent } from '../shared/dashboard.js';
 import { checkPeriod, periodJql, cleanTimeZone, dateSpan, subPeriod, addDays, dateMs } from '../shared/report.js';
 import { DEFAULT_SETTINGS, presetInfo } from '../shared/settings.js';
 import { errorName } from '../audit/log.js';
+import { sameScope } from '../report/snapshot.js';
+import { isJiraAdmin } from './settings.js';
 
 /**
  * Check the payload. Resolves to { ok: true, input } with
@@ -233,8 +235,16 @@ export const createReportResolvers = ({
     if (!started.ok) return started;
     const { input, source } = started;
     const payload = (req && req.payload) || {};
+    // The page's draft (issue #55), when it sent one and it is this
+    // viewer's and covers this project, period and time zone. Then the
+    // dates to search come from the draft's own sample on the server, not
+    // from the payload, so a saved report's baseline always matches it.
+    const draft = await draftFor(req, input);
+    const requested = draft
+      ? (draft.response && draft.response.span) || {}
+      : { from: payload.baselineFrom, to: payload.baselineTo };
     // The escalated sample's dates, inside the period; else the whole period.
-    const searched = subPeriod(input.period, { from: payload.baselineFrom, to: payload.baselineTo });
+    const searched = subPeriod(input.period, requested);
     const scope = reportScope(input.projectKey, periodJql(searched));
     // The figures, the cap, and what the deadline cut short (tickets whose
     // comments were not read, and whether the search itself stopped early).
@@ -254,27 +264,43 @@ export const createReportResolvers = ({
         span: dateSpan(baseline.created, input.timeZone),
       },
     };
-    await keepBaseline(req, out);
+    if (draft) await keepBaseline(req, out);
     return out;
   };
 
-  // Attach the baseline to the page's draft (issue #55), so a saved report
-  // has the same baseline row as the page. Never throws.
-  const keepBaseline = async (req, out) => {
+  // This viewer's draft for the payload's draftId, when it covers the same
+  // project, period and time zone as this call; otherwise null. Never throws.
+  const draftFor = async (req, input) => {
     const accountId = req && req.context && req.context.accountId;
     const draftId = req && req.payload && req.payload.draftId;
-    if (!snapshots || !accountId || !draftId) return;
+    if (!snapshots || !accountId || !draftId) return null;
     try {
-      await snapshots.saveBaseline(draftId, accountId, out);
+      const draft = await snapshots.loadDraft(draftId, accountId);
+      return draft && sameScope(draft.scope, scopeOf(input)) ? draft : null;
+    } catch (error) {
+      logger.error(`CareSignal report: reading the draft failed (${errorName(error)})`);
+      return null;
+    }
+  };
+
+  // Attach the baseline to the page's draft (issue #55), so a saved report
+  // has the same baseline row as the page. saveBaseline checks the scope
+  // again and writes only once. Never throws.
+  const keepBaseline = async (req, out) => {
+    try {
+      await snapshots.saveBaseline(req.payload.draftId, req.context.accountId, out);
     } catch (error) {
       logger.error(`CareSignal report: keeping the baseline draft failed (${errorName(error)})`);
     }
   };
 
   // ---------------------------------------------------------------------
-  // Saved reports (issue #55). Each call checks, as the viewer, that the
-  // project exists and they can browse it (the same GET as the report),
-  // before anything is read from storage as the app.
+  // Saved reports (issue #55). A saved report shows what the person who
+  // saved it could see (including tickets with an issue security level),
+  // so only that person and Jira admins can list or download it. Each call
+  // checks, as the viewer, that they can browse the project (the same GET as
+  // the report) and whether they are a Jira admin (the settings page's
+  // ADMINISTER check), before anything is read from storage as the app.
   // ---------------------------------------------------------------------
   const snapshotCall = (name, fn) => async (req) => {
     if (!snapshots) return { ok: false, error: { code: 'unavailable' } };
@@ -302,18 +328,29 @@ export const createReportResolvers = ({
     return { ok: true, snapshot: saved.snapshot };
   });
 
-  /** Payload { projectKey }: the project's saved reports, newest first. */
-  const listReports = snapshotCall('listReports', async (req) => {
+  /**
+   * Payload { projectKey }: saved reports, newest first. A Jira admin gets
+   * all of the project's; anyone else only the ones they saved. `visible`
+   * says which ('all' or 'own'), so the page can say who sees what.
+   */
+  const listReports = snapshotCall('listReports', async (req, accountId) => {
     const projectKey = cleanProjectKey(req && req.payload && req.payload.projectKey);
     if (!projectKey) return { ok: false, error: { code: 'bad-project' } };
     if (!(await canBrowse(projectKey))) return { ok: false, error: { code: 'unknown-project' } };
-    return { ok: true, projectKey, reports: await snapshots.list(projectKey) };
+    const admin = await isJiraAdmin(requestJira);
+    const reports = await snapshots.list(projectKey, admin ? {} : { savedBy: accountId });
+    return { ok: true, projectKey, visible: admin ? 'all' : 'own', reports };
   });
 
-  /** Payload { id }: one saved report's files, byte for byte, re-verified. */
-  const getSavedReport = snapshotCall('getSavedReport', async (req) => {
+  /**
+   * Payload { id }: one saved report's files, byte for byte, re-verified.
+   * Only for the person who saved it or a Jira admin; anyone else gets
+   * 'not-found', the same as for a report that does not exist.
+   */
+  const getSavedReport = snapshotCall('getSavedReport', async (req, accountId) => {
     const snapshot = await snapshots.get(req && req.payload && req.payload.id);
     if (!snapshot || !(await canBrowse(snapshot.projectKey))) return { ok: false, error: { code: 'not-found' } };
+    if (snapshot.savedBy !== accountId && !(await isJiraAdmin(requestJira))) return { ok: false, error: { code: 'not-found' } };
     return { ok: true, snapshot };
   });
 
