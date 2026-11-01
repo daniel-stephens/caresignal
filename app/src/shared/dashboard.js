@@ -38,3 +38,35 @@ export const cleanPeriod = (value) => {
   const days = Number(value);
   return PERIODS.includes(days) ? days : DEFAULT_PERIOD;
 };
+
+/**
+ * The dismiss rate as a whole percentage: dismissed / (confirmed +
+ * dismissed), rounded. null when either count is unknown or nothing was
+ * decided yet. Shared by the gadget and the Rovo actions (issue #42), so
+ * both give the same figure.
+ */
+export const dismissPercent = (confirmed, dismissed) => {
+  if (!Number.isInteger(confirmed) || !Number.isInteger(dismissed)) return null;
+  const decided = confirmed + dismissed;
+  if (decided <= 0) return null;
+  return Math.round((dismissed / decided) * 100);
+};
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+/**
+ * A duration as short text: "under 1 hour", "5 hours", "1 day", "12 days".
+ * null for a value that is not a number or is negative. Shared by the gadget
+ * and the Rovo actions (issue #42).
+ */
+export const durationWords = (ms) => {
+  if (!Number.isFinite(ms) || ms < 0) return null;
+  if (ms < HOUR) return 'under 1 hour';
+  if (ms < DAY) {
+    const hours = Math.floor(ms / HOUR);
+    return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  }
+  const days = Math.floor(ms / DAY);
+  return `${days} ${days === 1 ? 'day' : 'days'}`;
+};

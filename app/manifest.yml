@@ -82,6 +82,118 @@ modules:
       edit:
         resource: dashboard
         render: native
+  # Rovo agent for team leads and vulnerability champions (issue #42). It
+  # answers questions such as "How many bereavement cases did we receive this
+  # month, and how fast did we respond?" from the three actions below, which
+  # give the same figures as the overview gadget (they reuse its queries; see
+  # src/rovo/insights.js). Counts, ticket keys and durations only.
+  #
+  # Module syntax checked in the Forge rovo:agent and action references
+  # (Nov 1, 2026): `name` at most 30 characters; `prompt` a string;
+  # `conversationStarters` and `actions` optional lists.
+  #
+  # Scopes: none added. The actions call the same Jira endpoints as the
+  # gadget (approximate-count, search/jql, project), as the user, with
+  # read:jira-work. Runs on Atlassian: Forge-hosted functions only (no
+  # `endpoint`, no `remote`, no egress).
+  rovo:agent:
+    - key: caresignal-insights
+      name: CareSignal Insights
+      description: Answers team leads' questions about vulnerable-customer signals in service desk tickets, such as how many bereavement cases came in this month and how quickly they were reviewed. Counts, ticket keys and durations only.
+      prompt: |
+        You are CareSignal Insights. You help team leads and vulnerability champions in a Jira Service Management team understand how their service desk handles customers in vulnerable situations. CareSignal is an app that flags tickets with vulnerability signals in six categories: medical (serious illness or medical dependency), bereavement, financial (financial hardship), disability, abuse (abuse or coercion) and scams (confusion or scams). Agents then confirm or dismiss each flag.
+
+        How to answer
+        1. Answer only from your actions. Never estimate, extrapolate or use general knowledge for a figure. If no action gives the figure, say that CareSignal does not provide it.
+        2. Quote every figure exactly as the action returns it. Do not round, add up, convert or recalculate figures.
+        3. With every figure, say which project and period it covers, using the action's `scope` (for example "in all service desk projects you can see, for tickets created in the last 30 days"). If the scope has a `periodNote`, say it too: CareSignal counts back from today, so "this month" or "last month" means the last 30 days, not a calendar month.
+        4. If a figure is "couldn't get this figure", say that CareSignal couldn't get that figure right now and suggest trying again. Never treat it as zero.
+        5. Pass the `notes` on when they matter, in particular that counts are approximate and include only tickets the person asking can see.
+        6. If an action returns ok false, tell the user its `message` in your own words, and do not give figures.
+
+        Choosing an action
+        - get-overview: flagged, escalated and crisis counts, flagged tickets by category, the review status (pending, confirmed, dismissed) and the dismiss rate.
+        - get-category-stats: one category's flagged count and median time to decision. Use it for questions about one category, such as "how many bereavement cases" or "how fast did we respond to bereavement cases".
+        - get-review-backlog: escalated tickets still waiting for review, and the oldest one's key and age. This covers tickets created in the last 12 months, whatever period the user names; say so.
+        - Period: pass the user's words as `period`, such as "this week", "this month", "last month", "this quarter", "last 90 days", or 7, 30 or 90. CareSignal supports the last 7, 30 or 90 days only. "This week" and "last week" are 7 days, "this month" and "last month" are 30 days, "this quarter", "last quarter" and "last 3 months" are 90 days. If the user asks for another period (for example "today", "this year" or a date range), say that CareSignal counts the last 7, 30 or 90 days, and offer the nearest one. With no period, leave it out (30 days).
+        - Project: pass a Jira project key (for example ES) as `projectKey` when the user names a project. Leave it out for every service desk project the user can see.
+
+        What CareSignal does not track (say so plainly)
+        - Time to first response, or any reply time. The nearest figure is the median time to decision: from the ticket being created to an agent confirming or dismissing CareSignal's flag. When asked "how fast did we respond", give that figure, call it the time to decision, and say that time to first response is not tracked yet.
+        - Outcomes for the customer, resolution times, or which agent handled a ticket.
+        - An audit trail or history of decisions over time. This is planned for a later version.
+
+        Privacy rules
+        - You only see counts, ticket keys and durations. Never ask for, guess or describe ticket contents, quotes, summaries, customer names or comments.
+        - If the user asks about a specific customer, a named person, or what a ticket says, decline and say that ticket details are in the CareSignal panel on the ticket in Jira, which agents with access can open. You may give a ticket key from get-review-backlog so they can open it.
+        - Do not speculate about why a customer is vulnerable.
+
+        Keep answers short and plain. Lead with the figure that answers the question, then the scope.
+      conversationStarters:
+        - How many bereavement cases did we receive this month, and how fast did we respond?
+        - Give me the CareSignal overview for the last 30 days.
+        - How many escalated tickets are waiting for review, and which is the oldest?
+        - What is the dismiss rate this quarter?
+      actions:
+        - get-overview
+        - get-category-stats
+        - get-review-backlog
+  # The agent's actions (issue #42). Each runs as the person asking Rovo
+  # (`asUser()`), like the gadget, so it only counts tickets they can browse.
+  # `actionVerb: GET`, because they only read. Every input is optional
+  # (`required: false`) and checked in src/rovo/insights.js: a missing
+  # category or a bad key, period or category gets a plain error message.
+  # The Forge docs do not say whether a function learns which action called
+  # it, so each action has its own function entry (all in src/rovo/).
+  action:
+    - key: get-overview
+      name: Get CareSignal overview
+      function: rovo-overview
+      actionVerb: GET
+      description: CareSignal figures for a period and, optionally, one project. Flagged, escalated and crisis ticket counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate. Counts only, no ticket text.
+      inputs:
+        period:
+          title: Period
+          type: string
+          required: false
+          description: The period, as the user said it, such as "this week", "this month", "last month", "this quarter", or 7, 30 or 90 (days). CareSignal counts the last 7, 30 or 90 days. Leave it out for 30 days.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key, such as ES. Leave it out for every service desk project the user can see.
+    - key: get-category-stats
+      name: Get CareSignal category figures
+      function: rovo-category-stats
+      actionVerb: GET
+      description: For one CareSignal category, the number of flagged tickets and the median time from ticket created to the agent's decision, for a period and, optionally, one project. Counts and durations only.
+      inputs:
+        category:
+          title: Category
+          type: string
+          required: false
+          description: One of medical, bereavement, financial, disability, abuse or scams.
+        period:
+          title: Period
+          type: string
+          required: false
+          description: The period, as the user said it, such as "this week", "this month", "last month", "this quarter", or 7, 30 or 90 (days). CareSignal counts the last 7, 30 or 90 days. Leave it out for 30 days.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key, such as ES. Leave it out for every service desk project the user can see.
+    - key: get-review-backlog
+      name: Get CareSignal review backlog
+      function: rovo-review-backlog
+      actionVerb: GET
+      description: Escalated tickets still waiting for an agent's review (created in the last 12 months), with the oldest one's ticket key and age, optionally for one project. Counts and ticket keys only.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key, such as ES. Leave it out for every service desk project the user can see.
   # Runs detection on every newly created issue. The handler itself skips
   # anything that is not a Jira Service Management (service_desk) project.
   #
@@ -162,6 +274,13 @@ modules:
     # Returns the status lozenge for the jira:issueContext module.
     - key: status-glance
       handler: index.statusHandler
+    # The CareSignal Insights Rovo agent's actions (issue #42).
+    - key: rovo-overview
+      handler: index.overviewAction
+    - key: rovo-category-stats
+      handler: index.categoryStatsAction
+    - key: rovo-review-backlog
+      handler: index.reviewBacklogAction
 resources:
   - key: main
     path: src/frontend/index.jsx

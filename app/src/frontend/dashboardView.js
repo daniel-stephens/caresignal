@@ -9,7 +9,17 @@
 
 // The period choices and the project key rule are shared with the resolver
 // (../shared/dashboard.js), so the two can never disagree.
-import { PERIODS, DEFAULT_PERIOD, WAITING_DAYS, cleanProjectKey, cleanPeriod } from '../shared/dashboard.js';
+// So are the dismiss rate and duration wording, which the Rovo actions
+// (issue #42) use too, so the agent quotes the same figures as the gadget.
+import {
+  PERIODS,
+  DEFAULT_PERIOD,
+  WAITING_DAYS,
+  cleanProjectKey,
+  cleanPeriod,
+  dismissPercent,
+  durationWords,
+} from '../shared/dashboard.js';
 
 export { PERIODS, DEFAULT_PERIOD, WAITING_DAYS };
 
@@ -145,29 +155,15 @@ export const countText = (value) => (Number.isInteger(value) && value >= 0 ? Str
  * when either count is unknown or nothing was decided yet.
  */
 export const dismissRate = (confirmed, dismissed) => {
-  if (!Number.isInteger(confirmed) || !Number.isInteger(dismissed)) return MISSING;
-  const decided = confirmed + dismissed;
-  if (decided <= 0) return MISSING;
-  return `${Math.round((dismissed / decided) * 100)}%`;
+  const percent = dismissPercent(confirmed, dismissed);
+  return percent === null ? MISSING : `${percent}%`;
 };
-
-const HOUR = 60 * 60 * 1000;
-const DAY = 24 * HOUR;
 
 /**
  * A duration as short text: "under 1 hour", "5 hours", "1 day", "12 days".
  * MISSING for a value that is not a number.
  */
-export const durationText = (ms) => {
-  if (!Number.isFinite(ms) || ms < 0) return MISSING;
-  if (ms < HOUR) return 'under 1 hour';
-  if (ms < DAY) {
-    const hours = Math.floor(ms / HOUR);
-    return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
-  }
-  const days = Math.floor(ms / DAY);
-  return `${days} ${days === 1 ? 'day' : 'days'}`;
-};
+export const durationText = (ms) => durationWords(ms) ?? MISSING;
 
 // A Jira issue key, such as "SUP-123". Only these become links.
 const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
