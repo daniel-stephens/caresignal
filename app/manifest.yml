@@ -213,6 +213,91 @@ modules:
           type: string
           required: false
           description: A Jira project key, such as ES. Leave it out for every service desk project the user can see.
+    # The MCP tools (issue #47), listed in the `rovo:mcp` module below. Same
+    # figures as the three actions above, from the same code
+    # (src/rovo/mcp.js wraps src/rovo/insights.js), as the person calling
+    # the tool. They are separate actions so that their descriptions and
+    # inputs can be written for any MCP client's model, not only for the
+    # CareSignal Insights agent, whose actions stay as they are. Read-only
+    # (`actionVerb: GET`); no tool changes a ticket.
+    - key: caresignal_overview
+      name: CareSignal overview
+      function: mcp-overview
+      actionVerb: GET
+      # Action descriptions are at most 255 characters (forge lint); the
+      # inputs below carry the details.
+      description: "Read-only. CareSignal vulnerable-customer figures for service desk tickets created in the last 7, 30 or 90 days: flagged, escalated and crisis counts, flagged per category, review status, dismiss rate. JSON with scope. A failed figure is never 0."
+      inputs:
+        period:
+          title: Period (days)
+          type: integer
+          required: false
+          description: Days back from now, counting tickets by created date. One of 7, 30 or 90. Any other value is refused. Leave it out for 30. A calendar month or quarter is not supported; use 30 or 90.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key, an uppercase letter followed by uppercase letters, digits or underscores, such as ES or SUPPORT. Not a project name or ID. Leave it out for every service desk project the caller can see.
+    - key: caresignal_category_stats
+      name: CareSignal category figures
+      function: mcp-category-stats
+      actionVerb: GET
+      description: "Read-only. For one CareSignal category, service desk tickets created in the last 7, 30 or 90 days: flagged count and median time from created to the agent's Confirm or Dismiss (not first response). JSON with scope. A failed figure is never 0."
+      inputs:
+        category:
+          title: Category
+          type: string
+          required: true
+          description: Exactly one of medical, bereavement, financial, disability, abuse or scams (lowercase key).
+        period:
+          title: Period (days)
+          type: integer
+          required: false
+          description: Days back from now, counting tickets by created date. One of 7, 30 or 90. Any other value is refused. Leave it out for 30. A calendar month or quarter is not supported; use 30 or 90.
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key, an uppercase letter followed by uppercase letters, digits or underscores, such as ES or SUPPORT. Not a project name or ID. Leave it out for every service desk project the caller can see.
+    - key: caresignal_review_backlog
+      name: CareSignal review backlog
+      function: mcp-review-backlog
+      actionVerb: GET
+      description: "Read-only. Escalated CareSignal tickets still waiting for an agent's review, created in the last 12 months (fixed, no period input), and the oldest one's key and age. JSON with scope. A failed figure is never 0."
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: A Jira project key, an uppercase letter followed by uppercase letters, digits or underscores, such as ES or SUPPORT. Not a project name or ID. Leave it out for every service desk project the caller can see.
+  # MCP server (issue #47): exposes the three caresignal_* actions above as
+  # tools to MCP clients, so a team lead can ask from Claude or another
+  # client as well as from Rovo. Module checked in the Forge rovo:mcp
+  # reference and the "Read Jira issues with a Rovo MCP tool" tutorial
+  # (both updated Oct 29, 2026): Preview; at most one per app; `name` at most
+  # 30 characters; `tools` lists action keys. The tools are also offered to
+  # custom agents in Rovo Studio.
+  #
+  # External clients connect to https://mcp.atlassian.com/forge/<app UUID>
+  # with OAuth, after a site admin turns the tools on under Atlassian
+  # Administration > Apps > Sites > (site) > Connected apps. See README.md.
+  #
+  # Who it runs as: the person calling the tool (`asUser()`), never the app.
+  # The docs note a known issue: from a third-party client, asUser() calls
+  # can fail unless the person has a consent entry for this app in their
+  # Atlassian account's Connected apps, and suggest asApp() until it is
+  # fixed. CareSignal does not do that: a team lead allows access once in
+  # Jira instead (see README.md).
+  #
+  # Scopes: none added (read:jira-work, as for the actions). Runs on
+  # Atlassian: Forge functions only, no `endpoint`, no `remote`, no egress.
+  rovo:mcp:
+    - key: caresignal-mcp
+      name: CareSignal Insights
+      tools:
+        - caresignal_overview
+        - caresignal_category_stats
+        - caresignal_review_backlog
   # "My support preferences" (issue #38): the app's only customer-facing UI.
   # Customers tell us, in their own time, how they want to be supported, and
   # can change or delete it at any time. Both modules are UI Kit
@@ -344,6 +429,13 @@ modules:
       handler: index.categoryStatsAction
     - key: rovo-review-backlog
       handler: index.reviewBacklogAction
+    # The CareSignal Insights MCP tools (issue #47).
+    - key: mcp-overview
+      handler: index.overviewTool
+    - key: mcp-category-stats
+      handler: index.categoryStatsTool
+    - key: mcp-review-backlog
+      handler: index.reviewBacklogTool
     # The customer portal resolvers (issue #38); see the portal modules above.
     - key: portal-resolver
       handler: index.portalHandler
