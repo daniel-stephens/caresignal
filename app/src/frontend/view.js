@@ -173,10 +173,12 @@ export const PSR_COPY_HELP =
 /**
  * The PSR suggestions to show, from a panel view: [{ key, need, why, prefix }]
  * where `prefix` is "Summary" for a quote from the ticket summary, or null.
- * Returns [] when there are none (older views have no `psr` at all).
+ * Returns [] when there are none (older views have no `psr` at all), and
+ * when the ticket was dismissed (the resolver already sends none then; this
+ * is a second guard).
  */
 export const psrDisplay = (view) =>
-  (Array.isArray(view && view.psr) ? view.psr : [])
+  (Array.isArray(view && view.psr) && view.status !== 'dismissed' ? view.psr : [])
     .filter((p) => p && typeof p.need === 'string' && p.need)
     .map((p, i) => ({
       key: `${p.id || 'psr'}-${i}`,

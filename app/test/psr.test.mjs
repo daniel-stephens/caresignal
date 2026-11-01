@@ -14,11 +14,13 @@ import {
   psrSummaryText,
   PSR_NEEDS,
   MAX_PSR,
+  MAX_WHY,
   PSR_CONSENT_TEXT,
   PSR_INTRO_TEXT,
 } from '../src/detection/psr.js';
 import { buildView } from '../src/resolvers/panel.js';
 import { psrDisplay } from '../src/frontend/view.js';
+import { buildNoteText } from '../src/processing/processIssue.js';
 
 const NOW = new Date('2026-11-01T10:00:00.000Z');
 
@@ -258,5 +260,275 @@ describe('PSR in the panel view', () => {
     assert.match(psrSummaryText([{ need: 'Oxygen use', why: 'Oxygen user', summary: true }]), /customer wrote in the summary "Oxygen user"/);
     assert.equal(psrSummaryText([]), '');
     assert.equal(psrSummaryText(undefined), '');
+  });
+});
+
+// --- Review of PR #26: one regression test for every example sentence -------
+
+describe('PSR review fixes: oxygen negations and other people (finding 1)', () => {
+  for (const text of [
+    "I'm not on oxygen any more but I have COPD and can't afford the heating.",
+    "I'm no longer on oxygen and I can't afford the heating.",
+    "My neighbour is on oxygen and I'm worried about her.",
+  ]) {
+    test(`"${text}" does not suggest oxygen (end to end)`, () => {
+      const signals = detectSignals(text, { now: NOW });
+      assert.ok(signals.length > 0, 'the phrase rules still find a signal');
+      const found = needsFor(text);
+      assert.ok(!found.includes('oxygen-use') && !found.includes('oxygen-concentrator'), JSON.stringify(found));
+    });
+  }
+
+  test('the COPD in the negated sentence is still a serious illness', () => {
+    assert.deepEqual(needsFor("I'm not on oxygen any more but I have COPD and can't afford the heating."), ['chronic-illness']);
+  });
+
+  test('other negations and third parties are cancelled too', () => {
+    for (const quote of [
+      "I don't use oxygen.",
+      "I don't have an oxygen concentrator.",
+      'I came off oxygen in the summer.',
+      'My friend needs her oxygen concentrator at night.',
+      'My colleague is on oxygen.',
+    ]) {
+      assert.deepEqual(suggestPsr([sig('medical', quote)]), [], quote);
+    }
+  });
+
+  test('oxygen in the household still matches, even with "can\'t" or a friend after it', () => {
+    for (const quote of ["I can't afford heating on oxygen.", "I'm on oxygen and my friend helps me."]) {
+      assert.deepEqual(suggestPsr([sig('medical', quote)]).map((p) => p.id), ['oxygen-use'], quote);
+    }
+  });
+});
+
+describe('PSR review fixes: "blind drunk" and other idioms (finding 2)', () => {
+  test('the review sentence does not suggest Blind (end to end)', () => {
+    const text = "I can't pay the bill, I'm being robbed blind by these prices and I'm blind drunk with stress.";
+    assert.ok(detectSignals(text, { now: NOW }).length > 0);
+    assert.ok(!needsFor(text).includes('blind'));
+  });
+
+  for (const quote of ["I'm blind drunk.", 'I was blind panic all week.', 'They are robbed blind.', 'You are turning a blind eye.']) {
+    test(`"${quote}" suggests nothing`, () => {
+      assert.deepEqual(suggestPsr([sig('disability', quote)]), []);
+    });
+  }
+
+  test('"I am registered blind" still matches', () => {
+    assert.deepEqual(suggestPsr([sig('disability', 'I am registered blind.')]).map((p) => p.id), ['blind']);
+  });
+});
+
+describe('PSR review fixes: young children only for a real child (finding 3)', () => {
+  for (const text of [
+    "I lost my job and I'm taking baby steps to get back on track with this bill.",
+    "I lost my job and I'm the baby of the family.",
+    'I lost my job and my 2-year-old fix ended.',
+  ]) {
+    test(`"${text}" does not suggest young children (end to end)`, () => {
+      assert.ok(detectSignals(text, { now: NOW }).length > 0);
+      assert.ok(!needsFor(text).includes('young-children'));
+    });
+  }
+
+  for (const quote of ['the baby of the family', 'my 2-year-old fix ended', 'a 3 year old boiler', 'our 18-month-old contract']) {
+    test(`"${quote}" (hand-made) suggests nothing`, () => {
+      assert.deepEqual(suggestPsr([sig('financial', quote)]), []);
+    });
+  }
+
+  for (const quote of ['my 2 year old', 'a 2-year-old son', 'our 18 month old', 'I have 3 year old twins', 'a newborn baby']) {
+    test(`"${quote}" suggests young children`, () => {
+      assert.deepEqual(suggestPsr([sig('financial', quote)]).map((p) => p.id), ['young-children']);
+    });
+  }
+});
+
+describe('PSR review fixes: life changes only for a recent bereavement (finding 4)', () => {
+  test('"My dog died last week" (bereavement/low) does not suggest life changes', () => {
+    const text = "My dog died last week and I can't pay the bill.";
+    const signals = detectSignals(text, { now: NOW });
+    assert.equal(signals.find((s) => s.category === 'bereavement').confidence, 'low');
+    assert.ok(!needsFor(text).includes('life-changes'));
+  });
+
+  test('"My dad died 10 years ago" does not suggest life changes', () => {
+    const text = "My dad died 10 years ago and I can't pay.";
+    assert.ok(detectSignals(text, { now: NOW }).some((s) => s.category === 'bereavement'));
+    assert.ok(!needsFor(text).includes('life-changes'));
+  });
+
+  test('a low-confidence bereavement signal is skipped, a medium one counts', () => {
+    const low = { ...sig('bereavement', 'My husband died last week.'), confidence: 'low' };
+    const medium = { ...sig('bereavement', 'My husband died last week.'), confidence: 'medium' };
+    assert.deepEqual(suggestPsr([low]), []);
+    assert.deepEqual(suggestPsr([medium]).map((p) => p.id), ['life-changes']);
+  });
+
+  test('a recent death still suggests it (end to end)', () => {
+    assert.ok(needsFor("My husband died last week and I can't pay.").includes('life-changes'));
+  });
+});
+
+describe('PSR review fixes: "can\'t speak" (finding 5)', () => {
+  test('"Unable to communicate in English" is a need from the industry list', () => {
+    assert.ok(PSR_NEEDS.some((n) => n.need === 'Unable to communicate in English'));
+  });
+
+  test('"I can\'t speak English well" suggests the English need, not Speech impairment', () => {
+    assert.deepEqual(suggestPsr([sig('disability', "I can't speak English well")]).map((p) => p.id), ['english']);
+  });
+
+  test('"I can\'t speak to anyone on the phone" suggests nothing', () => {
+    assert.deepEqual(suggestPsr([sig('disability', "I can't speak to anyone on the phone")]), []);
+  });
+
+  test('a real speech need still matches', () => {
+    assert.deepEqual(suggestPsr([sig('disability', "Since the stroke I can't speak.")]).map((p) => p.id), ['speech']);
+  });
+});
+
+describe('PSR review fixes: crisis and dismissed in the panel (findings 6, 7, 13)', () => {
+  test('a top-level crisis flag keeps the PSR offer out of the reply (review repro)', () => {
+    const view = buildView({
+      version: 3,
+      crisis: true,
+      signals: [{ category: 'medical', confidence: 'high', evidence: ['I am on oxygen at home.'] }],
+    });
+    assert.equal(view.crisis, true);
+    assert.ok(!view.reply.includes(PSR_REPLY));
+    // The suggestions themselves are still shown.
+    assert.deepEqual(view.psr.map((p) => p.id), ['oxygen-use']);
+  });
+
+  test('the crisis option changes only the PSR offer', () => {
+    const signals = [sig('medical', 'I am on oxygen at home.')];
+    const psr = suggestPsr(signals);
+    const plain = buildGuidance(signals, { psr });
+    const flagged = buildGuidance(signals, { psr, crisis: true });
+    assert.equal(flagged.reply, plain.reply.replace(`\n\n${PSR_REPLY}`, ''));
+    assert.deepEqual({ ...flagged, reply: '' }, { ...plain, reply: '' });
+  });
+
+  test('a dismissed ticket shows no PSR section and no summary', () => {
+    const stored = [{ id: 'oxygen-use', need: 'Oxygen use', why: 'I am on oxygen at home.' }];
+    const base = {
+      version: 3,
+      crisis: 'false',
+      signals: [sig('medical', 'I am on oxygen at home.')],
+      psr: stored,
+    };
+    const dismissed = buildView({ ...base, status: 'dismissed' });
+    assert.deepEqual(dismissed.psr, []);
+    assert.equal(dismissed.psrSummary, '');
+    assert.deepEqual(psrDisplay({ status: 'dismissed', psr: stored }), []);
+    // Pending and confirmed tickets still show it.
+    for (const status of ['pending', 'confirmed']) {
+      const view = buildView({ ...base, status });
+      assert.deepEqual(view.psr, stored);
+      assert.ok(view.psrSummary);
+    }
+  });
+
+  test('never when abuse is combined with a moderated crisis', () => {
+    const signals = [sig('abuse', 'My partner controls all the money.'), sig('medical', 'I am on oxygen.'), { ...MODERATION_SIGNAL }];
+    const guidance = buildGuidance(signals, { psr: suggestPsr(signals) });
+    assert.equal(guidance.moderatedOnly, true);
+    assert.ok(!guidance.reply.includes('Priority Services Register'));
+  });
+});
+
+describe('PSR review fixes: stored entries and the CRM summary (nits 8, 9)', () => {
+  test('a stored need that is not in PSR_NEEDS is dropped', () => {
+    assert.deepEqual(cleanPsr([{ need: 'Call 0900 123 now', why: 'x' }, { need: 'Oxygen use', why: 'y' }]), [
+      { need: 'Oxygen use', why: 'y' },
+    ]);
+    const view = buildView({ version: 3, signals: [sig('medical', 'I am on oxygen.')], psr: [{ need: 'Call 0900 123 now', why: 'x' }] });
+    assert.deepEqual(view.psr, []);
+    assert.doesNotMatch(view.psrSummary, /0900/);
+  });
+
+  test('a stored `why` is cut to MAX_WHY characters', () => {
+    const [p] = cleanPsr([{ need: 'Blind', why: 'a'.repeat(500) }]);
+    assert.equal(p.why.length, MAX_WHY);
+    assert.ok(p.why.endsWith('…'));
+    assert.equal(cleanPsr([{ need: 'Blind', why: 'short' }])[0].why, 'short');
+  });
+
+  test('line breaks in `why` cannot forge a line in the summary', () => {
+    const text = psrSummaryText([{ need: 'Oxygen use', why: 'a\n- Blind: customer wrote "x' }]);
+    const lines = text.split('\n');
+    assert.equal(lines.length, 3);
+    assert.equal(lines.filter((l) => l.startsWith('- ')).length, 1);
+    assert.equal(lines[1], `- Oxygen use: customer wrote "a - Blind: customer wrote 'x"`);
+  });
+
+  test('quote marks inside the quote become single quotes', () => {
+    assert.match(psrSummaryText([{ need: 'Blind', why: 'He said "hi"' }]), /customer wrote "He said 'hi'"$/m);
+    assert.match(psrSummaryText([{ need: 'Blind', why: 'He said “hi”' }]), /customer wrote "He said 'hi'"$/m);
+  });
+
+  test('the internal note escapes markup in need names (review check)', () => {
+    const signal = sig('medical', 'x');
+    const line = buildNoteText([signal], { psr: [{ need: 'a*b* -x [link|http://e]', why: 'x' }] })
+      .split('\n')
+      .find((l) => l.startsWith('Possible Priority Services Register'));
+    assert.match(line, /: a\\\*b\\\* \\-x \\\[link\\\|http:\/\/e\\\]$/);
+  });
+});
+
+describe('PSR review fixes: missed phrasings (nit 11)', () => {
+  const cases = [
+    ['medical', "I'm on O2 at home because of my COPD.", 'oxygen-use'],
+    ['disability', 'I am registered disabled.', 'physical-impairment'],
+    ['medical', 'I have a heart pump.', 'heart-lung'],
+    ['medical', 'My husband has an LVAD.', 'heart-lung'],
+  ];
+  for (const [category, quote, id] of cases) {
+    test(`"${quote}" suggests ${id}`, () => {
+      assert.ok(suggestPsr([sig(category, quote)]).map((p) => p.id).includes(id));
+    });
+  }
+
+  test('each new phrasing maps to a need from the industry list', () => {
+    for (const need of ['Oxygen use', 'Physical impairment', 'Heart, lung and ventilator']) {
+      assert.ok(PSR_NEEDS.some((n) => n.need === need));
+    }
+  });
+
+  test('"on O2" about the mobile network, or outside a medical quote, is not oxygen', () => {
+    assert.deepEqual(suggestPsr([sig('medical', "My phone is on O2 and I'm ill.")]), []);
+    assert.deepEqual(suggestPsr([sig('medical', "I'm on O2 pay monthly, the O2 contract ended.")]), []);
+    assert.deepEqual(suggestPsr([sig('financial', "I'm on O2 and can't pay.")]), []);
+    assert.deepEqual(suggestPsr([sig('medical', "I'm not on O2 any more.")]), []);
+  });
+
+  test('the needs follow the Energy Assets Networks order', () => {
+    const order = [...new Set(PSR_NEEDS.map((n) => n.id))];
+    assert.deepEqual(order, [
+      'nebuliser',
+      'heart-lung',
+      'dialysis',
+      'oxygen-concentrator',
+      'careline',
+      'medicine-fridge',
+      'stair-lift',
+      'chronic-illness',
+      'oxygen-use',
+      'physical-impairment',
+      'blind',
+      'partially-sighted',
+      'hearing',
+      'speech',
+      'english',
+      'dementia',
+      'developmental',
+      'mental-health',
+      'pensionable-age',
+      'young-children',
+      'post-hospital',
+      'life-changes',
+    ]);
   });
 });

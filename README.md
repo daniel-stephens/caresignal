@@ -39,7 +39,7 @@ Verified on caresignal-dev on 2026-11-01. Test ticket ES-1 (bereavement, medical
 
 ## Priority Services Register suggestions
 
-When the evidence quotes match a Priority Services Register (PSR) need (for example "on oxygen" suggests **Oxygen use**, "my partner died" suggests **Temporary – Life changes**), the panel lists the suggested needs, each with its quote. It also gives a summary the agent can copy into their CRM and a reminder that registration needs the customer's consent. The suggested reply gets one sentence offering the register, but never in a crisis reply or when abuse was found. The internal note gets one line naming the needs. The suggestions are stored in the `psr` field of the `caresignal` property.
+When the evidence quotes match a Priority Services Register (PSR) need (for example "on oxygen" suggests **Oxygen use**, "my partner died" suggests **Temporary – Life changes**), the panel lists the suggested needs, each with its quote. It also gives a summary the agent can copy into their CRM and a reminder that registration needs the customer's consent. The suggested reply gets one sentence offering the register, but never in a crisis reply or when abuse was found. The internal note gets one line naming the needs. Once an agent dismisses the signals, the PSR section is hidden. The suggestions are stored in the `psr` field of the `caresignal` property.
 
 Matching is deterministic (keyword patterns in `app/src/detection/psr.js`, no LLM call). CareSignal never registers anyone. Needs are shown by description only. Industry code numbers are left out because we could not confirm them from two published sources that agree.
 

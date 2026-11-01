@@ -238,8 +238,15 @@ export const buildView = (property, { state } = {}) => {
   // (the matching is deterministic, so this gives what processIssue would
   // have stored).
   const psr = cleanPsr(property.psr) ?? suggestPsr(signals);
-  const guidance = buildGuidance(signals, { psr });
+  // The stored top-level crisis flag is authoritative for the banner below,
+  // so it also keeps the PSR offer out of the reply (see buildGuidance).
+  const guidance = buildGuidance(signals, { psr, crisis: isTrue(property.crisis) });
   const crisis = isTrue(property.crisis) || guidance.crisis;
+  // Once an agent dismisses the signals, every PSR suggestion built from them
+  // is unsupported, and "Copy PSR summary" would hand them a health or
+  // disability label to paste into the CRM. So a dismissed ticket shows no
+  // PSR section. (Next steps and the reply are draft wording and stay.)
+  const showPsr = property.status !== 'dismissed';
   return {
     state: STATE.SIGNALS,
     status: DECIDED_STATUSES.includes(property.status) ? property.status : 'pending',
@@ -256,9 +263,9 @@ export const buildView = (property, { state } = {}) => {
     nextSteps: guidance.nextSteps,
     reply: guidance.reply,
     // [{ need, why, summary? }] and the text for "Copy PSR summary" ('' when
-    // there are no suggestions).
-    psr,
-    psrSummary: psrSummaryText(psr),
+    // there are no suggestions, and both empty once the ticket is dismissed).
+    psr: showPsr ? psr : [],
+    psrSummary: showPsr ? psrSummaryText(psr) : '',
     detectedAt: property.detectedAt || null,
     decidedBy: property.decidedBy || null,
     decidedAt: property.decidedAt || null,

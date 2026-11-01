@@ -199,9 +199,13 @@ const isConfident = (s) => s.confidence !== 'low';
  * When there is at least one, STEP_PSR is added to the next steps (if it is
  * not there already), and PSR_REPLY is added as the last paragraph of the
  * reply. PSR_REPLY is never added when any signal has the crisis flag
- * (including a blocked AI check) or when abuse was found.
+ * (including a blocked AI check), when abuse was found, or when the caller
+ * passes `crisis: true`. The panel passes the stored top-level crisis flag
+ * that way, because it shows the crisis banner when either flag is set, so
+ * the PSR offer must never sit under that banner. `crisis` changes nothing
+ * else in the guidance.
  */
-export const buildGuidance = (signals, { customerName, psr } = {}) => {
+export const buildGuidance = (signals, { customerName, psr, crisis: crisisFlag = false } = {}) => {
   // Accept signal objects or plain category keys; ignore unknown categories
   // and anything that is not a list.
   const all = (Array.isArray(signals) ? signals : [])
@@ -230,7 +234,7 @@ export const buildGuidance = (signals, { customerName, psr } = {}) => {
 
   const category = confident[0] || found[0] || null;
   const body = realCrisis && category !== 'abuse' ? CRISIS_REPLY : category && GUIDANCE[category].reply;
-  const offerPsr = hasPsr && !crisis && !found.includes('abuse');
+  const offerPsr = hasPsr && !crisis && crisisFlag !== true && !found.includes('abuse');
   const reply = category ? `${greeting(customerName)}\n\n${body}${offerPsr ? `\n\n${PSR_REPLY}` : ''}` : '';
   return { category, crisis, moderatedOnly, crisisStep, nextSteps, reply };
 };
