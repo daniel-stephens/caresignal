@@ -6,8 +6,14 @@
 // request's reporter. So a request participant who opens someone else's
 // request sees their own state, and no one ever learns what another person
 // shared.
-//   - Nothing saved: "Need anything to make this easier? You can tell us
-//     your support preferences." and a link to the Profile page.
+//   - Nothing saved: "You can tell us how you would like us to support
+//     you." and a link, "Tell us your support preferences", to the Profile
+//     page.
+//   - It shows on every request, resolved ones included. Hiding it on
+//     resolved or closed requests would mean reading the request's status,
+//     which needs a Jira Service Management read scope; the app keeps
+//     `storage:app` as its only new scope (issue #38), so the wording is kept
+//     gentle enough to sit on any request instead.
 //   - Something saved: "Your support preferences are saved." and "Change
 //     them".
 //   - While loading, or if the call fails: nothing, so the request page is

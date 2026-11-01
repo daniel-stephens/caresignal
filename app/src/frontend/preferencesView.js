@@ -12,10 +12,16 @@
 //   - Warm, not gushing. No emojis.
 //   - The customer is in control: it is optional, and they can change or
 //     remove it at any time.
-// The customer's own choices are shown in the first person ("Please don't
+//   - GOV.UK style: no contractions in customer copy ("do not", not
+//     "don't"; "I would", not "I'd"). The tests check for them.
+//   - Honest about who sees it: the record is keyed by the person's account,
+//     so it shows on every request they raise on this site, to the people
+//     who answer those requests. Hence "Only the people who answer your
+//     requests can see this", never "only our support team".
+// The customer's own choices are shown in the first person ("Please do not
 // phone me"), because they are the customer's words.
 
-import { CONTACT_OPTIONS, FORMAT_OPTIONS, LIMITS, PREFERENCE_ERROR, readRecord } from '../shared/preferences.js';
+import { CONTACT_OPTIONS, FORMAT_OPTIONS, LIMITS, PREFERENCE_ERROR, readRecord, showRegisterOffer } from '../shared/preferences.js';
 
 // ---------------------------------------------------------------------------
 // The profile panel: first visit (nothing saved yet)
@@ -25,23 +31,27 @@ export const INTRO_TEXT = [
   'You can tell us how you would like us to help you. Then you will not have to tell us again each time you get in touch.',
   'Everything here is optional. Share as much or as little as you like. You can change it or remove it at any time.',
 ];
-export const PRIVATE_TEXT = 'Only our support team can see this.';
+export const PRIVATE_TEXT = 'Only the people who answer your requests can see this.';
 export const START_BUTTON = 'Tell us your preferences';
 
 // ---------------------------------------------------------------------------
 // The form
 
-export const FORM_TITLE = 'Your support preferences';
-export const FORM_DESCRIPTION = 'Everything is optional. Leave anything you do not need.';
+// No form title: the module title ("My support preferences") already heads
+// the panel, so the form starts with this line only.
+export const FORM_DESCRIPTION = 'Everything is optional. Skip anything that does not apply to you.';
 
 export const CONTACT_TITLE = 'How should we contact you?';
 export const CONTACT_WHY = 'So we can contact you in the way that works for you. Tick any that suit you.';
-export const NO_PHONE_LABEL = "Please don't phone me";
+export const NO_PHONE_LABEL = 'Please do not phone me';
 
 export const FORMAT_TITLE = 'Would another format help?';
 export const FORMAT_WHY = 'So you can read and understand what we send you.';
+// The checkbox is the source of truth (../shared/preferences.js), so the
+// hints say the text is only kept with its box ticked.
+const LANGUAGE_OPTION = FORMAT_OPTIONS.find((o) => o.value === 'other-language').form;
 export const LANGUAGE_LABEL = 'Which language?';
-export const LANGUAGE_HELP = 'For example, Welsh or Polish.';
+export const LANGUAGE_HELP = `For example, Welsh or Polish. We only keep this if you tick "${LANGUAGE_OPTION}".`;
 
 export const TIME_TITLE = 'Time to talk things through';
 export const TIME_WHY = 'So we can go at a pace that suits you.';
@@ -53,16 +63,20 @@ export const HAS_HELPER_LABEL = 'Someone helps me manage my account';
 export const HELPER_NAME_LABEL = 'Their name';
 export const HELPER_RELATIONSHIP_LABEL = 'How they know you';
 export const HELPER_RELATIONSHIP_HELP = 'For example, my daughter or my carer.';
+export const HELPER_KEEP_TEXT = `We only keep their details if you tick "${HAS_HELPER_LABEL}".`;
+export const HELPER_CONSENT_TEXT = 'Only add someone if they are happy for you to tell us about them.';
 export const HELPER_PERMISSION_TEXT =
   'Telling us their name does not give them access to your account. We will still need your permission before we talk to them.';
 
+// Shown only when showRegisterOffer() says so (../shared/preferences.js;
+// TODO(#37): it will follow the admin industry preset).
 export const PSR_TITLE = 'Free extra support';
 export const PSR_WHY =
-  'The Priority Services Register is a free service. It can give you extra help, for example during a power cut.';
-export const PSR_LABEL = "I'd like to hear about the Priority Services Register";
+  'Energy and water companies keep a free list of people who may need extra help, for example during a power cut. It is called the Priority Services Register.';
+export const PSR_LABEL = 'I would like to hear about the Priority Services Register';
 
-export const NOTES_LABEL = "Anything else you'd like us to know";
-export const NOTES_HELP = `Only our support team can see this. Up to ${LIMITS.notes} characters.`;
+export const NOTES_LABEL = 'Anything else you would like us to know';
+export const NOTES_HELP = `Only tell us what you are happy to share. ${PRIVATE_TEXT} Up to ${LIMITS.notes} characters.`;
 
 export const SAVE_BUTTON = 'Save my preferences';
 export const CANCEL_BUTTON = 'Cancel';
@@ -85,12 +99,26 @@ export const CONFIRM_YES = 'Yes, remove them';
 export const CONFIRM_NO = 'Keep them';
 
 export const REMOVED_TITLE = 'Your preferences have been removed';
-export const REMOVED_TEXT = 'We have deleted what you told us. You can add your preferences again whenever you like.';
+// "on this page": an agent may have copied a detail into a request, and that
+// copy is not ours to delete.
+export const REMOVED_TEXT = 'We have deleted what you told us on this page. You can add your preferences again whenever you like.';
 // Saving a form with nothing chosen removes the old record (see
-// ../resolvers/preferences.js).
+// ../resolvers/preferences.js). The form knows whether there was one, so it
+// says exactly what happened (see clearedNoticeFor below).
+export const CLEARED_HAD_TITLE = 'Your preferences have been removed';
+export const CLEARED_HAD_TEXT =
+  'You unticked everything, so we deleted what you told us before. You can add your preferences again at any time.';
 export const CLEARED_TITLE = 'Nothing saved';
-export const CLEARED_TEXT =
-  'You did not choose anything, so there is nothing to keep. If you had preferences before, we have removed them.';
+export const CLEARED_TEXT = 'You did not choose anything. That is fine. You can come back at any time.';
+
+/**
+ * The notice after saving a form with nothing chosen. `hadRecord` is true
+ * when the customer had saved preferences before (so they were just deleted).
+ */
+export const clearedNoticeFor = (hadRecord) =>
+  hadRecord
+    ? { appearance: 'information', title: CLEARED_HAD_TITLE, text: CLEARED_HAD_TEXT }
+    : { appearance: 'information', title: CLEARED_TITLE, text: CLEARED_TEXT };
 
 // ---------------------------------------------------------------------------
 // Problems
@@ -104,19 +132,35 @@ export const SAVE_ERROR_TEXT = 'Something went wrong on our side. Your answers a
 export const REMOVE_ERROR_TITLE = 'We could not remove your preferences';
 export const REMOVE_ERROR_TEXT = 'Something went wrong on our side. Nothing has changed. Please try again.';
 export const SIGNED_OUT_TEXT = 'Please log in to see your support preferences.';
-export const PHONE_CONFLICT_TEXT = `You ticked "Phone call" and "${NO_PHONE_LABEL}". Please untick one of them.`;
+const PHONE_OPTION = CONTACT_OPTIONS.find((o) => o.value === 'phone').form;
+export const PHONE_CONFLICT_TEXT = `You ticked "${PHONE_OPTION}" and "${NO_PHONE_LABEL}". Please untick one of them.`;
 export const tooLongText = (limit) => `Please keep this to ${limit} characters or fewer.`;
+
+// A field error sits next to its field, but the customer has just pressed
+// Save at the bottom of a long form (and UI Kit's Checkbox has no
+// aria-describedby, so a screen reader may not announce the field error).
+// So every field error also gets this summary above the buttons.
+export const CHECK_ANSWER_TITLE = 'Please check one answer';
+export const PHONE_CONFLICT_SUMMARY = `You ticked "${PHONE_OPTION}" and "${NO_PHONE_LABEL}". Untick one of them, then save again.`;
+export const TOO_LONG_SUMMARY = 'One of your answers is too long. Shorten it, then save again.';
 
 /**
  * What to say about a failed save, and which field it belongs to (so the
  * form can show it next to that field). `field` is null for a general
- * problem, shown above the Save button.
+ * problem, shown above the Save button. A field problem also has a
+ * `summary` ({ title, text }), shown above the Save button as well.
  */
 export const saveErrorFor = (result) => {
   const error = (result && result.error) || {};
-  if (error.code === PREFERENCE_ERROR.PHONE_CONFLICT) return { field: 'noPhone', text: PHONE_CONFLICT_TEXT };
+  if (error.code === PREFERENCE_ERROR.PHONE_CONFLICT) {
+    return { field: 'noPhone', text: PHONE_CONFLICT_TEXT, summary: { title: CHECK_ANSWER_TITLE, text: PHONE_CONFLICT_SUMMARY } };
+  }
   if (error.code === PREFERENCE_ERROR.TOO_LONG && LIMITS[error.field]) {
-    return { field: error.field, text: tooLongText(LIMITS[error.field]) };
+    return {
+      field: error.field,
+      text: tooLongText(LIMITS[error.field]),
+      summary: { title: CHECK_ANSWER_TITLE, text: TOO_LONG_SUMMARY },
+    };
   }
   if (error.code === 'not-signed-in') return { field: null, title: SAVE_ERROR_TITLE, text: SIGNED_OUT_TEXT };
   return { field: null, title: SAVE_ERROR_TITLE, text: SAVE_ERROR_TEXT };
@@ -125,9 +169,11 @@ export const saveErrorFor = (result) => {
 // ---------------------------------------------------------------------------
 // The small panel on each portal request
 
-// Shown when nothing is saved yet. The wording is from issue #38.
-export const NUDGE_TEXT = 'Need anything to make this easier? You can tell us your support preferences.';
-export const NUDGE_LINK = 'Set my support preferences';
+// Shown when nothing is saved yet. Softer than the issue's first draft
+// ("Need anything to make this easier?"), which could read as "this seems
+// hard for you" on every request.
+export const NUDGE_TEXT = 'You can tell us how you would like us to support you.';
+export const NUDGE_LINK = 'Tell us your support preferences';
 // Shown when something is saved.
 export const NUDGE_SAVED_TEXT = 'Your support preferences are saved.';
 export const NUDGE_SAVED_LINK = 'Change them';
@@ -161,7 +207,7 @@ const labelsFor = (values, options, side) =>
  * title and plain-text lines, in the same order as the form. Groups with
  * nothing chosen are left out. Returns null when nothing is saved.
  */
-export const customerSummary = (record, locale) => {
+export const customerSummary = (record, locale, settings) => {
   const saved = readRecord(record);
   if (!saved) return null;
   const groups = [];
@@ -189,7 +235,8 @@ export const customerSummary = (record, locale) => {
     groups.push({ key: 'helper', title: 'Someone who helps me', lines: [line] });
   }
 
-  if (saved.psrInfo) groups.push({ key: 'psr', title: 'Free extra support', lines: [PSR_LABEL] });
+  // Only while the form offers it (TODO(#37): the admin preset decides).
+  if (saved.psrInfo && showRegisterOffer(settings)) groups.push({ key: 'psr', title: 'Free extra support', lines: [PSR_LABEL] });
 
   if (saved.notes) groups.push({ key: 'notes', title: 'Anything else', lines: [saved.notes] });
 
@@ -219,7 +266,7 @@ export const agentPreferencesDisplay = (result, locale) => {
 
   const contact = labelsFor(saved.contact, CONTACT_OPTIONS, 'agent');
   if (contact.length) items.push({ key: 'contact', label: 'Contact by', text: contact.join(', ') });
-  if (saved.noPhone) items.push({ key: 'no-phone', label: 'Please do not phone', text: 'The customer asked not to be phoned.' });
+  if (saved.noPhone) items.push({ key: 'no-phone', label: 'Do not phone', text: 'The customer asked us not to phone them.' });
 
   if (saved.formats.length) {
     const formats = labelsFor(saved.formats, FORMAT_OPTIONS, 'agent').map((label) =>

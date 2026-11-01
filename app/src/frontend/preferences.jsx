@@ -4,9 +4,15 @@
 //
 // What the customer sees, in order:
 //   1. First visit: a short, calm introduction (why we ask, that it is
-//      optional and private to our support team) and one button.
+//      optional, and that only the people who answer their requests can
+//      see it) and one button.
 //   2. The form: six small groups, each saying why we ask. Nothing is
-//      ticked to begin with; everything can be skipped.
+//      ticked to begin with; everything can be skipped. Each checkbox label
+//      makes sense on its own ("Contact me by email"), because UI Kit cannot
+//      wrap a group of checkboxes in a fieldset with a legend. The checkbox is
+//      the source of truth: text typed next to an unticked box is not kept.
+//      The Priority Services Register group shows only when
+//      showRegisterOffer() says so (TODO(#37): admin industry preset).
 //   3. Once saved: a plain summary of what they told us, with "Change" and
 //      "Remove my preferences". Removing asks once more, inline (no browser
 //      dialog), then deletes the record for good.
@@ -47,13 +53,12 @@ import ForgeReconciler, {
   useForm,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { CONTACT_OPTIONS, FORMAT_OPTIONS, LIMITS, fieldsFromForm, formDefaults } from '../shared/preferences.js';
+import { CONTACT_OPTIONS, FORMAT_OPTIONS, LIMITS, fieldsFromForm, formDefaults, showRegisterOffer } from '../shared/preferences.js';
 import {
   INTRO_TITLE,
   INTRO_TEXT,
   PRIVATE_TEXT,
   START_BUTTON,
-  FORM_TITLE,
   FORM_DESCRIPTION,
   CONTACT_TITLE,
   CONTACT_WHY,
@@ -71,6 +76,8 @@ import {
   HELPER_NAME_LABEL,
   HELPER_RELATIONSHIP_LABEL,
   HELPER_RELATIONSHIP_HELP,
+  HELPER_KEEP_TEXT,
+  HELPER_CONSENT_TEXT,
   HELPER_PERMISSION_TEXT,
   PSR_TITLE,
   PSR_WHY,
@@ -90,8 +97,6 @@ import {
   CONFIRM_NO,
   REMOVED_TITLE,
   REMOVED_TEXT,
-  CLEARED_TITLE,
-  CLEARED_TEXT,
   LOADING_LABEL,
   LOAD_ERROR_TITLE,
   LOAD_ERROR_TEXT,
@@ -100,6 +105,7 @@ import {
   REMOVE_ERROR_TEXT,
   SIGNED_OUT_TEXT,
   saveErrorFor,
+  clearedNoticeFor,
   customerSummary,
 } from './preferencesView.js';
 
@@ -159,16 +165,23 @@ const PreferencesForm = ({ record, onSaved, onCancel }) => {
     else setProblem(saveErrorFor(result));
   };
 
-  const general = problem && !problem.field ? problem : null;
+  // Shown above the buttons: a general problem, or the summary of a field
+  // problem (the customer has just pressed Save at the bottom of the form,
+  // far from the field, and a screen reader may not announce the field's own
+  // error).
+  const general = problem ? (problem.field ? problem.summary || null : problem) : null;
+  // TODO(#37): pass the admin settings once they exist.
+  const registerOffer = showRegisterOffer();
 
   return (
     <Form onSubmit={handleSubmit(save)}>
-      <FormHeader title={FORM_TITLE} description={FORM_DESCRIPTION} />
+      {/* No title: the module title, "My support preferences", heads the panel. */}
+      <FormHeader description={FORM_DESCRIPTION} />
 
       <FormSection title={CONTACT_TITLE} description={CONTACT_WHY}>
         <Stack space="space.050">
           {CONTACT_OPTIONS.map((option) => (
-            <Checkbox key={option.value} {...register(`contact_${option.value}`)} label={option.customer} />
+            <Checkbox key={option.value} {...register(`contact_${option.value}`)} label={option.form} />
           ))}
           <Checkbox {...register('noPhone')} label={NO_PHONE_LABEL} isInvalid={Boolean(fieldError('noPhone'))} />
           {fieldError('noPhone') ? <ErrorMessage>{fieldError('noPhone')}</ErrorMessage> : null}
@@ -179,7 +192,7 @@ const PreferencesForm = ({ record, onSaved, onCancel }) => {
         <Stack space="space.100">
           <Stack space="space.050">
             {FORMAT_OPTIONS.map((option) => (
-              <Checkbox key={option.value} {...register(`format_${option.value}`)} label={option.customer} />
+              <Checkbox key={option.value} {...register(`format_${option.value}`)} label={option.form} />
             ))}
           </Stack>
           <TextInput
@@ -216,14 +229,22 @@ const PreferencesForm = ({ record, onSaved, onCancel }) => {
             error={fieldError('helperRelationship')}
           />
           <Text size="small" color="color.text.subtle">
+            {HELPER_KEEP_TEXT}
+          </Text>
+          <Text size="small" color="color.text.subtle">
+            {HELPER_CONSENT_TEXT}
+          </Text>
+          <Text size="small" color="color.text.subtle">
             {HELPER_PERMISSION_TEXT}
           </Text>
         </Stack>
       </FormSection>
 
-      <FormSection title={PSR_TITLE} description={PSR_WHY}>
-        <Checkbox {...register('psrInfo')} label={PSR_LABEL} />
-      </FormSection>
+      {registerOffer ? (
+        <FormSection title={PSR_TITLE} description={PSR_WHY}>
+          <Checkbox {...register('psrInfo')} label={PSR_LABEL} />
+        </FormSection>
+      ) : null}
 
       <FormSection>
         <Stack space="space.050">
@@ -410,10 +431,10 @@ const App = () => {
         onSaved={(result) => {
           setRecord(result.preferences || null);
           setEditing(false);
+          // An empty save deletes the record: say whether there was one.
+          const hadRecord = Boolean(record);
           setNotice(
-            result.preferences
-              ? { appearance: 'success', title: SAVED_TITLE, text: SAVED_TEXT }
-              : { appearance: 'information', title: CLEARED_TITLE, text: CLEARED_TEXT }
+            result.preferences ? { appearance: 'success', title: SAVED_TITLE, text: SAVED_TEXT } : clearedNoticeFor(hadRecord)
           );
         }}
       />

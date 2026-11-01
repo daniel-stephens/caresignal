@@ -18,6 +18,7 @@ import {
   formDefaults,
   readRecord,
   isEmpty,
+  showRegisterOffer,
   CONTACT_OPTIONS,
   FORMAT_OPTIONS,
 } from '../src/shared/preferences.js';
@@ -70,6 +71,7 @@ const fullForm = (extra = {}) => ({
   noPhone: true,
   'format_large-print': true,
   'format_easy-read': true,
+  'format_other-language': true,
   language: 'Welsh',
   extraTime: true,
   hasHelper: true,
@@ -159,18 +161,26 @@ describe('the form model', () => {
     assert.equal('accountId' in fields, false);
   });
 
-  test('phone and "Please don\'t phone me" together ask the customer to choose', () => {
+  test('phone and "Please do not phone me" together ask the customer to choose', () => {
     const result = fieldsFromForm({ contact_phone: true, noPhone: true });
     assert.deepEqual(result.error, { code: 'phone-conflict', field: 'noPhone' });
     assert.ok(fieldsFromForm({ noPhone: true }).fields.noPhone);
   });
 
   test('every free-text field has a length cap', () => {
+    // The language and helper text only count with their box ticked.
+    const ticks = { 'format_other-language': true, hasHelper: true };
     for (const [field, limit] of Object.entries(LIMITS)) {
-      assert.ok(fieldsFromForm({ [field]: 'x'.repeat(limit) }).fields, `${field} at the limit is fine`);
-      assert.deepEqual(fieldsFromForm({ [field]: 'x'.repeat(limit + 1) }).error, { code: 'too-long', field, limit });
+      assert.ok(fieldsFromForm({ ...ticks, [field]: 'x'.repeat(limit) }).fields, `${field} at the limit is fine`);
+      assert.deepEqual(fieldsFromForm({ ...ticks, [field]: 'x'.repeat(limit + 1) }).error, { code: 'too-long', field, limit });
     }
     assert.equal(LIMITS.notes, 500);
+  });
+
+  test('text next to an unticked box is dropped, so it is never checked for length', () => {
+    const { fields } = fieldsFromForm({ language: 'x'.repeat(LIMITS.language + 1), helperName: 'y'.repeat(LIMITS.helperName + 1) });
+    assert.equal(fields.language, '');
+    assert.equal(fields.helper, null);
   });
 
   test('the cap counts the cleaned text, so spaces around it do not count', () => {
@@ -189,16 +199,74 @@ describe('the form model', () => {
     assert.equal(fields.notes, '<b>hi</b> <script>alert(1)</script>');
   });
 
-  test('typing a language counts as choosing "Another language"', () => {
-    const { fields } = fieldsFromForm({ language: 'Polish' });
-    assert.deepEqual(fields.formats, ['other-language']);
-    assert.equal(fields.language, 'Polish');
+  // The checkbox is the source of truth (review of PR #41, finding 1).
+  describe('the checkbox is the source of truth', () => {
+    test('language: kept with "Use another language with me" ticked', () => {
+      const { fields } = fieldsFromForm({ 'format_other-language': true, language: 'Polish' });
+      assert.deepEqual(fields.formats, ['other-language']);
+      assert.equal(fields.language, 'Polish');
+    });
+
+    test('language: typing it does not tick the box, and unticked it is dropped', () => {
+      const { fields } = fieldsFromForm({ 'format_other-language': false, language: 'Polish' });
+      assert.deepEqual(fields.formats, []);
+      assert.equal(fields.language, '');
+      assert.equal(isEmpty(fields), true);
+    });
+
+    test('language: ticking alone is fine, with no language typed', () => {
+      const { fields } = fieldsFromForm({ 'format_other-language': true });
+      assert.deepEqual(fields.formats, ['other-language']);
+      assert.equal(fields.language, '');
+    });
+
+    test('helper: kept with "Someone helps me manage my account" ticked', () => {
+      assert.deepEqual(fieldsFromForm({ hasHelper: true, helperName: 'Jo', helperRelationship: 'my sister' }).fields.helper, {
+        name: 'Jo',
+        relationship: 'my sister',
+      });
+      assert.deepEqual(fieldsFromForm({ hasHelper: true }).fields.helper, { name: '', relationship: '' });
+    });
+
+    test('helper: typing a name or relationship does not tick the box, and unticked it is dropped', () => {
+      assert.equal(fieldsFromForm({ helperName: 'Jo' }).fields.helper, null);
+      assert.equal(fieldsFromForm({ helperRelationship: 'my sister' }).fields.helper, null);
+      assert.equal(fieldsFromForm({ hasHelper: false, helperName: 'Jo', helperRelationship: 'my sister' }).fields.helper, null);
+      assert.equal(fieldsFromForm({}).fields.helper, null);
+    });
+
+    test('Change: unticking on a saved record withdraws the helper and the language', () => {
+      // The form opens with what was saved, then the customer unticks both.
+      const values = { ...formDefaults(savedRecord()), hasHelper: false, 'format_other-language': false };
+      assert.equal(values.helperName, 'Sam');
+      assert.equal(values.language, 'Welsh');
+      const { fields } = fieldsFromForm(values);
+      assert.equal(fields.helper, null);
+      assert.equal(fields.language, '');
+      assert.deepEqual(fields.formats, ['large-print', 'easy-read']);
+      // Nothing of the helper or the language survives in what is stored.
+      assert.doesNotMatch(JSON.stringify(fields), /Sam|my son|Welsh/);
+    });
+
+    test('Change: the resolver stores the untick, dropping the third party\'s details', async () => {
+      const store = fakeStore({ [preferencesKey(CUSTOMER)]: savedRecord() });
+      const { saveMyPreferences } = createPortalResolvers({ store, now: () => NOW, logger: quietLogger() });
+      const values = { ...formDefaults(savedRecord()), hasHelper: false, 'format_other-language': false };
+      const result = await saveMyPreferences(portalRequest({ preferences: values }));
+      assert.equal(result.ok, true);
+      const stored = store.data.get(preferencesKey(CUSTOMER));
+      assert.equal(stored.helper, null);
+      assert.equal(stored.language, '');
+      assert.doesNotMatch(JSON.stringify(stored), /Sam|my son|Welsh/);
+    });
   });
 
-  test('typing a helper counts as "Someone helps me"; ticking alone is fine too', () => {
-    assert.deepEqual(fieldsFromForm({ helperName: 'Jo' }).fields.helper, { name: 'Jo', relationship: '' });
-    assert.deepEqual(fieldsFromForm({ hasHelper: true }).fields.helper, { name: '', relationship: '' });
-    assert.equal(fieldsFromForm({}).fields.helper, null);
+  test('the register offer is one switch, on for now (TODO #37)', () => {
+    assert.equal(showRegisterOffer(), true);
+    assert.equal(showRegisterOffer({}), true);
+    assert.equal(fieldsFromForm({ psrInfo: true }).fields.psrInfo, true);
+    // When the offer is off, a stray tick is never kept.
+    assert.equal(fieldsFromForm({ psrInfo: true }, { registerOffer: false }).fields.psrInfo, false);
   });
 
   test('a form with nothing chosen is empty', () => {
@@ -374,6 +442,18 @@ describe('agent side: getCustomerPreferences', () => {
     assert.deepEqual(store.calls, [['get', preferencesKey(CUSTOMER)]]);
   });
 
+  test('a reporter who is not a portal customer (for example an agent) gives nothing', async () => {
+    const store = fakeStore({ [preferencesKey(CUSTOMER)]: savedRecord() });
+    for (const accountType of ['atlassian', 'app', undefined]) {
+      const resolve = createCustomerPreferencesResolver({
+        requestJira: fakeJira({ accountId: CUSTOMER, accountType }).requestJira,
+        store,
+      });
+      assert.deepEqual(await resolve(agentRequest()), { ok: true, preferences: null }, String(accountType));
+    }
+    assert.deepEqual(store.calls, []);
+  });
+
   test('agents can only read: no set or delete, and the payload is ignored', async () => {
     const store = fakeStore({ [preferencesKey(OTHER)]: savedRecord() });
     const resolve = createCustomerPreferencesResolver({ requestJira: fakeJira().requestJira, store });
@@ -485,7 +565,7 @@ const allCopy = () => {
     else if (Array.isArray(value)) value.forEach(collect);
   };
   for (const value of Object.values(copy)) collect(value);
-  for (const option of [...CONTACT_OPTIONS, ...FORMAT_OPTIONS]) strings.push(option.customer, option.agent);
+  for (const option of [...CONTACT_OPTIONS, ...FORMAT_OPTIONS]) strings.push(option.form, option.customer, option.agent);
   strings.push(copy.tooLongText(500));
   strings.push(...copy.customerSummary(savedRecord()).groups.flatMap((g) => [g.title, ...g.lines]));
   strings.push(copy.customerSummary(savedRecord()).savedLine);
@@ -494,6 +574,11 @@ const allCopy = () => {
   for (const code of ['phone-conflict', 'too-long', 'not-signed-in', 'try-again']) {
     const shown = copy.saveErrorFor({ ok: false, error: { code, field: 'notes' } });
     strings.push(shown.text, shown.title || '');
+    if (shown.summary) strings.push(shown.summary.title, shown.summary.text);
+  }
+  for (const had of [true, false]) {
+    const notice = copy.clearedNoticeFor(had);
+    strings.push(notice.title, notice.text);
   }
   return strings.filter(Boolean);
 };
@@ -502,6 +587,25 @@ describe('wording', () => {
   test('never uses labelling words', () => {
     const banned = /\b(flag|flagged|flags|vulnerab\w*|detect\w*|risk\w*|at-risk|signal\w*|case)\b/i;
     for (const text of allCopy()) assert.doesNotMatch(text, banned, text);
+  });
+
+  // The agent copy's possessives ("Customer's own") are not contractions, so
+  // the whole copy is checked.
+  test('no contractions in the copy (GOV.UK style)', () => {
+    const contraction = /\b\w+n['\u2019]t\b|\b(I|you|we|they|it|that|there)['\u2019](d|ll|m|re|ve|s)\b/i;
+    const texts = allCopy();
+    assert.ok(texts.length > 40);
+    for (const text of texts) assert.doesNotMatch(text, contraction, text);
+  });
+
+  test('every checkbox label makes sense on its own (no fieldset in UI Kit)', () => {
+    for (const option of CONTACT_OPTIONS) assert.match(option.form, /^Contact me by /);
+    for (const option of FORMAT_OPTIONS) assert.match(option.form, /^(Send me things|Use another language)/);
+  });
+
+  test('honest about who can see it', () => {
+    assert.equal(copy.PRIVATE_TEXT, 'Only the people who answer your requests can see this.');
+    for (const text of allCopy()) assert.doesNotMatch(text, /only our support team/i, text);
   });
 
   test('no emojis', () => {
@@ -514,7 +618,15 @@ describe('wording', () => {
     assert.match(copy.INTRO_TEXT.join(' '), /optional/);
     assert.match(copy.INTRO_TEXT.join(' '), /change it or remove it at any time/);
     assert.match(copy.HELPER_PERMISSION_TEXT, /permission/);
-    assert.match(copy.NOTES_HELP, /Only our support team can see this\. Up to 500 characters\./);
+    assert.equal(
+      copy.NOTES_HELP,
+      'Only tell us what you are happy to share. Only the people who answer your requests can see this. Up to 500 characters.'
+    );
+    assert.equal(copy.HELPER_CONSENT_TEXT, 'Only add someone if they are happy for you to tell us about them.');
+    assert.match(copy.LANGUAGE_HELP, /only keep this if you tick "Use another language with me"/);
+    assert.match(copy.HELPER_KEEP_TEXT, /only keep their details if you tick "Someone helps me manage my account"/);
+    assert.equal(copy.FORM_DESCRIPTION, 'Everything is optional. Skip anything that does not apply to you.');
+    assert.equal('FORM_TITLE' in copy, false);
   });
 
   test('short sentences: none of the customer copy has a sentence over 25 words', () => {
@@ -527,12 +639,18 @@ describe('wording', () => {
       copy.TIME_WHY,
       copy.HELPER_WHY,
       copy.HELPER_PERMISSION_TEXT,
+      copy.HELPER_CONSENT_TEXT,
+      copy.HELPER_KEEP_TEXT,
+      copy.LANGUAGE_HELP,
       copy.PSR_WHY,
       copy.NOTES_HELP,
       copy.SAVED_TEXT,
       copy.CONFIRM_TEXT,
       copy.REMOVED_TEXT,
       copy.CLEARED_TEXT,
+      copy.CLEARED_HAD_TEXT,
+      copy.PHONE_CONFLICT_SUMMARY,
+      copy.TOO_LONG_SUMMARY,
       copy.LOAD_ERROR_TEXT,
       copy.SAVE_ERROR_TEXT,
       copy.REMOVE_ERROR_TEXT,
@@ -545,8 +663,9 @@ describe('wording', () => {
     }
   });
 
-  test('the request panel uses the wording from the issue', () => {
-    assert.equal(copy.NUDGE_TEXT, 'Need anything to make this easier? You can tell us your support preferences.');
+  test('the request panel wording', () => {
+    assert.equal(copy.NUDGE_TEXT, 'You can tell us how you would like us to support you.');
+    assert.equal(copy.NUDGE_LINK, 'Tell us your support preferences');
     assert.equal(copy.NUDGE_SAVED_TEXT, 'Your support preferences are saved.');
     assert.equal(copy.NUDGE_SAVED_LINK, 'Change them');
     assert.equal(copy.PROFILE_PATH, '/servicedesk/customer/user/profile');
@@ -559,24 +678,67 @@ describe('wording', () => {
     assert.match(copy.CONFIRM_TEXT, /deletes everything/);
   });
 
-  test('form errors point at the right field', () => {
+  test('form errors point at the right field, with a summary above the buttons', () => {
     assert.deepEqual(copy.saveErrorFor({ ok: false, error: { code: 'phone-conflict', field: 'noPhone' } }), {
       field: 'noPhone',
-      text: 'You ticked "Phone call" and "Please don\'t phone me". Please untick one of them.',
+      text: 'You ticked "Contact me by phone call" and "Please do not phone me". Please untick one of them.',
+      summary: {
+        title: 'Please check one answer',
+        text: 'You ticked "Contact me by phone call" and "Please do not phone me". Untick one of them, then save again.',
+      },
     });
     assert.deepEqual(copy.saveErrorFor({ ok: false, error: { code: 'too-long', field: 'helperName', limit: 80 } }), {
       field: 'helperName',
       text: 'Please keep this to 80 characters or fewer.',
+      summary: { title: 'Please check one answer', text: 'One of your answers is too long. Shorten it, then save again.' },
     });
     assert.equal(copy.saveErrorFor({ ok: false, error: { code: 'try-again' } }).field, null);
     assert.equal(copy.saveErrorFor(undefined).text, copy.SAVE_ERROR_TEXT);
   });
 
+  test('an empty save says whether it deleted something', () => {
+    assert.deepEqual(copy.clearedNoticeFor(true), {
+      appearance: 'information',
+      title: 'Your preferences have been removed',
+      text: 'You unticked everything, so we deleted what you told us before. You can add your preferences again at any time.',
+    });
+    assert.deepEqual(copy.clearedNoticeFor(false), {
+      appearance: 'information',
+      title: 'Nothing saved',
+      text: 'You did not choose anything. That is fine. You can come back at any time.',
+    });
+    assert.equal(copy.REMOVED_TEXT, 'We have deleted what you told us on this page. You can add your preferences again whenever you like.');
+  });
+
+  test('form copy snapshot', () => {
+    assert.deepEqual(
+      CONTACT_OPTIONS.map((o) => o.form),
+      ['Contact me by email', 'Contact me by text message', 'Contact me by phone call', 'Contact me by letter']
+    );
+    assert.deepEqual(
+      FORMAT_OPTIONS.map((o) => o.form),
+      [
+        'Send me things in large print',
+        'Send me things in braille',
+        'Send me things as audio',
+        'Send me things in easy read',
+        'Use another language with me',
+      ]
+    );
+    assert.equal(copy.NO_PHONE_LABEL, 'Please do not phone me');
+    assert.equal(copy.PSR_LABEL, 'I would like to hear about the Priority Services Register');
+    assert.equal(
+      copy.PSR_WHY,
+      'Energy and water companies keep a free list of people who may need extra help, for example during a power cut. It is called the Priority Services Register.'
+    );
+    assert.equal(copy.NOTES_LABEL, 'Anything else you would like us to know');
+  });
+
   test('customer summary snapshot', () => {
     assert.deepEqual(copy.customerSummary(savedRecord(), 'en-GB'), {
-      savedLine: 'Saved on 1 November 2026. Only our support team can see this.',
+      savedLine: 'Saved on 1 November 2026. Only the people who answer your requests can see this.',
       groups: [
-        { key: 'contact', title: 'How to contact me', lines: ['Email, Letter', "Please don't phone me"] },
+        { key: 'contact', title: 'How to contact me', lines: ['Email, Letter', 'Please do not phone me'] },
         { key: 'formats', title: 'Formats that help me', lines: ['Large print, Easy read, Another language: Welsh'] },
         {
           key: 'time',
@@ -584,7 +746,7 @@ describe('wording', () => {
           lines: ['I may need extra time, or for things to be explained more than once'],
         },
         { key: 'helper', title: 'Someone who helps me', lines: ['Sam (my son)'] },
-        { key: 'psr', title: 'Free extra support', lines: ["I'd like to hear about the Priority Services Register"] },
+        { key: 'psr', title: 'Free extra support', lines: ['I would like to hear about the Priority Services Register'] },
         { key: 'notes', title: 'Anything else', lines: ['Mornings are best.\nI use a screen reader.'] },
       ],
     });
@@ -596,7 +758,7 @@ describe('wording', () => {
       summary.groups.map((g) => g.lines[0]),
       ['I may need extra time, or for things to be explained more than once', 'Someone helps me manage my account']
     );
-    assert.equal(summary.savedLine, 'Only our support team can see this.');
+    assert.equal(summary.savedLine, 'Only the people who answer your requests can see this.');
     assert.equal(copy.customerSummary(null), null);
   });
 
@@ -605,7 +767,7 @@ describe('wording', () => {
       sharedLine: 'Shared by the customer on 1 November 2026.',
       items: [
         { key: 'contact', label: 'Contact by', text: 'Email, Letter' },
-        { key: 'no-phone', label: 'Please do not phone', text: 'The customer asked not to be phoned.' },
+        { key: 'no-phone', label: 'Do not phone', text: 'The customer asked us not to phone them.' },
         { key: 'formats', label: 'Formats', text: 'Large print, Easy read, Another language (Welsh)' },
         { key: 'time', label: 'Time', text: 'May need extra time, or for things to be explained more than once.' },
         {

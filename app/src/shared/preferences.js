@@ -17,7 +17,7 @@
 //     version: 1,
 //     updatedAt: '2026-11-01T09:00:00.000Z',
 //     contact: ['email', 'text'],        // how we may contact them
-//     noPhone: true,                     // "Please don't phone me"
+//     noPhone: true,                     // "Please do not phone me"
 //     formats: ['large-print'],          // formats that help
 //     language: 'Welsh',                 // another language (free text)
 //     extraTime: true,                   // extra time / explain again
@@ -66,22 +66,48 @@ export const LIMITS = {
   notes: 500,
 };
 
-// The options. `value` is what is stored. `customer` is the customer's own
-// words (the form and their summary). `agent` is how the agent panel says it.
+// The options. `value` is what is stored.
+//   - `form` is the checkbox label. Each one makes sense on its own ("Contact
+//     me by email", not just "Email"), because UI Kit has no fieldset or
+//     legend for a group of checkboxes: a screen reader moving from box to box
+//     may read only the label, not the section heading above it.
+//   - `customer` is the short form for the customer's own summary, where the
+//     group title already gives the question ("How to contact me: Email").
+//   - `agent` is how the agent panel says it.
 export const CONTACT_OPTIONS = [
-  { value: 'email', customer: 'Email', agent: 'Email' },
-  { value: 'text', customer: 'Text message', agent: 'Text message' },
-  { value: 'phone', customer: 'Phone call', agent: 'Phone call' },
-  { value: 'letter', customer: 'Letter', agent: 'Letter' },
+  { value: 'email', form: 'Contact me by email', customer: 'Email', agent: 'Email' },
+  { value: 'text', form: 'Contact me by text message', customer: 'Text message', agent: 'Text message' },
+  { value: 'phone', form: 'Contact me by phone call', customer: 'Phone call', agent: 'Phone call' },
+  { value: 'letter', form: 'Contact me by letter', customer: 'Letter', agent: 'Letter' },
 ];
 
 export const FORMAT_OPTIONS = [
-  { value: 'large-print', customer: 'Large print', agent: 'Large print' },
-  { value: 'braille', customer: 'Braille', agent: 'Braille' },
-  { value: 'audio', customer: 'Audio', agent: 'Audio' },
-  { value: 'easy-read', customer: 'Easy read', agent: 'Easy read' },
-  { value: 'other-language', customer: 'Another language', agent: 'Another language' },
+  { value: 'large-print', form: 'Send me things in large print', customer: 'Large print', agent: 'Large print' },
+  { value: 'braille', form: 'Send me things in braille', customer: 'Braille', agent: 'Braille' },
+  { value: 'audio', form: 'Send me things as audio', customer: 'Audio', agent: 'Audio' },
+  { value: 'easy-read', form: 'Send me things in easy read', customer: 'Easy read', agent: 'Easy read' },
+  { value: 'other-language', form: 'Use another language with me', customer: 'Another language', agent: 'Another language' },
 ];
+
+/**
+ * Whether the form offers the Priority Services Register group ("I would
+ * like to hear about the Priority Services Register").
+ *
+ * The register is run by UK energy and water companies, so the offer only
+ * makes sense on a help centre for one of them. CareSignal is a general Jira
+ * Service Management app, so this is one switch for the whole group: the form
+ * shows it, the customer's summary lists it and a save keeps it only when this
+ * says true.
+ *
+ * TODO(#37): read this from the admin settings / industry preset once #37
+ * lands (for example, true only for the energy and water presets). Until then
+ * it is always on, and `settings` is unused.
+ *
+ * @param {object} [settings]  The app's admin settings (from #37).
+ * @returns {boolean}
+ */
+// eslint-disable-next-line no-unused-vars
+export const showRegisterOffer = (settings) => true;
 
 const CONTACT_VALUES = CONTACT_OPTIONS.map((o) => o.value);
 const FORMAT_VALUES = FORMAT_OPTIONS.map((o) => o.value);
@@ -129,14 +155,22 @@ const yes = (value) => value === true;
  * resolver calls this again on whatever arrives, so it never trusts the
  * payload: unknown fields are dropped, and booleans must be `true`.
  *
- * Two kind rules, so nothing the customer typed is quietly lost:
- *   - Typing a language counts as choosing "Another language".
- *   - Typing a helper's name or relationship counts as ticking "Someone
- *     helps me manage my account".
+ * The checkbox is the source of truth (the customer is in control):
+ *   - The language is kept only when "Use another language with me" is
+ *     ticked.
+ *   - The helper's name and relationship are kept only when "Someone helps
+ *     me manage my account" is ticked.
+ * So unticking a box on **Change** really withdraws what was typed with it,
+ * including a third party's name. The form's hints say so next to the text
+ * boxes (../frontend/preferencesView.js), so nothing is lost by surprise.
+ *
+ * `registerOffer` (default: `showRegisterOffer()`) says whether the form
+ * offered the Priority Services Register group; when it did not, `psrInfo`
+ * is never kept.
  *
  * Returns { fields } or { error: { code, field?, limit? } }.
  */
-export const fieldsFromForm = (form) => {
+export const fieldsFromForm = (form, { registerOffer = showRegisterOffer() } = {}) => {
   if (!form || typeof form !== 'object' || Array.isArray(form)) {
     return { error: { code: PREFERENCE_ERROR.BAD_INPUT } };
   }
@@ -146,28 +180,32 @@ export const fieldsFromForm = (form) => {
     return { error: { code: PREFERENCE_ERROR.PHONE_CONFLICT, field: 'noPhone' } };
   }
 
-  const language = cleanText(form.language);
-  const helperName = cleanText(form.helperName);
-  const helperRelationship = cleanText(form.helperRelationship);
+  // Only the ticks count: typed text never ticks a box by itself.
+  const formats = FORMAT_VALUES.filter((value) => yes(form[`format_${value}`]));
+  const hasHelper = yes(form.hasHelper);
+
+  // Text that goes with an unticked box is dropped, so it is not checked
+  // either: the customer is never asked to shorten something we will not keep.
+  const language = formats.includes('other-language') ? cleanText(form.language) : '';
+  const helperName = hasHelper ? cleanText(form.helperName) : '';
+  const helperRelationship = hasHelper ? cleanText(form.helperRelationship) : '';
   const notes = cleanText(form.notes, { multiline: true });
   const texts = { language, helperName, helperRelationship, notes };
   for (const [field, limit] of Object.entries(LIMITS)) {
     if (texts[field].length > limit) return { error: { code: PREFERENCE_ERROR.TOO_LONG, field, limit } };
   }
 
-  const formats = FORMAT_VALUES.filter((value) => yes(form[`format_${value}`]) || (value === 'other-language' && language));
-  const hasHelper = yes(form.hasHelper) || Boolean(helperName || helperRelationship);
-
   return {
     fields: {
       contact,
       noPhone,
       formats,
-      // Only kept with "Another language", which typing it already ticks.
-      language: formats.includes('other-language') ? language : '',
+      // Unticked "Use another language with me": the language is dropped.
+      language,
       extraTime: yes(form.extraTime),
+      // Unticked "Someone helps me": their name and relationship are dropped.
       helper: hasHelper ? { name: helperName, relationship: helperRelationship } : null,
-      psrInfo: yes(form.psrInfo),
+      psrInfo: registerOffer && yes(form.psrInfo),
       notes,
     },
   };

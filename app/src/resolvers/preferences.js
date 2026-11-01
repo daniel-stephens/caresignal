@@ -18,7 +18,12 @@
 //        getCustomerPreferences  the reporter's record, read-only
 //      It first reads the ticket's reporter as the agent (`asUser()`), which
 //      also proves the agent can see this ticket, then reads the reporter's
-//      record. Agents can never write it.
+//      record. Only a portal customer's record is shown (`accountType`
+//      "customer"): licensed staff can open the help centre profile too, but
+//      the section is "Customer's own support preferences", so a ticket an
+//      agent raised for themselves shows nothing. A request raised *on behalf
+//      of* a customer has the customer as reporter, so it still shows. Agents
+//      can never write it.
 //
 // Storage is Forge Key-Value Storage (@forge/kvs, scope `storage:app`), passed
 // in as `store` ({ get, set, delete }) so tests can use a fake. KVS is only
@@ -38,6 +43,7 @@ import {
   readRecord,
 } from '../shared/preferences.js';
 import { issueIdFrom, isConsentError } from './panel.js';
+import { isCustomerReporter } from './history.js';
 
 // Error codes the UI has its own words for (../frontend/preferencesView.js).
 export const PREFS_ERROR = {
@@ -142,7 +148,9 @@ export const createCustomerPreferencesResolver = ({ requestJira, store, logger =
       if (!response.ok) return { ok: true, preferences: null };
       const body = (await response.json()) || {};
       const reporter = body.fields && body.fields.reporter;
-      const key = preferencesKey(reporter && reporter.accountId);
+      // Customers only (the same check as the history section).
+      if (!isCustomerReporter(reporter)) return { ok: true, preferences: null };
+      const key = preferencesKey(reporter.accountId);
       if (!key) return { ok: true, preferences: null };
       return { ok: true, preferences: readRecord(await store.get(key)) };
     } catch (error) {
