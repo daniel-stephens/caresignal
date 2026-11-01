@@ -181,6 +181,71 @@ describe('crisis flag', () => {
     'I don’t want to wake up tomorrow.',
     'I can′t go on.',
     'I have been self-harming again.',
+    // Issue #11: common UK phrasings, with tense and apostrophe variants.
+    // "End it all".
+    "Honestly I'll just end it all.",
+    'I keep thinking about ending it all.',
+    'I nearly ended it all last year.',
+    'Sometimes I want to end it all with these pills.',
+    // Kill myself, take my life.
+    'I could kill myself.',
+    'I’ve been thinking of killing myself.',
+    'I thought about hanging myself.',
+    'I tried to take my life in March.',
+    'I want to end my own life.',
+    'I took an overdose last month.',
+    "I've overdosed before.",
+    "I've been saving up my tablets.",
+    "I've thought about throwing myself in front of a train.",
+    // Not wanting to live.
+    "I don't want to live anymore.",
+    'I don’t want to be alive.',
+    "I don't want to be here any more.",
+    "I don't want to go on.",
+    "I didn't want to wake up this morning.",
+    'I no longer want to exist.',
+    'I wish I didn’t exist.',
+    "Every night I hope I don't wake up.",
+    'I just want to go to sleep and never wake up.',
+    'I wish I was dead.',
+    "I wish I'd never been born.",
+    'I wanted to die.',
+    // Passive ideation.
+    'Everyone would be better off without me.',
+    "They'd be better off if I wasn't here.",
+    'My family would be better off with me gone.',
+    "There's no point any more.",
+    'There is no point anymore.',
+    'I see no point in living.',
+    "What's the point of living?",
+    "What's the point any more.",
+    "I don't see the point in going on.",
+    'There is no point carrying on like this.',
+    "I've got nothing left to live for.",
+    'I have no reason to live.',
+    "I won't be around much longer.",
+    "I won’t be here for much longer.",
+    "I won't be around any more after this month.",
+    "I can't see a way out.",
+    "I can’t see any way out of this.",
+    'I see no way out.',
+    "There's just no way out for me.",
+    "I can't carry on.",
+    'I cannot go on like this.',
+    "I couldn't go on.",
+    "I can't keep going like this.",
+    // Self-harm.
+    "I've been hurting myself again.",
+    'I keep harming myself.',
+    'I harmed myself last night.',
+    "I've started cutting myself.",
+    'I cut myself again.',
+    'I burnt myself on purpose.',
+    "I'm scared I'll hurt myself.",
+    'I have urges to cut myself.',
+    "I've been self harming.",
+    'I selfharm when it gets bad.',
+    "I've started cutting again.",
   ];
 
   for (const text of crisisPhrases) {
@@ -199,6 +264,65 @@ describe('crisis flag', () => {
       assert.equal(hasCrisis(detectSignals(text)), false, text);
     }
   });
+
+  // Issue #11: near misses that share words with the crisis phrases. None of
+  // them may set crisis.
+  const nearMisses = [
+    // "End it all" about a contract.
+    "I'd like to end it all with this supplier.",
+    "Let's end it all with you and start again elsewhere.",
+    'I want to end it all and switch to another provider.',
+    "I'd rather end it all for the sake of my sanity and cancel.",
+    // "Killing me" without "myself", and hard work.
+    'This bill is killing me.',
+    "You're killing me with these charges.",
+    "I'm killing myself working two jobs to pay this.",
+    "I've been killing myself trying to keep up with payments.",
+    'I nearly died laughing at the new tariff.',
+    // Accidents.
+    'I hurt myself lifting the meter cover.',
+    'I keep hurting myself on the broken meter box.',
+    'I cut myself shaving this morning.',
+    "I'm cutting myself off from social media.",
+    "I'm cutting myself some slack this month.",
+    'I burnt myself cooking when the hob tripped.',
+    "I might hurt myself climbing up to read the meter.",
+    // Not wanting things, not life.
+    "I don't want to go on a payment plan.",
+    "I don't want to be here all day waiting for the engineer.",
+    "I don't want to wake up to another huge bill.",
+    "I don't want to live without heating this winter.",
+    "I don't want to live in this flat.",
+    "I don't want to go on and on about it.",
+    "I don't want to carry on with this contract.",
+    // "No point" about the complaint.
+    "There's no point carrying on with this complaint.",
+    'There is no point in calling you.',
+    'There is no point in any more emails.',
+    "What's the point of the app?",
+    "No reason to go on the website if it never loads.",
+    // Moving house, holidays and contracts.
+    "I won't be here any more as I'm moving house.",
+    "I won't be around much longer, we've sold the flat.",
+    "I won't be around for long on Tuesday when the engineer visits.",
+    "There's no way out of this contract.",
+    "I can't see a way out of the minimum term.",
+    // "Better off" about money.
+    'We would be better off on a fixed tariff.',
+    "I'd be better off without your service.",
+    // "Can't go on" or "keep going" in ordinary use.
+    "I can't keep going to the post office to top up.",
+    "I can't go on the app.",
+    // "Self" words that are not self-harm.
+    'The self-service portal is broken.',
+    'I harmed my credit score by missing a payment.',
+  ];
+
+  for (const text of nearMisses) {
+    test(`does not flag crisis: ${text}`, () => {
+      assert.equal(hasCrisis(detectSignals(text)), false, summarise(detectSignals(text)));
+    });
+  }
 
   test('non-crisis signals have crisis false', () => {
     const signals = detectSignals('My husband passed away. I am on home dialysis.');

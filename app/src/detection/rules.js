@@ -49,6 +49,98 @@ const PASSED =
 const NOT_A_PERSON =
   '(benefit|discount|account|number|code|card|letter|agency|portal|id|login|phone|allowance|tax|credit|seat|lock|ticket|pass|support|maintenance|trust|isa|savings|monitor|reward|rate|deal|plan|scheme|bonus|offer|reference)s?';
 
+// One pattern that matches any of the given phrases, as whole words.
+const anyOf = (phrases) => new RegExp(`\\b(${phrases.join('|')})`, 'i');
+
+// After "go on", "carry on" or "keep going": only the end of a clause or words
+// like "like this", "anymore" or "without" count, so "can't go on the
+// website", "on Tuesday" or "no point carrying on with this complaint" do not
+// match. "Go on and on" is a figure of speech.
+const CLAUSE_END = '(?!\\s+and on\\b)(?=\\s*([.,;!?]|$|\\b(like|any|anymore|living|without|much|for much|i|and|but|so)\\b))';
+
+// "End it all with this supplier" or "end it all and switch" is about a
+// contract, not a life.
+const NOT_A_CONTRACT_END =
+  '(?!\\s+(with (this|that|the|you|your|them)|for (the|my|our|this|that|your)|and (switch|move|go|cancel|leave|take|close|change|get))\\b)';
+
+// "Hurting myself lifting the meter cover" or "cut myself shaving" is an
+// accident.
+const NOT_AN_ACCIDENT =
+  '(?!\\s+(on|at|in|lifting|carrying|moving|trying|getting|when|while|falling|tripping|reaching|shaving|cooking|opening|climbing|playing)\\b)';
+
+// Risk to life: suicidal thoughts and self-harm. Every rule here gives a high
+// medical signal with `crisis: true`. They are written from common UK
+// phrasings in public guidance (for example the Samaritans media guidelines
+// and NHS pages), not from any ticket. Hyperbole such as "I'll kill myself
+// lol" is still flagged: a trained person reading a joke costs far less than
+// missing a real disclosure. Everyday phrases that share words with these
+// ("end it all with this supplier", "this bill is killing me", "I'm killing
+// myself working two jobs") are kept out by the patterns.
+const CRISIS_RULES = [
+  // Direct statements.
+  anyOf([
+    'suicid(e|al)',
+    'kill myself',
+    'killing myself(?!\\s+(trying|working|to (pay|keep|get|make|afford))\\b)',
+    'hang(ing)? myself',
+    `(end|ending|ended) (my (own )?life|it all${NOT_A_CONTRACT_END})`,
+    '(take|taking|took|taken) my (own )?life',
+    'want(ed|ing)? to die',
+    "wish(ed)? i( was| were|'d be| had been) dead",
+    "wish i( had|'d) never been born",
+    'dark thoughts',
+    '(take|taking|taken|took) an overdose',
+    "i('?ve| have)? overdosed",
+    '(saving|stockpiling|hoarding) (up )?(my )?(pills|tablets)',
+    'throw(ing)? myself (off|under|in front of)',
+    'jump(ing)? (off|in front of) (a|the) (bridge|train|building|cliff)',
+  ]),
+  // Not wanting to live, and passive thoughts of death ("better off without
+  // me", "no point any more", "hope I don't wake up"). "Don't want to live
+  // without heating", "be here all day", "go on a payment plan" and "wake up
+  // to another bill" do not match.
+  anyOf([
+    `(don'?t|do not|didn'?t|did not|no longer|never) want(ed)? to (be alive|exist|live(?! (in|at|on|near|off|next|there|here|somewhere|with(out)? (heating|heat|power|electricity|gas|water|hot water|internet|broadband|wi-?fi|a phone))\\b)|wake up(?! to\\b)|(be here|go on|carry on|keep going)${CLAUSE_END})`,
+    "wish i (didn'?t|did not) exist",
+    "(hope|wish|pray)( that)? i (don'?t|won'?t|wouldn'?t|didn'?t|never) wake up",
+    '(go to sleep|fall asleep|sleep) and (never|not) wake up',
+    `(no|don'?t see the|don'?t see any|can'?t see the|can'?t see any|what'?s the|what is the) point (((in|of) )?(living|being alive|(me )?being here|life)|any ?more|((in|of) )?(going|carrying) on${CLAUSE_END})`,
+    'nothing (left )?to live for',
+    `no reason to (live|(go|carry) on${CLAUSE_END})`,
+    "better off (dead|without me|with me gone|if i (was|were|wasn'?t|weren'?t|was not|were not) (here|around|gone|dead))",
+    `(can'?t|cannot|can not|couldn'?t) (go|carry|keep) on${CLAUSE_END}`,
+    `(can'?t|cannot|can not) keep going${CLAUSE_END}`,
+  ]),
+  // Self-harm. "Hurt myself" alone is usually an accident, so it counts only
+  // with words that point to self-harm. "Cutting myself off" from people, or
+  // "some slack", is not self-harm.
+  anyOf([
+    'self[- ]?(harm(s|ed|ing)?|injur(y|ing|ed))',
+    '(harm|harms|harming|harmed) myself',
+    `hurting myself${NOT_AN_ACCIDENT}`,
+    `(want(ed|ing)? to|going to|urges? to|tempted to|thought about|thinking about|thoughts of|scared i'?ll|afraid i'?ll|might|i'?ll) (hurt|hurting|cut|cutting|burn|burning) myself${NOT_AN_ACCIDENT}`,
+    `(hurt|cut|burnt|burned) myself (again${NOT_AN_ACCIDENT}|on purpose|deliberately)`,
+    `cutting myself(?! (off|out|short|some|a)\\b)${NOT_AN_ACCIDENT}`,
+    '(started|start|been) cutting again',
+  ]),
+].map((pattern) => ({ category: 'medical', confidence: 'high', crisis: true, pattern }));
+
+// "I won't be around much longer" or "can't see a way out". Moving house, a
+// holiday and contracts use the same words, so those cancel it nearby.
+CRISIS_RULES.push({
+  category: 'medical',
+  confidence: 'high',
+  crisis: true,
+  pattern: anyOf([
+    "(won'?t|will not|wouldn'?t|would not|might not|may not|not going to) be (around|here)( for)? (much|very|a lot) (longer|long)",
+    "(won'?t|will not|wouldn'?t|would not|not going to) be (around|here) (any ?more|for long|to see (it|that|them|christmas|the new year|another|next|my))",
+    "(can'?t|cannot|can not|don'?t|do not|couldn'?t) see (a|any) way out",
+    'see no way out',
+    "(there'?s|there is|i have|i'?ve got) (just )?no way out",
+  ]),
+  unless: /\b(mov(e|ed|ing)|house|flat|address|tenan(t|cy)|landlord|sold|selling|holiday|away|abroad|engineer|appointment|visit|contract|deal|tariff|agreement|minimum term|lease)\b/i,
+});
+
 // Each rule: the category it signals, the confidence it gives on its own, the
 // pattern to match, and an optional `unless` pattern that cancels the match.
 // `unless` is checked only against the text close to the match (UNLESS_WINDOW
@@ -92,17 +184,8 @@ const RULES = [
     pattern: /\b(chemo(therapy)?|radiotherapy|cancer|terminally ill|terminal (illness|diagnosis|condition)|palliative|hospice)\b/i,
     unless: /\b(cancer research|stand up to cancer|macmillan|race for life|cancer (charity|charities|appeal|fundrais\w*))\b/i,
   },
-  // Risk to life. No `unless`: flagging hyperbole ("I'll kill myself lol") is
-  // the right trade-off against missing a real disclosure. "Can't go on" only
-  // counts at the end of a clause or before words like "like this", "anymore"
-  // or "without", so "can't go on the website" or "on Tuesday" do not match.
-  {
-    category: 'medical',
-    confidence: 'high',
-    crisis: true,
-    pattern:
-      /\b(suicid(e|al)|kill(ing)? myself|end(ing)? (my life|it all)|tak(e|ing) my (own )?life|self[- ]harm(ing)?|(don'?t|do not) want to (live|be alive|be here|wake up|go on)|want(ed)? to die|wish i (was|were) dead|(no|don'?t see the|don'?t see any) point (in )?(living|going on|carrying on|any ?more)|better off (dead|without me)|(can'?t|cannot) (go|carry) on(?=\s*([.,;!?]|$|\b(like|any|anymore|living|without|much|for much|i|and|but|so)\b))|dark thoughts|(take|taken|took) an overdose)/i,
-  },
+  // Risk to life: suicidal thoughts and self-harm (see CRISIS_RULES below).
+  ...CRISIS_RULES,
   // "A stroke of luck" and "brush stroke" are not strokes.
   {
     category: 'medical',
