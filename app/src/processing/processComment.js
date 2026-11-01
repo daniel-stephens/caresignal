@@ -670,8 +670,12 @@ export const processComment = async (issueId, commentId, options = {}) => {
   // priority, like the crisis override of the #37 actions. Any other comment
   // on it, and every comment on any other ticket, is skipped with one
   // property read and no detection.
+  // A ticket that already holds a record for this comment goes on too
+  // (round 5, should-fix 2): the first run re-opened it, so it is no longer
+  // marked, and a retry must still finish its crisis note and priority.
   const crisisOnly = !settings.monitorComments;
-  if (crisisOnly && !isMarkedSupport(await readProperty(requestJira, issueId))) {
+  const gate = crisisOnly ? await readProperty(requestJira, issueId) : null;
+  if (crisisOnly && !isMarkedSupport(gate) && !(gate && recordFor(gate, id))) {
     return { outcome: 'skipped', reason: 'comments-off', errors: [] };
   }
 

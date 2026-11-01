@@ -321,6 +321,37 @@ describe('S1: with "Check later customer comments" off', () => {
     }
   });
 
+  for (const failWhat of ['note', 'priority']) {
+    test(`round 5: a crisis ${failWhat} that fails once is retried and posted (the ticket is no longer marked, but holds the record)`, async () => {
+      const jira = await markedTicket('I want to end my life.');
+      jira.state.priority = { id: '4', name: 'Low' };
+      const notes = jira.state.notes.length;
+      let fail = true;
+      const flaky = async (path, opts = {}) => {
+        const method = opts.method || 'GET';
+        const hit = failWhat === 'note' ? method === 'POST' && path.includes('/comment') : method === 'PUT' && /\/issue\/10001(\?|$)/.test(path);
+        if (fail && hit) {
+          fail = false;
+          return { ok: false, status: 503, headers: { get: () => null }, json: async () => ({}), text: async () => '' };
+        }
+        return jira.requestJira(path, opts);
+      };
+      await runComment({ requestJira: flaky }, { settings: COMMENTS_OFF }).catch(() => null);
+      assert.equal(fail, false);
+      assert.equal(isMarkedSupport(jira.state.property), false);
+      const before = [jira.state.notes.length, jira.state.priority.name];
+      assert.notDeepEqual(before, [notes + 1, 'High']);
+      const retry = await runComment(jira, { settings: COMMENTS_OFF, token: 't2' });
+      assert.notEqual(retry.reason, 'comments-off');
+      assert.equal(jira.state.notes.length, notes + 1);
+      assert.equal(jira.state.priority.name, 'High');
+      // Done: a further delivery changes nothing.
+      const again = await runComment(jira, { settings: COMMENTS_OFF, token: 't3' });
+      assert.equal(again.outcome, 'skipped');
+      assert.equal(jira.state.notes.length, notes + 1);
+    });
+  }
+
   test('a ticket that is not marked: one property read, nothing else', async () => {
     const jira = await checkedTicket('I want to end my life.');
     jira.state.calls.length = 0;
@@ -457,6 +488,44 @@ describe('S3: the audit trail of a mark, its undo, and a decision on a marked ti
     assert.deepEqual(repaired.events.map((e) => [e.type, e.decision, e.by]), [['support', 'support-marked', 'agent-1']]);
   });
 
+  test('round 5: confirm, mark, undo, mark again (4 agents) logs each action once, and a repair invents no Confirm for the undo', async () => {
+    const jira = await checkedTicket('Thanks.');
+    let t = Date.parse('2026-11-01T09:02:00.000Z');
+    const now = () => new Date((t += 60000));
+    const stored = new Map();
+    const log = [];
+    const audit = async (list, { checkFirst = false } = {}) => {
+      for (const e of [].concat(list)) {
+        if (!e || stored.has(e.id) || (e.alsoKnownAs || []).some((id) => stored.has(id))) continue;
+        stored.set(e.id, e);
+        log.push([checkFirst ? 'repair' : 'live', e.type, e.decision, e.by]);
+      }
+    };
+    const panel = panelFor(jira, { audit, now });
+    const view = async () => (await panel.getPanel(reqFor({}, 'agent-x'))).view;
+    assert.equal((await panel.decide(reqFor({ decision: 'confirm', revision: (await view()).revision }, 'agent-0'))).ok, true);
+    assert.equal((await panel.markSupport(reqFor({ revision: (await view()).supportRevision }, 'agent-1'))).conflict, undefined);
+    assert.equal((await panel.markSupport(reqFor({ undo: true, revision: (await view()).supportRevision }, 'agent-2'))).conflict, undefined);
+    assert.equal(jira.state.property.status, 'confirmed');
+    assert.equal((await panel.markSupport(reqFor({ revision: (await view()).supportRevision }, 'agent-3'))).conflict, undefined);
+    await view();
+    await view();
+    assert.deepEqual(log, [
+      ['live', 'decision', 'confirmed', 'agent-0'],
+      ['live', 'support', 'support-marked', 'agent-1'],
+      ['live', 'support', 'support-undone', 'agent-2'],
+      ['live', 'support', 'support-marked', 'agent-3'],
+    ]);
+    // With every event lost, the repair rebuilds exactly the same four.
+    const repaired = recorder();
+    await panelFor(jira, { audit: repaired.audit }).getPanel(reqFor({}));
+    assert.deepEqual(
+      [...new Set(repaired.events.map((e) => e.id))].sort(),
+      [...stored.keys()].sort()
+    );
+    assert.deepEqual(repaired.events.filter((e) => e.type === 'decision').map((e) => e.by), ['agent-0']);
+  });
+
   test('history field names stay as #62 expects: markedSupportBy, undoneBy, decidedBy', () => {
     const at = '2026-11-01T09:00:00.000Z';
     const marked = markedAsSupport({ status: 'pending', signals: [] }, 'agent-1', at);
@@ -586,6 +655,19 @@ describe('N1: a thank-you does not re-open a marked ticket', () => {
     const result = await runComment(jira);
     assert.equal(result.reopened, true);
     assert.equal(jira.state.property.escalated, 'true');
+  });
+});
+
+describe('round 5: supportMarked is stored as the string "true"', () => {
+  test('a mark stores "true"; the round 4 boolean still counts; "false" and absent do not', () => {
+    const property = { version: 3, flagged: 'true', escalated: 'true', crisis: 'false', signals: [{ category: 'disability', label: 'Disability', confidence: 'high', crisis: false, evidence: [] }], status: 'pending', outcome: 'priority' };
+    const marked = markedAsSupport(property, 'agent-1', NOW().toISOString());
+    assert.equal(marked.supportMarked, 'true');
+    assert.equal(isMarkedSupport(marked), true);
+    assert.equal(isMarkedSupport({ ...marked, supportMarked: true }), true);
+    assert.equal(isMarkedSupport({ ...marked, supportMarked: 'false' }), false);
+    assert.equal(isMarkedSupport({ ...marked, supportMarked: undefined }), false);
+    assert.equal('supportMarked' in withoutSupportMark(marked, 'agent-2', NOW().toISOString()), false);
   });
 });
 

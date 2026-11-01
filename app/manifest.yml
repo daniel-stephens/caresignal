@@ -547,8 +547,9 @@ modules:
           type: string
           searchAlias: caresignalOutcome
         # Issue #39 (PR #52 review round 4, N4): true only when an agent
-        # marked the ticket as a support need. Stored as a JSON boolean; the
-        # support count asks for it together with the outcome.
+        # marked the ticket as a support need. Stored as the string "true",
+        # like the other flags (the index has no boolean type); the support
+        # count asks for it together with the outcome.
         - path: supportMarked
           type: string
           searchAlias: caresignalSupportMarked

@@ -322,6 +322,39 @@ describe('audit writer', () => {
     assert.deepEqual(logger.lines, ['CareSignal audit: 2 of 2 events not written (RATE_LIMIT_EXCEEDED, invalid-event)']);
   });
 
+  test('checkFirst reads every known id once, all at the same time, and writes only the missing events (round 5, N-a)', async () => {
+    const kvs = fakeKvs();
+    const audit = createAuditWriter({ kvs, logger: quiet() });
+    await audit(event(1));
+    const table = new Map(kvs.table(AUDIT_ENTITY));
+    let inFlight = 0;
+    let most = 0;
+    const gets = [];
+    const sets = [];
+    const store = {
+      get: async (id) => {
+        gets.push(id);
+        inFlight += 1;
+        most = Math.max(most, inFlight);
+        await new Promise((resolve) => setImmediate(resolve));
+        inFlight -= 1;
+        return table.get(id);
+      },
+      set: async (id, value) => {
+        sets.push(id);
+        table.set(id, value);
+      },
+    };
+    const writer = createAuditWriter({ kvs: { ...kvs, entity: (name) => (name === AUDIT_ENTITY ? store : kvs.entity(name)) }, logger: quiet() });
+    const list = [event(1), event(2), event(3), { ...event(4), alsoKnownAs: [event(1).id] }];
+    assert.deepEqual(await writer(list, { checkFirst: true }), { written: 2, duplicate: 2, failed: 0 });
+    // Ids 1-4 (1 again as alsoKnownAs is read once), all in one round.
+    assert.equal(gets.length, 4);
+    assert.equal(new Set(gets).size, 4);
+    assert.equal(most, 4);
+    assert.deepEqual(sets, [event(2).id, event(3).id]);
+  });
+
   test('a KVS client that throws on entity() still does not throw', async () => {
     const logger = quiet();
     const result = await createAuditWriter({ kvs: { entity: () => { throw new TypeError('x'); } }, logger })(event(1));

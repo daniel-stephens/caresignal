@@ -446,7 +446,9 @@ const panelError = (code) => Object.assign(new Error(code), { panelCode: code })
 export const markedAsSupport = (current, accountId, at) => ({
   ...current,
   outcome: 'support',
-  supportMarked: true,
+  // A string, like every indexed flag (see `bool` in
+  // ../processing/processIssue.js): the index has no boolean type.
+  supportMarked: 'true',
   escalated: 'false',
   status: 'confirmed',
   decidedBy: accountId,
@@ -615,8 +617,13 @@ export const createPanelResolvers = ({
     };
     const support = (undo, by, at, previous, status) =>
       events.push(supportEvent({ issueId, undo, previous: previous || 'unknown', status, by, at }));
+    // Round 5 (should-fix 1): a decision whose decidedBy/decidedAt is an
+    // undo's undoneBy/undoneAt is that undo's restored status (copied into
+    // `history` by a later mark), not a Confirm or Dismiss. A real Confirm
+    // or Dismiss that undid a mark is rebuilt from `undoneWith` below.
+    const undoneAs = (entry) => history.some((u) => u.undoneBy === entry.decidedBy && u.undoneAt === entry.decidedAt);
     for (const h of history) {
-      if (decided(h)) decision(h.status, h.decidedBy, h.decidedAt);
+      if (decided(h) && !undoneAs(h)) decision(h.status, h.decidedBy, h.decidedAt);
       if (actor(h.markedSupportBy) && isText(h.markedSupportAt)) {
         support(false, h.markedSupportBy, h.markedSupportAt, DECIDED_STATUSES.includes(h.status) ? h.status : 'pending', 'support');
       }
@@ -631,8 +638,7 @@ export const createPanelResolvers = ({
     } else if (decided(property)) {
       // After an undo the top level is the undoing agent, rebuilt above
       // from the undo entry. Only a plain Confirm or Dismiss is added here.
-      const undo = history.find((h) => h.undoneAt === property.decidedAt && h.undoneBy === property.decidedBy);
-      if (!undo) decision(property.status, property.decidedBy, property.decidedAt);
+      if (!undoneAs(property)) decision(property.status, property.decidedBy, property.decidedAt);
     }
     const seen = new Set();
     const unique = events.filter((e) => !seen.has(e.id) && seen.add(e.id));

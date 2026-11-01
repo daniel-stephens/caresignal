@@ -183,7 +183,7 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
     assert.equal(result.conflict, undefined);
     const p = jira.state.property;
     assert.equal(p.outcome, 'support');
-    assert.equal(p.supportMarked, true);
+    assert.equal(p.supportMarked, 'true');
     assert.equal(p.escalated, 'false');
     assert.equal(p.status, 'confirmed');
     assert.equal(p.decidedBy, 'agent-1');

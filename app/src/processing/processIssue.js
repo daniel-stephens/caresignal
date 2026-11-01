@@ -100,14 +100,15 @@ export const PROPERTY_VERSION = 3;
 /**
  * True when an agent marked this ticket as a support need (issue #39, see
  * markSupport in ../resolvers/panel.js): `outcome: "support"` together with
- * `supportMarked: true`, and no crisis. A "support" written by an earlier
+ * `supportMarked: "true"` (or `true`, as the round 4 build stored it), and no
+ * crisis. A "support" written by an earlier
  * build of PR #52 (no `supportMarked`) does not count: CareSignal never
  * lowers urgency automatically.
  */
 export const isMarkedSupport = (property) =>
   Boolean(property) &&
   property.outcome === 'support' &&
-  property.supportMarked === true &&
+  isTrue(property.supportMarked) &&
   property.crisis !== 'true' &&
   !hasCrisis(property.signals);
 
