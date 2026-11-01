@@ -10,13 +10,14 @@
 //      the description first (see `rulesText`), so when two equally strong
 //      sentences match, the description sentence is kept.
 //   2. A quote that comes only from the summary is stored apart, in
-//      `subjectEvidence`, and shown as `Subject: "..."`. See
-//      `splitSubjectEvidence`.
+//      `subjectEvidence`, and shown as `Summary: "..."` (Jira's name for the
+//      field). See `splitSubjectEvidence`.
 //   3. The summary is never joined to the first description sentence in one
 //      quote. The two are separated by a blank line (SUBJECT_BREAK). The phrase
 //      rules split sentences on new lines, so they never cross it, and the LLM
 //      quote check is told where it is (`breaks`, see parseLlmResponse in
-//      ./llm.js) and cuts any quote that crosses it.
+//      ./llm.js) and splits any quote that crosses it into a summary quote
+//      and a description quote, keeping both.
 
 import { foldWithMap } from './llm.js';
 
@@ -56,31 +57,64 @@ const fold = (text) => foldWithMap(text).folded.trim();
 const stripEllipsis = (value) => value.replace(/^(?:\.{3}\s*)+/, '').replace(/(?:\s*\.{3})+$/, '').trim();
 
 /**
+ * Remove a quote whose words are already inside another quote of the same
+ * signal (for example "I want to kill myself" next to "Again, I want to kill
+ * myself."), so the agent does not read the same words twice. Only exact
+ * repeats (after folding case, dashes, quote marks and spaces) are removed;
+ * the longer quote is kept, and the order is kept. A list with fewer than two
+ * quotes is returned as it is.
+ */
+export const dropRepeatedQuotes = (quotes) => {
+  if (!Array.isArray(quotes) || quotes.length < 2) return quotes;
+  const folded = quotes.map((quote) => stripEllipsis(fold(String(quote))));
+  const kept = quotes.filter((_, i) => {
+    const mine = folded[i];
+    if (mine === '') return true;
+    return !folded.some((other, j) => {
+      if (j === i || !other.includes(mine)) return false;
+      // Same words twice: keep the first one only.
+      return other.length > mine.length || j < i;
+    });
+  });
+  // Return the same list when nothing was removed.
+  return kept.length === quotes.length ? quotes : kept;
+};
+
+/**
  * Split each signal's evidence by where the quote came from:
  *   evidence         quotes found in the description (or in neither part,
  *                    which should not happen; they are kept so nothing is
  *                    lost),
- *   subjectEvidence  quotes found only in the summary. Only added when there
- *                    is at least one.
- * The order of the quotes is kept within each list. Nothing is dropped, so a
- * crisis quote is never lost. Signals are copied, never changed in place.
+ *   subjectEvidence  quotes found only in the summary, or quotes that run
+ *                    from the summary into the description (the LLM path
+ *                    keeps one like that whole only when both parts are too
+ *                    short to stand alone, see cutAtBreak in ./llm.js). Only
+ *                    added when there is at least one.
+ * The order of the quotes is kept within each list. A quote is only removed
+ * when its words are already in another quote of the same signal (see
+ * dropRepeatedQuotes), so a crisis quote is never lost. Signals are copied,
+ * never changed in place.
  */
 export const splitSubjectEvidence = (signals, { summary, description } = {}) => {
   const subject = fold(clean(summary));
   const body = fold(clean(description));
   if (!subject) return signals;
+  const both = fold(`${clean(summary)} ${clean(description)}`);
   return signals.map((signal) => {
-    const quotes = Array.isArray(signal.evidence) ? signal.evidence : [];
+    const all = Array.isArray(signal.evidence) ? signal.evidence : [];
+    // The summary is often repeated in the description, so the same words
+    // can be quoted from both. Keep them once.
+    const quotes = dropRepeatedQuotes(all);
     const evidence = [];
     const subjectEvidence = [];
     for (const quote of quotes) {
       const folded = stripEllipsis(fold(quote));
       const inBody = folded !== '' && body.includes(folded);
-      const inSubject = folded !== '' && subject.includes(folded);
+      const inSubject = folded !== '' && (subject.includes(folded) || both.includes(folded));
       if (inSubject && !inBody) subjectEvidence.push(quote);
       else evidence.push(quote);
     }
-    if (subjectEvidence.length === 0) return signal;
+    if (subjectEvidence.length === 0) return quotes === all ? signal : { ...signal, evidence };
     return { ...signal, evidence, subjectEvidence };
   });
 };

@@ -195,7 +195,7 @@ export const cleanSignals = (signals) =>
       confidence: typeof s.confidence === 'string' ? s.confidence : 'low',
       crisis: s.crisis === true,
       evidence: (Array.isArray(s.evidence) ? s.evidence : []).filter((e) => typeof e === 'string' && e),
-      // Quotes found only in the ticket summary, shown as Subject: "...".
+      // Quotes found only in the ticket summary, shown as Summary: "...".
       // Only added when there are some, like `reason` below.
       ...subjectQuotes(s),
       // A blocked AI check (see MODERATION_SIGNAL). The panel shows

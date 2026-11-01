@@ -10,6 +10,7 @@
 //     flag comes only from that block.
 
 import { CATEGORIES, CONFIDENCE_LEVELS } from './rules.js';
+import { dropRepeatedQuotes } from './subject.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 
 const MAX_SNIPPETS = 2;
@@ -44,10 +45,10 @@ const mergePair = (rule, llm) => {
   // If only the weaker side has the crisis flag, its quote goes first.
   const first = weak.crisis && !strong.crisis ? weak : strong;
   const second = first === strong ? weak : strong;
-  const evidence = [];
-  for (const quote of [...first.evidence, ...second.evidence]) {
-    if (evidence.length < MAX_SNIPPETS && !evidence.includes(quote)) evidence.push(quote);
-  }
+  // The rules and the LLM often quote the same sentence, one with and one
+  // without its full stop. Repeats are removed before the MAX_SNIPPETS limit,
+  // so a repeat never takes the place of a different quote.
+  const evidence = dropRepeatedQuotes([...first.evidence, ...second.evidence]).slice(0, MAX_SNIPPETS);
   return {
     category: rule.category,
     label: rule.label,

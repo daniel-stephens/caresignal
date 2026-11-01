@@ -46,11 +46,13 @@ const hasQuotes = (list) => Array.isArray(list) && list.length > 0;
 /**
  * The heading for one signal in the internal note and the agent panel.
  *
- * A crisis signal (`crisis: true`) is shown as CRISIS_TITLE ("Possible risk to
- * life"), never as its category name. The rules and the LLM attach a crisis
- * to a category (often "medical"), but "Serious illness or medical
- * dependency" would hide what the agent needs to know first. The stored
- * `category` does not change, so JQL searches still work.
+ * A crisis signal (`crisis: true`) starts with CRISIS_TITLE ("Possible risk to
+ * life"), with its category name after it in brackets, for example
+ * "Possible risk to life (Abuse or coercion)". The risk comes first because
+ * it is what the agent needs to know first. The category stays, because the
+ * LLM can mark any category as a crisis, and abuse needs a different
+ * procedure from self-harm; without it two crisis signals would look the
+ * same. The stored `category` does not change, so JQL searches still work.
  *
  * A blocked AI check (`reason: 'moderated'`) keeps its category name here,
  * because the note and the panel already add MODERATED_TEXT for it (or show
@@ -58,15 +60,19 @@ const hasQuotes = (list) => Array.isArray(list) && list.length > 0;
  */
 export const signalTitle = (signal) => {
   if (!signal) return '';
-  if (signal.crisis === true && !isModerated(signal)) return CRISIS_TITLE;
-  return signal.label || signal.category || '';
+  const name = signal.label || signal.category || '';
+  if (isRealCrisis(signal)) return name ? `${CRISIS_TITLE} (${name})` : CRISIS_TITLE;
+  return name;
 };
 
-// Evidence quoted from the ticket summary (the subject line), not from the
-// description, is shown with this word in front, so the agent can tell that
-// it is the title the customer typed. See `subjectEvidence` in
-// ../detection/subject.js.
-export const SUBJECT_PREFIX = 'Subject';
+// A crisis found in the ticket text, not only a blocked AI check.
+export const isRealCrisis = (signal) => Boolean(signal) && signal.crisis === true && !isModerated(signal);
+
+// Evidence quoted from the ticket summary, not from the description, is shown
+// with this word in front, so the agent can tell that it is the title the
+// customer typed. "Summary" is what Jira calls that field. See
+// `subjectEvidence` in ../detection/subject.js.
+export const SUBJECT_PREFIX = 'Summary';
 
 /**
  * The short CareSignal status for a ticket, built from the same `view` object
@@ -139,7 +145,20 @@ export const CRISIS_BANNER_TEXT =
 export const crisisBanner = (view) => {
   if (!view || !view.crisis) return null;
   if (view.crisisReason === MODERATED_REASON) return { title: MODERATED_LABEL, text: MODERATED_TEXT, moderated: true };
-  return { title: CRISIS_TITLE, text: CRISIS_BANNER_TEXT, moderated: false };
+  return { title: crisisBannerTitle(view.signals), text: CRISIS_BANNER_TEXT, moderated: false };
+};
+
+// "Possible risk to life (Abuse or coercion)": the banner title names the
+// categories of the crisis signals, the same way signalTitle does, so the
+// status view and the panel agree. With no named crisis signal, it is just
+// CRISIS_TITLE.
+const crisisBannerTitle = (signals) => {
+  const names = [];
+  for (const signal of Array.isArray(signals) ? signals : []) {
+    const name = isRealCrisis(signal) && (signal.label || signal.category);
+    if (typeof name === 'string' && name && !names.includes(name)) names.push(name);
+  }
+  return names.length ? `${CRISIS_TITLE} (${names.join(', ')})` : CRISIS_TITLE;
 };
 
 // Used when the status could not be read for a reason that says nothing about

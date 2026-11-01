@@ -247,10 +247,26 @@ const NOTE_OUTRO =
   'Please review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person.';
 
 // The JSM comment body is a plain string that Jira renders as wiki markup.
-// A few characters are special there: {macros}, [links], |tables| and
-// !images!. Evidence is customer text, so we put a backslash in front of
-// those characters to show them as typed.
-export const escapeWiki = (text) => String(text).replace(/[{}[\]|!\\]/g, (ch) => `\\${ch}`);
+// Evidence is customer text, so it must not be able to change how the note
+// looks. Two steps:
+//   1. Line breaks (and any spaces around them) become one space. Wiki markup
+//      for bullets ("* "), numbered lists ("# "), headings ("h1. ") and quotes
+//      ("bq. ") only works at the start of a line, so a quote that stays on
+//      its own bullet line cannot add a fake bullet or heading.
+//   2. Characters that start wiki formatting get a backslash in front, so they
+//      show as typed: {macros}, [links], |tables|, !images!, *bold*,
+//      _italic_, +underline+, ^sup^, ~sub~, # and the backslash itself.
+//      Two very common characters are escaped only where they can format:
+//      "-" when it is not inside a word (so "self-harm" stays as it is, but
+//      "-strike-" and "---" are escaped), and "?" only as "??" (citation).
+// Bare web addresses are still shown as links by Jira; there is no escape for
+// that in wiki markup.
+const LINE_BREAKS = /\s*(?:\r\n|[\r\n\u0085\u2028\u2029])\s*/gu;
+const WIKI_SPECIAL = /[{}[\]|!\\*_+^~#]|\?\?|(?<![\p{L}\p{N}])-|-(?![\p{L}\p{N}])/gu;
+export const escapeWiki = (text) =>
+  String(text)
+    .replace(LINE_BREAKS, ' ')
+    .replace(WIKI_SPECIAL, (match) => match.replace(/./gu, (ch) => `\\${ch}`));
 
 // A blocked AI check on its own (see MODERATION_SIGNAL) is not a finding, so
 // its line is MODERATED_TEXT, never "Serious illness or medical dependency".
@@ -258,7 +274,7 @@ export const escapeWiki = (text) => String(text).replace(/[{}[\]|!\\]/g, (ch) =>
 // added after that signal's quotes.
 // A crisis signal is headed "Possible risk to life", not its category name
 // (see signalTitle). A quote from the ticket summary is shown as
-// Subject: "...", after the description quotes.
+// Summary: "...", after the description quotes.
 const signalLine = (signal) => {
   if (isModerationOnly(signal)) return MODERATED_TEXT;
   const quotes = [
@@ -465,7 +481,7 @@ export const processIssue = async (issueId, options = {}) => {
 
   // 4. Detect. The text only lives in memory; we store evidence snippets.
   //    The summary and the description are passed apart, so evidence can
-  //    prefer the description and show a summary quote as "Subject: ..."
+  //    prefer the description and show a summary quote as "Summary: ..."
   //    (see ../detection/subject.js).
   const ticket = { summary: fields.summary || '', description: adfToText(fields.description) };
   //    The LLM (when on) gets only the time left in the budget.

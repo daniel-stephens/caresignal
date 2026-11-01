@@ -289,7 +289,7 @@ describe('buildView', () => {
   test('a normal crisis view has no crisis reason and the usual banner', () => {
     const view = buildView(storedProperty(CRISIS));
     assert.equal(view.crisisReason, null);
-    assert.equal(crisisBanner(view).title, 'Possible risk to life');
+    assert.equal(crisisBanner(view).title, 'Possible risk to life (Serious illness or medical dependency)');
     assert.equal(signalDisplay(view.signals[0]).note, null);
   });
 
