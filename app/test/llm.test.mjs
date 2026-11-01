@@ -22,6 +22,7 @@ import {
   moderationMatch,
   MODERATION_STREAK_LIMIT,
   MAX_SCAN_CHARS,
+  MAX_FAILED_ATTEMPTS,
   fetchLlmReply,
   USER_REMINDER,
 } from '../src/detection/llm.js';
@@ -740,6 +741,10 @@ describe('crisis tickets and reply shapes (issue #19)', () => {
       assert.ok(ms < 500, `took ${ms.toFixed(1)} ms`);
     }
     assert.ok(MAX_SCAN_CHARS >= 10000);
+    // The timing bound is loose, so pin the caps that keep the scan linear:
+    // the worst case is about MAX_FAILED_ATTEMPTS * MAX_SCAN_CHARS steps.
+    assert.ok(MAX_SCAN_CHARS <= 20000);
+    assert.ok(MAX_FAILED_ATTEMPTS > 0 && MAX_FAILED_ATTEMPTS <= 50);
   });
 
   test('braces and escaped quotes inside a JSON string do not break the balance', () => {

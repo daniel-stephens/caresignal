@@ -319,7 +319,7 @@ const balancedEnd = (text, start) => {
 // We do not simply stop at the first unclosed `{`, because an object can
 // still start after it: 'I think { the answer is {"signals":[]}'.
 export const MAX_SCAN_CHARS = 20000;
-const MAX_FAILED_ATTEMPTS = 50;
+export const MAX_FAILED_ATTEMPTS = 50;
 
 /**
  * Every top-level balanced `{ ... }` in `text` that parses as a JSON object,
