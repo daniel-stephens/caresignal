@@ -82,6 +82,24 @@ modules:
       edit:
         resource: dashboard
         render: native
+  # "CareSignal settings" (issue #37): the industry preset and the on/off
+  # switches, for Jira admins. Jira lists admin pages under Jira settings >
+  # Apps, which only Jira admins can open; the getSettings and saveSettings
+  # resolvers also check the "Administer Jira" permission as the user
+  # (GET /rest/api/3/mypermissions?permissions=ADMINISTER, read:jira-work),
+  # because display rules are not a security control. No `useAsConfig`: the
+  # Forge docs say a "Configure" page is not shown in the Apps sidebar, and
+  # this page should be, so admins can find it.
+  # Settings live in Forge storage (KVS, scope storage:app, below).
+  # Runs on Atlassian: a UI Kit module with a Forge function resolver, and
+  # Forge-hosted storage, keep the app eligible.
+  jira:adminPage:
+    - key: caresignal-settings
+      resource: admin
+      render: native
+      resolver:
+        function: resolver
+      title: CareSignal settings
   # Runs detection on every newly created issue. The handler itself skips
   # anything that is not a Jira Service Management (service_desk) project.
   #
@@ -169,6 +187,8 @@ resources:
     path: src/frontend/status.jsx
   - key: dashboard
     path: src/frontend/dashboard.jsx
+  - key: admin
+    path: src/frontend/admin.jsx
 permissions:
   scopes:
     # Read issue fields, issue properties, edit metadata (the priorities this
@@ -182,6 +202,11 @@ permissions:
     # Add the internal note through the documented Jira Service Management
     # endpoint POST /rest/servicedeskapi/request/{id}/comment (public: false).
     - write:servicedesk-request
+    # CareSignal settings and their change log (issue #37), in the Forge
+    # Key-Value Store through @forge/kvs. The only scope #37 adds. KVS is
+    # Forge-hosted storage (no egress, data residency follows the site), so
+    # the app stays eligible for Runs on Atlassian.
+    - storage:app
 app:
   runtime:
     name: nodejs24.x

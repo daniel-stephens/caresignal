@@ -34,7 +34,8 @@
 // guidance wording shows on old tickets too.
 
 import { buildGuidance, CRISIS_STEP } from '../detection/guidance.js';
-import { suggestPsr, cleanPsr, psrSummaryText } from '../detection/psr.js';
+import { suggestPsr, cleanPsr, psrSummaryText, psrNeedsFor } from '../detection/psr.js';
+import { DEFAULT_SETTINGS, settingsOf, presetInfo } from '../shared/settings.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 import {
   processIssue as defaultProcessIssue,
@@ -250,11 +251,26 @@ export const revisionOf = (property) =>
 // concurrent re-processing wrote the property again.
 const signalsKey = (property) => JSON.stringify(cleanSignals(property && property.signals));
 
+// Shown in the panel instead of the PSR section for the financial services
+// preset (issue #37). FCA FG21/1 paragraphs 3.17 to 3.19: firms should
+// record and use what customers tell them about their needs, within data
+// protection law (the TEXAS model it describes asks for explicit consent).
+export const FCA_REGISTER_TITLE = "Recording the customer's needs";
+export const FCA_REGISTER_TEXT =
+  "Record the customer's needs (with their consent) in line with FCA FG21/1, so they do not have to explain them again. Only record what they agree to.";
+
 /**
  * Turn a stored property (or null) into what the panel shows. Guidance is
  * generated here from the stored signals.
+ *
+ * `settings` (issue #37) picks the industry preset: its guidance wording,
+ * and its register section (the PSR for energy and water, the FCA FG21/1
+ * note for financial services as `registerNote`, nothing for telecoms).
+ * With the default settings the view is exactly what it was before #37.
  */
-export const buildView = (property, { state } = {}) => {
+export const buildView = (property, { state, settings } = {}) => {
+  const { preset } = settingsOf(settings);
+  const psrNeeds = psrNeedsFor(preset);
   if (!property) return { state: state || STATE.NOT_CHECKED };
   const signals = cleanSignals(property.signals);
   if (signals.length === 0) {
@@ -266,10 +282,11 @@ export const buildView = (property, { state } = {}) => {
   // have stored from the evidence quotes; the full-text needs of issue #28
   // need the ticket text, which the panel does not read, so an old property
   // only gets those once a trigger stores `psr` again).
-  const psr = cleanPsr(property.psr) ?? suggestPsr(signals);
+  // A preset with no register shows no PSR suggestions at all (issue #37).
+  const psr = psrNeeds ? cleanPsr(property.psr, psrNeeds) ?? suggestPsr(signals, { needs: psrNeeds }) : [];
   // The stored top-level crisis flag is authoritative for the banner below,
   // so it also keeps the PSR offer out of the reply (see buildGuidance).
-  const guidance = buildGuidance(signals, { psr, crisis: isTrue(property.crisis) });
+  const guidance = buildGuidance(signals, { psr, crisis: isTrue(property.crisis), preset });
   const crisis = isTrue(property.crisis) || guidance.crisis;
   // Once an agent dismisses the signals, every PSR suggestion built from them
   // is unsupported, and "Copy PSR summary" would hand them a health or
@@ -295,6 +312,12 @@ export const buildView = (property, { state } = {}) => {
     // there are no suggestions, and both empty once the ticket is dismissed).
     psr: showPsr ? psr : [],
     psrSummary: showPsr ? psrSummaryText(psr) : '',
+    // The FCA FG21/1 note for the financial services preset, in place of the
+    // PSR section and hidden on a dismissed ticket like it. Only present
+    // when there is one, so the energy view is unchanged.
+    ...(presetInfo(preset).register === 'fca' && showPsr
+      ? { registerNote: { title: FCA_REGISTER_TITLE, text: FCA_REGISTER_TEXT } }
+      : {}),
     detectedAt: property.detectedAt || null,
     decidedBy: property.decidedBy || null,
     decidedAt: property.decidedAt || null,
@@ -343,6 +366,9 @@ const guarded = async (name, logger, fn) => {
  * @param {Function} [deps.processIssue]
  * @param {Function} [deps.now]        Returns a Date.
  * @param {object} [deps.logger]
+ * @param {Function} [deps.loadSettings]  Returns the CareSignal settings
+ *        (issue #37); called once per resolver call. DEFAULT_SETTINGS by
+ *        default; ./index.js passes the Forge storage loader.
  */
 export const createPanelResolvers = ({
   requestJira,
@@ -350,6 +376,7 @@ export const createPanelResolvers = ({
   processIssue = defaultProcessIssue,
   now = () => new Date(),
   logger = console,
+  loadSettings = async () => DEFAULT_SETTINGS,
 } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createPanelResolvers needs requestJira');
   if (typeof appRequestJira !== 'function') throw new TypeError('createPanelResolvers needs appRequestJira');
@@ -362,11 +389,22 @@ export const createPanelResolvers = ({
     return issueId;
   };
 
+  // The settings for one resolver call, read at most once (issue #37). A
+  // loader that throws gives the defaults, so the panel always renders.
+  const settingsFor = async () => {
+    try {
+      return (await loadSettings()) || DEFAULT_SETTINGS;
+    } catch {
+      logger.error('CareSignal panel: reading settings failed; using defaults');
+      return DEFAULT_SETTINGS;
+    }
+  };
+
   const getPanel = (req) =>
     guarded('getPanel', logger, async () => {
       const issueId = issueOf(req);
       const property = await read(requestJira, issueId);
-      if (property) return { ok: true, view: buildView(property) };
+      if (property) return { ok: true, view: buildView(property, { settings: await settingsFor() }) };
       // No property yet. One more GET (as the user) tells us whether this is
       // a non-service-desk ticket or a brand-new one, so the panel can say so
       // straight away instead of offering "Check this ticket".
@@ -403,6 +441,7 @@ export const createPanelResolvers = ({
 
       const decidedAt = now().toISOString();
       let seenSignals = null;
+      const settings = await settingsFor();
 
       for (let attempt = 0; attempt < MAX_DECIDE_ATTEMPTS; attempt += 1) {
         const current = await read(requestJira, issueId);
@@ -411,7 +450,7 @@ export const createPanelResolvers = ({
 
         if (attempt === 0) {
           if (typeof payload.revision !== 'string' || payload.revision !== revisionOf(current)) {
-            return { ok: true, conflict: true, view: buildView(current) };
+            return { ok: true, conflict: true, view: buildView(current, { settings }) };
           }
           seenSignals = signalsKey(current);
         } else if (signalsKey(current) !== seenSignals || DECIDED_STATUSES.includes(current.status)) {
@@ -419,19 +458,19 @@ export const createPanelResolvers = ({
           // another agent decided after our write was replaced. (Our own
           // decision cannot be here: the read-back showed it was replaced.)
           // Let the agent look again; never overwrite another decision.
-          return { ok: true, conflict: true, view: buildView(current) };
+          return { ok: true, conflict: true, view: buildView(current, { settings }) };
         }
 
         await writeProperty(requestJira, issueId, { ...current, status, decidedBy: accountId, decidedAt });
 
         const after = await read(requestJira, issueId);
         if (after && after.status === status && after.decidedBy === accountId && after.decidedAt === decidedAt) {
-          return { ok: true, view: buildView(after) };
+          return { ok: true, view: buildView(after, { settings }) };
         }
         if (!after) throw panelError(ERROR.NO_PROPERTY);
         if (DECIDED_STATUSES.includes(after.status)) {
           // Someone else decided at the same moment. Their decision stays.
-          return { ok: true, conflict: true, view: buildView(after) };
+          return { ok: true, conflict: true, view: buildView(after, { settings }) };
         }
         // Re-processing replaced our write; try again on the newer value.
       }
@@ -466,8 +505,9 @@ export const createPanelResolvers = ({
   const check = (req) =>
     guarded('check', logger, async () => {
       const issueId = issueOf(req);
+      const settings = await settingsFor();
       const existing = await read(requestJira, issueId);
-      if (existing) return { ok: true, view: buildView(existing) };
+      if (existing) return { ok: true, view: buildView(existing, { settings }) };
 
       const info = await readIssueInfo(requestJira, issueId);
       const early = viewWithoutProperty(info, now());
@@ -476,16 +516,18 @@ export const createPanelResolvers = ({
       if (!(await canEditIssue(requestJira, issueId))) throw panelError(ERROR.NO_PERMISSION);
 
       const latest = await read(appRequestJira, issueId);
-      if (latest) return { ok: true, view: buildView(latest) };
+      if (latest) return { ok: true, view: buildView(latest, { settings }) };
 
-      const result = await processIssue(issueId, { requestJira: appRequestJira, logger });
+      // The same settings as this call's view (issue #37), so the run and
+      // what the panel shows agree.
+      const result = await processIssue(issueId, { requestJira: appRequestJira, logger, settings });
       if (result.outcome === 'skipped' && result.reason === 'not-service-desk') {
         return { ok: true, view: buildView(null, { state: STATE.NOT_SERVICE_DESK }) };
       }
       // Priority or note failures do not stop the panel: the property is
       // stored. Only a count goes back; the panel says some steps failed.
       const actionErrors = (result.errors || []).length;
-      return { ok: true, view: buildView(result.property || null), ...(actionErrors ? { actionErrors } : {}) };
+      return { ok: true, view: buildView(result.property || null, { settings }), ...(actionErrors ? { actionErrors } : {}) };
     });
 
   return { getPanel, decide, check };

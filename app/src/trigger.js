@@ -12,6 +12,8 @@ import {
   isTransientStatus,
   DEFAULT_RETRY_AFTER,
 } from './processing/processIssue.js';
+import { DEFAULT_SETTINGS, effectiveLlm } from './shared/settings.js';
+import { loadSettings as loadStoredSettings } from './settings/store.js';
 
 // Adapter from the plain `(path, init)` requester that processIssue expects to
 // Forge's `requestJira`, which only accepts Route objects. processIssue builds
@@ -25,6 +27,9 @@ export const appRequester = (path, init) => api.asApp().requestJira(assumeTruste
  * "false", "0", "no") to use the rules only, for example during a demo if
  * the LLM is slow or rate limited:
  *   forge variables set CARESIGNAL_LLM off
+ * Since issue #37 a Jira admin can also turn the AI check off on the
+ * CareSignal settings page. The LLM runs only when both allow it, so this
+ * variable still works as a kill switch (see effectiveLlm).
  */
 export const llmEnabled = (env = process.env) => !/^(off|false|0|no)$/i.test(String(env?.CARESIGNAL_LLM ?? '').trim());
 
@@ -55,9 +60,21 @@ export const retryLater = (retryAfter) =>
 /**
  * Build the trigger handler. Dependencies can be swapped so tests can check
  * the event handling without Forge or Jira.
+ *
+ * `loadSettings` returns the CareSignal settings (issue #37). It is called
+ * once per event and the result is passed to processIssue, so one event
+ * always works with one copy. The default is DEFAULT_SETTINGS; the real
+ * handler below passes the Forge storage loader, which never throws (a
+ * failed read gives the defaults and a log line).
  */
 export const createHandler =
-  ({ processIssue = defaultProcessIssue, requestJira = appRequester, logger = console, llm = llmEnabled() } = {}) =>
+  ({
+    processIssue = defaultProcessIssue,
+    requestJira = appRequester,
+    logger = console,
+    llm = llmEnabled(),
+    loadSettings = async () => DEFAULT_SETTINGS,
+  } = {}) =>
   async (event) => {
     const issueId = event && event.issue && event.issue.id;
     if (!issueId) {
@@ -67,9 +84,11 @@ export const createHandler =
     // On a retry, Forge adds `retryContext` with the attempt number.
     const attempt = event.retryContext && event.retryContext.retryCount ? ` retry=${event.retryContext.retryCount}` : '';
 
+    const settings = await readSettingsSafely(loadSettings, logger);
+
     let result;
     try {
-      result = await processIssue(issueId, { requestJira, logger, llm });
+      result = await processIssue(issueId, { requestJira, logger, llm: effectiveLlm(llm, settings) ? llm : false, settings });
     } catch (error) {
       // Rate limits (429) and Jira outages (5xx) are worth a retry. Anything
       // else (403, 404, bad data) would fail the same way again, so log it
@@ -102,6 +121,22 @@ export const createHandler =
     return undefined;
   };
 
+/**
+ * Call a settings loader and fall back to DEFAULT_SETTINGS if it throws, so
+ * a storage problem never stops a ticket being checked. Logs only that it
+ * failed, never a value.
+ */
+export const readSettingsSafely = async (loadSettings, logger = console) => {
+  try {
+    return (await loadSettings()) || DEFAULT_SETTINGS;
+  } catch {
+    logger.error('CareSignal: reading settings failed; using defaults');
+    return DEFAULT_SETTINGS;
+  }
+};
+
 // The env flag is read on each event, so `forge variables set` takes effect
-// on the next deploy without a code change.
-export const handler = (event) => createHandler({ llm: llmEnabled() })(event);
+// on the next deploy without a code change. The settings are read from Forge
+// storage on each event (issue #37).
+export const handler = (event) =>
+  createHandler({ llm: llmEnabled(), loadSettings: () => loadStoredSettings({ logger: console }) })(event);

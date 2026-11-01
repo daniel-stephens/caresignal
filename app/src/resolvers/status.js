@@ -35,6 +35,13 @@
 //     last lozenge when this function fails or returns nothing (checked on
 //     the dev site), so a grey label here could hide a crisis.
 //
+// Settings (issue #37): none of them changes the lozenge. The preset only
+// changes wording (guidance, register section), which the lozenge does not
+// show, and the on/off settings act when a ticket or comment is checked, so
+// what is stored is already their result. So this function does not read
+// the settings, which keeps it to one Jira call on every issue view. (The
+// status panel's content uses getPanel, which does read them.)
+//
 // The property is parsed only once, in buildView (./panel.js). When there is
 // no property yet, the same readIssueInfo + viewWithoutProperty steps as
 // getPanel run, so the header and the panel content always agree. This

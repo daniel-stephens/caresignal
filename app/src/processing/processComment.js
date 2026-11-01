@@ -115,7 +115,8 @@
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { shouldEscalate, hasCrisis } from '../detection/rules.js';
-import { suggestPsr, canScanText, pendingFromTexts } from '../detection/psr.js';
+import { suggestPsr, canScanText, pendingFromTexts, psrNeedsFor } from '../detection/psr.js';
+import { settingsOf } from '../shared/settings.js';
 import {
   mergeCommentSignals,
   compactSignals,
@@ -144,6 +145,7 @@ import {
   errorSummary,
   NOTE_MARKER,
   NOTE_OUTRO,
+  noteFooterLines,
   COMMENT_NOTE_MARKER,
   COMMENT_NOT_INTERNAL,
   PROPERTY_VERSION,
@@ -244,11 +246,17 @@ const noteOpen = (property, record) => !record.noteCommentId && !record.noteErro
  * Does this comment record still need its actions (priority, note)? Only a
  * record that escalates or re-opened the ticket, and only while its note is
  * not posted (and may be), or (when it escalates) the priority was never
- * checked.
+ * checked. An action turned off in the settings (issue #37) is never
+ * needed, so a record whose actions are all off is done at once.
  */
-export const needsActions = (property, record) =>
-  wantsNote(record) &&
-  (noteOpen(property, record) || (record.escalate === true && property.priorityChecked !== true));
+export const needsActions = (property, record, settings) => {
+  const { addNote, raisePriority } = settingsOf(settings);
+  return (
+    wantsNote(record) &&
+    ((addNote && noteOpen(property, record)) ||
+      (raisePriority && record.escalate === true && property.priorityChecked !== true))
+  );
+};
 
 /**
  * The PSR fields to store after a comment (issue #28): `psr` worked out from
@@ -258,15 +266,18 @@ export const needsActions = (property, record) =>
  * added to `pendingPsr`. A ticket with no signals never gets `psr` entries
  * from this, and its `psr` field is left as it was.
  */
-const withPsr = (property, current, signals, texts) => {
+const withPsr = (property, current, signals, texts, needs = psrNeedsFor()) => {
+  // A preset with no register (issue #37): `psr` and `pendingPsr` are left
+  // exactly as they were.
+  if (!needs) return { ...property };
   const out = { ...property };
   delete out.pendingPsr;
   if (canScanText(signals)) {
-    out.psr = suggestPsr(signals, { texts, earlier: current.psr, pending: current.pendingPsr });
+    out.psr = suggestPsr(signals, { texts, earlier: current.psr, pending: current.pendingPsr, needs });
     return out;
   }
-  if (signals.length) out.psr = suggestPsr(signals, { texts, earlier: current.psr });
-  const pending = pendingFromTexts(texts, current.pendingPsr);
+  if (signals.length) out.psr = suggestPsr(signals, { texts, earlier: current.psr, needs });
+  const pending = pendingFromTexts(texts, current.pendingPsr, needs);
   if (pending.length) out.pendingPsr = pending;
   return out;
 };
@@ -304,7 +315,9 @@ const withPsr = (property, current, signals, texts) => {
  *   - "confirmed" stays confirmed; the new signals are added.
  * A dismissed ticket that is not re-opened is never escalated.
  */
-export const mergeCommentIntoProperty = (current, { commentId, signals, at, token, text = '' }) => {
+export const mergeCommentIntoProperty = (current, { commentId, signals, at, token, text = '', preset }) => {
+  // The PSR needs list of the industry preset, or null for none (issue #37).
+  const needs = psrNeedsFor(preset);
   const before = Array.isArray(current.signals) ? current.signals : [];
   const compact = compactSignals(signals);
   // This comment's text, for the PSR full-text scan (issue #28).
@@ -318,7 +331,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     // item 5, see pendingFromTexts in ../detection/psr.js).
     const base = { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) };
     return {
-      property: texts.length ? withPsr(base, current, before, texts) : base,
+      property: texts.length ? withPsr(base, current, before, texts, needs) : base,
       record: null,
       changes: [],
       escalate: false,
@@ -352,7 +365,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     categories: merged.signals.map((s) => s.category),
     signals: merged.signals,
     comments: [...recordsOf(current), record],
-  }, current, merged.signals, texts);
+  }, current, merged.signals, texts, needs);
 
   if (reopened) {
     property.status = 'pending';
@@ -397,8 +410,11 @@ const NOTE_REOPENED =
  *   (issue #28, for example "my baby is 1") are named in the note's PSR line
  *   too, like the panel shows them (issue #28 review item 6). Only the need
  *   names go into the note, never the text.
+ * @param {string} [preset]  The industry preset (issue #37): its PSR needs
+ *   list (none without a register) and its regulator line at the end.
  */
-export const buildCommentNoteText = (property, record, ownSignals = null, text = '') => {
+export const buildCommentNoteText = (property, record, ownSignals = null, text = '', preset) => {
+  const needs = psrNeedsFor(preset);
   const changed = Array.isArray(record.changed) ? record.changed : [];
   const own = Array.isArray(ownSignals) ? ownSignals : Array.isArray(record.signals) ? record.signals : [];
   const stored = Array.isArray(property.signals) ? property.signals : [];
@@ -433,9 +449,10 @@ export const buildCommentNoteText = (property, record, ownSignals = null, text =
     ...crisisLine(noteSignals),
     '',
     ...noteSignals.map((s) => `* ${signalLine(s)}`),
-    ...psrLine(suggestPsr(noteSignals, { texts: isText(text) ? [{ text, comment: true }] : [] })),
+    ...(needs ? psrLine(suggestPsr(noteSignals, { texts: isText(text) ? [{ text, comment: true }] : [], needs })) : []),
     '',
     NOTE_OUTRO,
+    ...noteFooterLines(preset),
   ].join('\n');
 };
 
@@ -453,6 +470,11 @@ export const buildCommentNoteText = (property, record, ownSignals = null, text =
  * @param {Function} [options.sleep]  (ms) => Promise; swapped in tests.
  * @param {number} [options.settleMs]
  * @param {string} [options.token]    This run's claim token; random by default.
+ * @param {object} [options.settings] The CareSignal settings (issue #37),
+ *   loaded once by the caller. Defaults to DEFAULT_SETTINGS. With
+ *   monitorComments off nothing is read at all ('skipped', 'comments-off');
+ *   aiCheck off means no LLM; raisePriority, targetPriority and addNote
+ *   control the actions; the preset picks the PSR list and note wording.
  *
  * @returns {Promise<object>} { outcome, reason?, property?, record?, changes?,
  *   escalated?, reopened?, retryAfter?, errors[] } where outcome is one of:
@@ -475,11 +497,16 @@ export const processComment = async (issueId, commentId, options = {}) => {
     // Node 24 has the Web Crypto API as a global.
     token = globalThis.crypto.randomUUID(),
   } = options;
+  const settings = settingsOf(options.settings);
+  const { preset } = settings;
   const startedMs = clock();
   if (typeof requestJira !== 'function') throw new TypeError('processComment needs options.requestJira');
   if (issueId == null || issueId === '') throw new TypeError('processComment needs an issue id');
   const id = commentId == null ? '' : String(commentId);
   if (!COMMENT_ID.test(id)) return { outcome: 'skipped', reason: 'no-comment', errors: [] };
+  // Comment monitoring turned off in the settings (issue #37): no Jira call,
+  // no detection, nothing stored.
+  if (!settings.monitorComments) return { outcome: 'skipped', reason: 'comments-off', errors: [] };
 
   // 1. The ticket: service desk only. The reporter and priority are used below.
   const issueResponse = await requestJira(`${issuePath(issueId)}?fields=${FIELDS.join(',')}`, GET);
@@ -506,7 +533,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
   const early = await readProperty(requestJira, issueId);
   if (!early) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
   const earlyRecord = recordFor(early, id);
-  if ((earlyRecord && !needsActions(early, earlyRecord)) || (!earlyRecord && isQuiet(early, id))) {
+  if ((earlyRecord && !needsActions(early, earlyRecord, settings)) || (!earlyRecord && isQuiet(early, id))) {
     return { outcome: 'skipped', reason: 'already-checked', property: early, errors: [] };
   }
   if (!earlyRecord && recordsOf(early).length >= MAX_COMMENTS) {
@@ -520,7 +547,8 @@ export const processComment = async (issueId, commentId, options = {}) => {
   let detection = null;
   if (!earlyRecord) {
     let llmOption = false;
-    if (llm) {
+    // The AI check setting can only turn the LLM off (issue #37).
+    if (llm && settings.aiCheck) {
       const base = llm === true ? {} : llm;
       const timeoutMs = llmTimeBudget(startedMs, clock(), base.timeoutMs ?? DEFAULT_TIMEOUT_MS, commentReserveMs(settleMs));
       if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
@@ -542,7 +570,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
     if (recordFor(current, id) || isQuiet(current, id)) {
       return { outcome: 'skipped', reason: 'already-checked', property: current, errors: [] };
     }
-    const mergeQuiet = (latest) => mergeCommentIntoProperty(latest, { commentId: id, signals: [], at: now().toISOString(), token, text });
+    const mergeQuiet = (latest) => mergeCommentIntoProperty(latest, { commentId: id, signals: [], at: now().toISOString(), token, text, preset });
     let quietProperty = mergeQuiet(current).property;
     const psrKey = (p) => JSON.stringify([p.psr ?? null, p.pendingPsr ?? null]);
     if (psrKey(quietProperty) === psrKey(current)) {
@@ -588,7 +616,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
       const at = now().toISOString();
       const existing = recordFor(current, id);
       if (existing) {
-        if (!needsActions(current, existing)) {
+        if (!needsActions(current, existing, settings)) {
           return { done: { outcome: 'skipped', reason: 'already-checked', property: current, errors: [] } };
         }
         const claimedAt = Date.parse(existing.claimAt || '');
@@ -607,7 +635,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
         // replaced it). Nothing was detected, so let a retry start over.
         return { done: { outcome: 'conflict', reason: 'record-lost', errors: [conflictError()] } };
       }
-      const result = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at, token, text });
+      const result = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at, token, text, preset });
       return { property: result.property, info: { changes: result.changes, reopened: result.reopened } };
     },
     check: (after) => {
@@ -630,7 +658,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
     reopened: merge.info.reopened,
   };
   // Another delivery of this event claimed the actions after our write.
-  if (merge.verdict === 'other' || !needsActions(property, record)) return { ...base, property, errors: [] };
+  if (merge.verdict === 'other' || !needsActions(property, record, settings)) return { ...base, property, errors: [] };
 
   // 6. Actions, as in processIssue: priority at most once per ticket (only
   //    when the comment escalates), then the note. Each failure is recorded
@@ -650,9 +678,9 @@ export const processComment = async (issueId, commentId, options = {}) => {
   };
 
   const patch = { priorityChecked: false, priorityRaised: false, noteCommentId: null, noteError: null, ticketNoteError: null };
-  if (record.escalate === true && property.priorityChecked !== true) {
+  if (settings.raisePriority && record.escalate === true && property.priorityChecked !== true) {
     try {
-      const result = await raisePriority(requestJira, issueId, fields.priority);
+      const result = await raisePriority(requestJira, issueId, fields.priority, settings.targetPriority);
       patch.priorityRaised = result.raised;
       patch.priorityChecked = true;
       if (!result.raised) logger.info(`CareSignal: priority unchanged on ${issueId} (${result.reason})`);
@@ -661,7 +689,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
       patch.priorityChecked = !isTransientStatus(error.status);
     }
   }
-  if (noteOpen(property, record)) {
+  if (settings.addNote && noteOpen(property, record)) {
     if (clock() - startedMs > NOTE_DEADLINE_MS) {
       // Too late to post and still save the note's id before Forge stops
       // this run. Save what we have (step 7 releases the claim) and retry.
@@ -670,7 +698,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
       try {
         patch.noteCommentId =
           (await findExistingNote(requestJira, issueId, commentNoteMarker(id))) ||
-          (await postInternalNote(requestJira, issueId, buildCommentNoteText(property, record, ownSignals, text)));
+          (await postInternalNote(requestJira, issueId, buildCommentNoteText(property, record, ownSignals, text, preset)));
       } catch (error) {
         fail('comment', error);
         if (error.code === COMMENT_NOT_INTERNAL) {
@@ -715,7 +743,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
         // A run that only claimed (a retry) has no detection to merge
         // again: ask Forge to retry, and that run merges from scratch.
         if (!detection) return { done: { lost: true } };
-        latest = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at: record.at, token, text }).property;
+        latest = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at: record.at, token, text, preset }).property;
       }
       const comments = recordsOf(latest).map((c) => (String(c.id) === id ? finish(c) : c));
       return {

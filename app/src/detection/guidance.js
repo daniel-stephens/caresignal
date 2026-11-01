@@ -86,9 +86,8 @@ export const GUIDANCE = {
       'Just reply with what suits you, and we\'ll do our best to stick to that.',
   },
 
-  // TODO: "supply", "disconnected" and "needs power" are energy wording. Move
-  // them into the planned industry presets (energy, banking, telecoms; see
-  // CareSignal-Plan.md) so banks and telcos get the right steps.
+  // "Supply", "disconnected" and "needs power" are energy wording. The
+  // other industry presets (issue #37) replace this entry; see OVERRIDES.
   medical: {
     nextSteps: [
       STEP_PSR,
@@ -160,6 +159,156 @@ export const GUIDANCE = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Industry presets (issue #37)
+// ---------------------------------------------------------------------------
+//
+// GUIDANCE above is the energy preset, unchanged. The other presets change
+// only the wording that is about energy (the supply, power cuts, the
+// Priority Services Register), and keep everything else: the abuse, scams
+// and crisis wording is the same in every sector. Each preset below lists
+// only what differs from energy. The rules at the top of this file apply to
+// every word here: no labels, no presuming, no promises, no phone numbers.
+//
+// Sources (checked 1 Nov 2026; full links in ../shared/settings.js):
+//   - Water: Ofwat's PSR standards (Nov 2024 consultation, standards from
+//     1 April 2025) list "delivery of alternative water supplies during an
+//     interruption" as a PSR service, and water companies note a need for a
+//     constant supply, for example for home dialysis (Cambridge Water's PSR
+//     form; see ../detection/psr.js). Household water cannot be cut off for
+//     unpaid bills in England and Wales (Water Industry Act 1999), so the
+//     water steps do not mention disconnection. WaterSure caps bills for
+//     some households that use a lot of water for a medical reason.
+//   - Telecoms: Ofcom General Condition C5.3 asks providers to record the
+//     needs of customers who may be vulnerable, and C5.13 requires priority
+//     fault repair for disabled customers with a genuine need. Ofcom's guide
+//     "Treating vulnerable customers fairly" (2020, updated 2022 for
+//     customers in debt) recommends avoiding or limiting service
+//     restrictions as a way to collect payment. There is no register.
+//   - Financial services: FCA FG21/1 paragraphs 3.17 to 3.19 (record and
+//     use what customers tell you about their needs, within data protection
+//     law; the TEXAS model asks for explicit consent), and the Consumer Duty.
+//     There is no register.
+
+// The register step for each preset: the PSR offer where there is a
+// register, a "record the needs" step where there is not.
+const STEP_RECORD_FCA =
+  'Record the customer\'s needs (with their consent) in line with FCA FG21/1, so they do not have to explain them again.';
+const REGISTER_STEP = {
+  energy: STEP_PSR,
+  water: STEP_PSR,
+  telecoms: STEP_CONSENT_NOTE,
+  finance: STEP_RECORD_FCA,
+};
+
+// The last paragraph of the reply when there are PSR suggestions, or null
+// when the preset has no register.
+const PSR_REPLY_BY_PRESET = {
+  energy: PSR_REPLY,
+  water:
+    'If it would help, we can add your household to our free Priority Services Register, ' +
+    'which gives extra support such as deliveries of bottled water if your supply is interrupted. ' +
+    'We\'ll only do this if you\'d like us to, so just let us know.',
+  telecoms: null,
+  finance: null,
+};
+
+// The per-category wording that differs from energy. A category not listed
+// here uses the energy wording as it is.
+const OVERRIDES = {
+  water: {
+    medical: {
+      nextSteps: [
+        STEP_PSR,
+        'Ask whether anyone in the home needs a constant water supply for a medical reason (for example home dialysis), and note it on the account so they get priority help if the supply is interrupted.',
+        STEP_CONSENT_NOTE,
+      ],
+      reply:
+        'Thank you for letting us know, and I\'m sorry things are difficult at the moment.\n\n' +
+        'Is there anyone at home who needs water for a medical reason, such as home dialysis? ' +
+        'If so, please let us know, so we can plan for it if your supply is ever interrupted. ' +
+        'We can also look at extra support that may help.',
+    },
+    financial: {
+      nextSteps: [
+        STEP_PAUSE_COLLECTIONS,
+        'Discuss an affordable payment plan based on what the customer can realistically pay.',
+        'Signpost free, independent debt advice: StepChange, National Debtline or Citizens Advice.',
+        'Check whether the customer may be eligible for a social tariff, WaterSure or any other support you offer.',
+      ],
+    },
+  },
+  telecoms: {
+    medical: {
+      nextSteps: [
+        'Avoid restricting or cutting off the service while the account is reviewed.',
+        'Ask whether anyone in the home relies on their phone line or broadband, for example for a personal alarm or telecare, and note it on the account.',
+        'If the customer is disabled and relies on the line, check whether they need priority fault repair.',
+        STEP_CONSENT_NOTE,
+      ],
+      reply:
+        'Thank you for letting us know, and I\'m sorry things are difficult at the moment.\n\n' +
+        'Does anyone at home rely on your phone line or broadband, for example for a personal alarm? ' +
+        'If so, please let us know, so we can take it into account. ' +
+        'We can also look at extra support that may help.',
+    },
+    financial: {
+      nextSteps: [
+        STEP_PAUSE_COLLECTIONS,
+        'Avoid restricting or cutting off the service while you agree a way forward with the customer.',
+        'Discuss an affordable payment plan based on what the customer can realistically pay.',
+        'Signpost free, independent debt advice: StepChange, National Debtline or Citizens Advice.',
+        'Check whether the customer may be eligible for a social tariff or any other support you offer.',
+      ],
+    },
+  },
+  finance: {
+    medical: {
+      nextSteps: [
+        'Ask whether their health affects how they would like to manage the account or be contacted, and make reasonable adjustments.',
+        'Consider whether any collections, fees or account action should be paused while the account is reviewed.',
+        STEP_RECORD_FCA,
+      ],
+      reply:
+        'Thank you for letting us know, and I\'m sorry things are difficult at the moment.\n\n' +
+        'We\'d like to make dealing with your account as easy as possible for you. ' +
+        'Is there anything that would help, such as a different way of contacting you or more time? ' +
+        'We can also look at extra support that may help.',
+    },
+  },
+};
+
+// A category's guidance under a preset: the override, with the energy
+// wording for anything the override leaves out, and the energy register step
+// swapped for the preset's own.
+const categoryGuidance = (preset, category) => {
+  const base = GUIDANCE[category];
+  const override = (OVERRIDES[preset] && OVERRIDES[preset][category]) || {};
+  const registerStep = REGISTER_STEP[preset] || STEP_PSR;
+  return {
+    nextSteps: (override.nextSteps || base.nextSteps).map((step) => (step === STEP_PSR ? registerStep : step)),
+    reply: override.reply || base.reply,
+  };
+};
+
+// Guidance for every preset, worked out once. GUIDANCE_BY_PRESET.energy has
+// the same steps and replies as GUIDANCE.
+export const GUIDANCE_BY_PRESET = Object.fromEntries(
+  Object.keys(REGISTER_STEP).map((preset) => [
+    preset,
+    Object.fromEntries(Object.keys(GUIDANCE).map((category) => [category, categoryGuidance(preset, category)])),
+  ])
+);
+
+// Known preset, or energy.
+const presetOf = (preset) => (Object.hasOwn(REGISTER_STEP, preset) ? preset : 'energy');
+
+/** The register step and PSR reply paragraph a preset uses (for tests). */
+export const presetWording = (preset) => {
+  const key = presetOf(preset);
+  return { registerStep: REGISTER_STEP[key], psrReply: PSR_REPLY_BY_PRESET[key] };
+};
+
 // "Hi Sam," or "Hi there," when we do not have a usable name.
 const greeting = (customerName) => {
   const name = typeof customerName === 'string' ? customerName.trim() : '';
@@ -205,7 +354,12 @@ const isConfident = (s) => s.confidence !== 'low';
  * the PSR offer must never sit under that banner. `crisis` changes nothing
  * else in the guidance.
  */
-export const buildGuidance = (signals, { customerName, psr, crisis: crisisFlag = false } = {}) => {
+export const buildGuidance = (signals, { customerName, psr, crisis: crisisFlag = false, preset } = {}) => {
+  // Issue #37: the industry preset's wording (energy when not given).
+  const key = presetOf(preset);
+  const wording = GUIDANCE_BY_PRESET[key];
+  const registerStep = REGISTER_STEP[key];
+  const psrReply = PSR_REPLY_BY_PRESET[key];
   // Accept signal objects or plain category keys; ignore unknown categories
   // and anything that is not a list.
   const all = (Array.isArray(signals) ? signals : [])
@@ -223,18 +377,20 @@ export const buildGuidance = (signals, { customerName, psr, crisis: crisisFlag =
   const crisisStep = realCrisis ? CRISIS_STEP : moderatedOnly ? MODERATED_STEP : null;
   const nextSteps = crisisStep ? [crisisStep] : [];
   for (const category of found) {
-    for (let step of GUIDANCE[category].nextSteps) {
+    for (let step of wording[category].nextSteps) {
       if (step === STEP_VERIFY_HELD && found.includes('abuse')) step = STEP_VERIFY_HELD_ABUSE;
       if (!nextSteps.includes(step)) nextSteps.push(step);
     }
   }
 
   const hasPsr = Array.isArray(psr) && psr.length > 0 && found.length > 0;
-  if (hasPsr && !nextSteps.includes(STEP_PSR)) nextSteps.push(STEP_PSR);
+  // A preset with no register (psrReply null) never gets PSR suggestions;
+  // this is a second guard.
+  if (hasPsr && psrReply && !nextSteps.includes(registerStep)) nextSteps.push(registerStep);
 
   const category = confident[0] || found[0] || null;
-  const body = realCrisis && category !== 'abuse' ? CRISIS_REPLY : category && GUIDANCE[category].reply;
-  const offerPsr = hasPsr && !crisis && crisisFlag !== true && !found.includes('abuse');
-  const reply = category ? `${greeting(customerName)}\n\n${body}${offerPsr ? `\n\n${PSR_REPLY}` : ''}` : '';
+  const body = realCrisis && category !== 'abuse' ? CRISIS_REPLY : category && wording[category].reply;
+  const offerPsr = hasPsr && Boolean(psrReply) && !crisis && crisisFlag !== true && !found.includes('abuse');
+  const reply = category ? `${greeting(customerName)}\n\n${body}${offerPsr ? `\n\n${psrReply}` : ''}` : '';
   return { category, crisis, moderatedOnly, crisisStep, nextSteps, reply };
 };

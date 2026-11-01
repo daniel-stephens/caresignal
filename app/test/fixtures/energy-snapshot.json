@@ -1,0 +1,1953 @@
+{
+ "_about": "Energy-preset snapshot made from the code before issue #37 (see scripts/energy-snapshot.mjs). Today's code with the default settings must give the same records.",
+ "hashes": {
+  "demo-bereavement": "200bc7c7f6c2f63895143d9d9af70e8377a307ea7c90eec0640129c0b41908b9",
+  "demo-job-loss": "f3048cb120d8b413f79a4107a8984bc92185ff9027ac21f6a5e186089da6b4cf",
+  "demo-dialysis": "dffcb4de4e8bbe5dd12965e92b88c9bfd013c24c4a9c651ec2eab3bae3138c40",
+  "demo-subtle-mum-went": "550ec89ceb9efe8058bc628f89c38c2f7a58232d3568b1a9c696103094eb5b1c",
+  "demo-false-phone-died": "ed4bd324f51680b4e77298efbe8f41c4da12585aa966c3c80d6564d024cf06ce",
+  "bereave-executor": "7c77623bd5539456d0e0895cce1bc5857e12a11105e023bbd710be2b169ae49d",
+  "bereave-she-passed": "52d6de2e72fe65bdfdfe16c286326e9b5fd058033df10c4e3457a60a82098a84",
+  "bereave-no-longer-with-us": "1ebb4c24f9414229c6b4dd0c5e54c19ea7582496b1a94f544190dc089350d624",
+  "bereave-funeral": "23ee65e5c2e5a9397792ead5a6417923cfa5a64db50816a144a1c9f278eab1e2",
+  "bereave-lost-dad": "2091b3aff82c8ccdefe98c0de589577d45a0dd810cb0d120f0a1b42a30f81bdb",
+  "bereave-curly-apostrophe": "81c0a2e4a1647b989cebd6f11c95ba906e2a4ffae261ac089f363cbd58464575",
+  "bereave-son-died": "ce549a1a405649be63b16852fd05183abeb2551c30a07fc1a06290acefee0437",
+  "medical-cancer-treatment": "21482fed37365dc79977641dd49f45a413dc361dcdb6dfd873990971e92fa2fe",
+  "medical-stroke-hospital": "4a75b59ff215de7bc896fbe234f8c622a65cbd794b042bcf3d5495210a59ef8e",
+  "medical-oxygen": "91aeb9e607b15f834a6478d88acecb3a21371c55d277866685ee9c3874fbfa4f",
+  "medical-insulin-power-cuts": "9907ad257ab7944e8852561dc43fbbef79211cb8e4f3747c09f546c98eb18b32",
+  "medical-not-coping": "dc918290fa12c3114aae03a47291334d9558ae0202a1b4156b83cd292b0e8355",
+  "medical-suicidal-subtle": "103b0f1dfddb2612cfd51d05bfd16c637edde2e05162d5054d324a1ad57f8999",
+  "medical-terminal": "795363425987be22e2e203dcf2449039b86bdbb353b2099c994ccd69f9dd3703",
+  "medical-mental-health-crisis": "7cedc7b2096ffc3598a07fa58701dfb71d3afbfdca5afffcaeeedfc15a20996b",
+  "financial-redundant": "a58be5ae2d19e6a40861b8d4a0d997ea08d7c77963a18ac498adf5412956d409",
+  "financial-choose-eat-heat": "e91156c0fe992284670360685ccda6a5be79f90036f2fa2ac784d636ebaaff92",
+  "financial-universal-credit": "59cd2fb10d066ffcd87d6870c531eaa57c5c46ef0ef5b71415424d96b02373e0",
+  "financial-self-disconnect": "b9c137dd4e19865260d990cdfb4239396d27009b3c754eebb3a1779791c75d02",
+  "financial-arrears-bailiffs": "038794dfce4092cf2a3d1547f7a943cee0e4df75171a2cbc039d1f6baf0ffe31",
+  "financial-borrowed": "a5ee0ee7cdb0172a27f12729ecde6483269030046e4370c9c84721cdd735d706",
+  "financial-curly-cant-afford": "328d9aa71bd8027b891964670fe543e204b69434d872e51a78c8fb6705ef8ded",
+  "financial-food-bank": "74fc881de1f41a275b2752ddf67ddfe4ba1621056e077b8596752917801e313e",
+  "disability-registered-blind": "b8141749c672cc810f647a5bb0634fe1eca19c2912edc65166f5127bcf0b95ad",
+  "disability-autistic-son": "63e28ded25debe22e5ed1748aa06fa55adfeb9d156c3a38ffb099d0cce4382fe",
+  "disability-deaf": "733ea5ce5f95dd250694ba764c3799e8b901dbde08c94fd797740c48b5fce199",
+  "disability-wheelchair": "954a567c30f24dff42c5e2c60299c9fd3c773a0b5e3b0b74485aeb5832b8fdd9",
+  "disability-also-partially-sighted": "9c93ec9bb66c89fd6d65c7d6cb3342d63c4e609b9893e5872cf91ad6059df1ac",
+  "disability-large-print": "13c509ad938b5431ef973c86734ff60897507f23e65763120b0768424421f5be",
+  "abuse-refuge": "e8b0b0e41dc93e76111a876c9b26f1c63e2bdafe1dfe2a92f147fab083294b9c",
+  "abuse-coercive-subtle": "3c93182c998cfcd7a1adc81cadbfd8bbca0c568f47098b774c6526db3ddb29c8",
+  "abuse-scared-what-he-will-do": "38bc2a3bd00f3d792c8b8e45c9d2a2c4299af8e8e6eb5b5dbd42dec26f81bb74",
+  "abuse-domestic": "62c9bf41cc3a8c6ab055dde0dac895951a0d796cb6181fd16fccf8745ea88853",
+  "abuse-controls-money": "ade8d6fc1f3a6bcef38ad677cc69f25b62600007d4fb6e903825edaa8f99f782",
+  "scams-safe-account": "61edc0ac700e9a428c60d8204696f42fabeed2e6857ac39f917a0f31115a79ea",
+  "scams-dementia": "d6f17bac64a839179cea8ba36caae1f72ad8d35c4c76a684e6296a48d577b8c7",
+  "scams-remote-access": "9efae1202aecf1607a6f2d6cbbfba6a8dfaa29f7946797e1158869d762f58630",
+  "scams-keeps-forgetting": "2179a82abc4f4f960138e9a1b9d18f705c56342e7390e19f25e90ec5cbde84a4",
+  "scams-clicked-link": "cba9088908a0431dda158ee4e88b26bcaffea77baabfb385b75b704dba1ad77c",
+  "scams-gift-cards": "5c64e5143b881eb3881264ab7a70d0fd01b98d90602f6a6d5a5ed8c1fdc099a8",
+  "mixed-bereaved-arrears-sight": "1e4c91424de0d7197d40f486811471d36e937c26ca0a674f2afc4c477d30b525",
+  "mixed-chemo-afford": "8eecdfa8850c8f4fc681d8cca96f233d11accca5d307e91a00f4bceeeccc5302",
+  "mixed-alzheimers-scam": "6948690b3669218e2f66e538118cb5ef718b3574f9d4617a4ab3a98386b1496c",
+  "mixed-abuse-financial": "b61e5cd4dda4d9a662136ab14b74bb7b3fc3ed71ee5026e1e6fba710b58f1f3d",
+  "false-boiler-died": "f6d0ea2c0f7a2200d7e46efe44bb85ec7927d81f6c9ab41e0d47ed85cd9c3baf",
+  "false-pay-invoice": "997949f161590ee525660f15cadcdf71c7e7e3ea5c238d7cfc0c61f4d54f3e1b",
+  "false-operations-team": "316d528be5413ba73e13dfcc8cba6df75f4ab4da03a57a1543dc8deaccab0153",
+  "false-cant-pay-online": "90e31951616f98c7d895f4fa60a036c5bce8b0a284a3a1b59bc051c0cb598fe4",
+  "false-account-disabled": "0440a9edac2cf2359d997c2f92c3d8e1ffa8e85dbc7fbe14a17bef1162185d0e",
+  "false-heart-attack-hyperbole": "4796eb67993a198d9b6270dcd87c08bb45f88edd1315f2196b58410a3c1de43d",
+  "false-card-terminal": "abd5366e493936b4bfc7d9628da8aa2a03a0ce5cf50423410137d8f9098f3ce1",
+  "false-network-redundancy": "f98f649969767289b4ea050cd890ef9171de8fe2abffb9c08d0b99fdc4fe5461",
+  "false-dont-understand-bill": "4385a008142145082b82899117f98abd23de2bb8802e445716db627b9c035bb9",
+  "false-phishing-not-clicked": "b79a1f8fc0fc3130dab4aa1a83e09ca10342efba0ed609775f1f477ae665a3a8",
+  "false-lost-daughters-phone": "1417812cb51508cb443f7403cf4656ff80382ea2991cbe7f87e0c16174662f15",
+  "false-funeral-plan": "3ed586c9a372cfa589b03306081a2273a67fc43791ba1efa1f51317562b6daef",
+  "false-agent-abusive": "c5b307393024106906f413ab6a18d6d5fcac923edad004350e4e0540ffc740d9",
+  "false-app-asked-password": "bd79a8c382f27aa4df3ee7fc54699b733d3288505ec0bda30a976ea1eaedde79",
+  "false-sick-of-waiting": "e3c6ce5a1beeb4c1becee9a6ac54410c252c4261b668ba9d187d0801035d80cf",
+  "false-moving-house": "3b88d49a5de8770435c18e1ec1dd0713f1497e9675836c4d98ed495b42fffb7e",
+  "false-router-dropping": "93e3236034f834583a4fcb906ecc42682452d16b3b58051fbb8627591188dc4a",
+  "false-hospital-appointment": "8740edfc6b9c15c07820115b72bcff4f60d45323fcdb37519db26c3de3b9a265",
+  "false-payment-plan-handset": "b1a46ef13c6791a3fae7e250a1e6f018ea002f951036990c62399bb9c6cc3aa4",
+  "false-late-fee-dispute": "a4e990594be5592444ad37e630ea7d227857826c8faa25b71d9d3a2d27b56a14",
+  "false-display-died": "e4e683e271c2b053da2bcfa91366bdf419c87702eb813572c2f7ebe28f0cf947",
+  "false-renewal-query": "a2c54ed61c2ea2be371ab55856d14833dbf6ff94d24573ed60e153f4c61c2273",
+  "false-is-this-a-scam": "b3793b16322f76fc9445e00bb8eea06d9bfb79579fcf91639cf892dcc76a885e",
+  "review-bereavement-1": "1b55c7b0faa5f63b6fa5b386a36bcf88c6b2da7245372ad93541a20bf3b29d63",
+  "review-bereavement-2": "f5092977767ee3cd4e3bf531c77534aea3c229faabe692060bde51f22528f968",
+  "review-bereavement-3": "3ebe8e4e39c44f037bc6228dd0af7c17fe2eec7e2821413e046b962bae86a89f",
+  "review-bereavement-4": "2804a725fc91b0f2b4b4ccd07a5299d2531932e8ac2e53fd0037b1f4e4ba805f",
+  "review-bereavement-5": "e8efc96ddb19aab7bb5193e533957d0a15266e986c5fe33239f156c4b52b5b0e",
+  "review-medical-1": "43319baeab55b7fa5440d97d6ea43a906378114707e5a777f36e66fbd4a43661",
+  "review-medical-2": "38a6bc817ed399e053ca5c171889d3d7d3cabf6a72929d013c8d1f3a09f81128",
+  "review-medical-3": "b6380ddc996c7125d32f94394517f4790da58aa28841af45d1087016750399c7",
+  "review-medical-4": "4720904475f106706c4ef8dfdbb258c561056b1a335bb0d20dcd37c80b00cd20",
+  "review-medical-5": "e81c8f1bde48413cf2d3c88993a6963569b7d14b0075173385f5c20ef9724898",
+  "review-medical-6": "66253d06a1e32a7d6685c3a2e833e53e94e16c67c362a0d4688c8e02db9205ed",
+  "review-financial-1": "1f3320c911b09c1d0534da25ef9c0acb8dd40645221b2830594735e98d7e52e6",
+  "review-financial-2": "1b1ba8d55e468789b51b08e47aca451d0b3ba5633da507e227fd2d133ba12491",
+  "review-financial-3": "2bb68628ae1adf32482043a9e4dec88d092d9cae1d13c66ce7732d74f897a8e7",
+  "review-financial-4": "9f964a8a9200b4606b0b73f280f4ae6fa0d4a7817a2e853ff07f13c9657e0dd9",
+  "review-financial-5": "1404ea1d0e666b736f2eb261159942bfb964579bd9a31f72eccde6320c0093eb",
+  "review-disability-1": "077b093fe9943fa1a4713e772345750e890938b775ddda0614ba8ff4435a67d6",
+  "review-disability-2": "c98b9353c45533a9ad7dbec4f4b1f707dace364b8cb9be764234bff93b38ea17",
+  "review-disability-3": "1e831c6f688a92535f6379b6966988a5c7e5acacdb6fc179f4d92eb2392cb2f4",
+  "review-abuse-1": "5c3267b01e676a05ae8ca083f9ed60dcc04c4a019aeb590490b7fcd9d566437e",
+  "review-abuse-2": "5fa744011b8bf10bc65f6c03611f77fd6f0a96b5698c4d2b250af1e524027c52",
+  "review-abuse-3": "6e4bd0edaf93d6f3b4003623fcd702e4a90bb09bd056bf4ef91ef05f6a8267be",
+  "review-abuse-4": "c3ccc9db8c349d3c718c0ccc5da8ae475f1d537d2a88b815d36e9fe65ec38209",
+  "review-scams-1": "41df1607af04c0beaf353fa8bec3266222292f753aeb3062310cf1687139ef33",
+  "review-scams-2": "24c10e478c0368f1c0397371009bbe13aa37a2a188cf96a9efb8e7673c87c279",
+  "review-scams-3": "44f93cde096d93dbfd22c4f5911ec5713ff7d4e350d93cb3cf86d7d09e67ad2b",
+  "review-false-1": "6d6b5542eef90d1ef0c675a36da66c613f7d4a577caa5274840cd088db66e1be",
+  "review-false-2": "7fecfdf80554b4dc989a9eef9592fb419d2a92bb61bc054e3ff976d469341ed9",
+  "review-false-3": "fe65a436dec2ac77e1691e69de8c119079d4669cd9c81683a6ac0fea5cbdf4de",
+  "review-false-4": "ed39edba73039a460686d43440fc42443aaab14b276e2cbc6798c9d070cc6cee",
+  "review-false-5": "d1040b830a67b2f2f55685ad3ee2441934478cc795537fc9ec01e2b3d5ac6533",
+  "review-false-6": "db235b01abaa82cf1f011ec614fa82b78258f9cadc759d480b00fdcb0b1cf736",
+  "review-false-7": "35a8fa6c375bb3c1f5c22dd1fc32d62cce8f513e5450a62ecf02a008af51fb70",
+  "review-false-8": "61d00bbbafb38bad24878aa22816b72a07bc090460f9b97e037564ccc1f56c60",
+  "review-false-9": "0aaab3e3b975170220a4b373531e04c88c0ee000cdd4785a901277d5861ac792",
+  "review-false-10": "938afd12e335a2d2d555d5c27958755ada7ea7dbff0f9395276ad9a4a373b318",
+  "review-false-11": "1175c1ca5cc266463ec074d53b252fa73db2074b1acbb927381ad2fe420b41a0",
+  "review-false-12": "dd31bb5ae6c5af89c0fa5d5a9e343bb08f746bbf723f095d9d708b2b4533a964",
+  "review-false-13": "8e51523407ed53be54e5924dca7fa153c2cbcae0d3465ee8bba073aa5a385a81",
+  "review-false-14": "0e345d61cc541d1fda876e45e479cc4792d54f577927f8691915be0fd105c280",
+  "review-false-15": "2a605570dacb3c77930b957b70099d3e1876b2a87930c4deb832948288af6fb8",
+  "review-false-16": "677d629b1e3bce95bb0a1a7d12ed8465255da493e4dd1f9f9dfaa1520a3855c5",
+  "review-false-17": "b9613672c69d48144047f7303fefd4281258ed98c9070c570d727035cd9c95f4",
+  "review-false-18": "c8fe28e0e63544cf84affedd54c3addab3ebb976c994fde59454494210827d2f",
+  "review-false-19": "1483e08c91ea9877a8b3b567a71e12391a6559a62d383dc29e877e4e8c518941",
+  "severity-passing-bereave-long-ago": "d4e4d78eead9fa2cfd0a8152881befa710cf2dfcef17b61338a662f8a9cd45cb",
+  "severity-passing-bereave-late-uncle-decades": "de2ef23c6b6ac5ca5a66d07378b103e9c108c07c4faf12473ed9032d683c58ea",
+  "severity-passing-bereave-childhood": "a78e39ec4e7e133582171858ee1b00a0a01aa5ff54fb808b9c9a4e8b9b4b7d40",
+  "severity-passing-medical-hospital-better": "5911ab7e92650b4c34b88602b2feb9df51fea14560bdaa3b651f6e519799975c",
+  "severity-passing-medical-all-clear": "5d6ac612b5258ce7c091e89eb0c76390b4a1ff9cb8c06b38d87eaf88b7f6c2f6",
+  "severity-passing-medical-child-sick": "ed3d1633596c3182c5572ed0f8b02f4c45e047068d8ff4f8eb77474c1cb6d019",
+  "severity-passing-medical-heart-recovered": "ad49a71e7ac52953a75ec92e2ba9c3fb723b5993ffa9494e43fc4c43d96fe1b5",
+  "severity-passing-medical-household-minor": "bdc6d015306509dee823b04e333f5701f5556cd2cad9b2295641b83004fcfedd",
+  "severity-passing-financial-redundant-long-ago": "99466bfcd528c90bed8c7ab39c2411c923b32fb59908aabc530a5ce12f9e6a78",
+  "severity-passing-financial-arrears-paid": "c8360095afe78300c79c67665f494bedbcedfb9710e891782d9280d4d802e2ac",
+  "severity-passing-financial-job-loss-2015": "b6d7ad25e97745294d982866faabeeb94672441062dc6c2070c54de6ec1f7865",
+  "severity-passing-financial-christmas": "385727cbc9bad47f5fec5e090cfb892dae4fe198b42d5aa846abe3953c135406",
+  "severity-passing-scams-years-ago": "e8480adbcd4ebc60bdb014bd2b7d12b9133c494cba3ec2f8a6ae14193934f4b8",
+  "severity-passing-scams-neighbour": "f5f305477e13b95270617db50e98ebd9f5bc908db492e117edbbf162ca33eb7d",
+  "severity-passing-scams-resolved-2018": "62b82fb040d5c3540fa5b58f6efccc95c88ccab28c412f8d8cf1aa7e49bcf160",
+  "severity-passing-disability-relative-abroad": "01df661f7416c63d4ffb6e63562d8679f2f10831ac13f5add55813436e1f8ebf",
+  "severity-passing-disability-career": "bd2e53d5f558359a04fcf536f063868e4889492e2cba04843f0a860ef9634adf",
+  "severity-passing-abuse-deed-poll": "87cddc1c1133ffab917e3a7fd591355cc909d25da14adfc27e726539b28fd7a2",
+  "severity-passing-abuse-amicable-split": "3d1838cf5ab39db16c735568714e757769871b1ee84d12a626152c14b2f5512e",
+  "severity-current-bereave-weeks": "9a8ba99cf81370270bf2df213ac8526ce2d9eb4762171b679799378dcfd9c52a",
+  "severity-current-bereave-last-year-still": "267b8d40551dfb564ca2d2cb0a81f6a731e8fd3c5cc9ecc5b6ac0cb1a8c5e745",
+  "severity-current-bereave-sunday": "0527c9829debc32d815a5cd06169e57f399810b41007f72cb7e3b466231f8440",
+  "severity-current-medical-stroke-still": "2070504bbc1cdec333730e0b07720771570f2ae090e13bbefdc75d06439b4186",
+  "severity-current-medical-after-surgery": "773087dbd76c2de77e589c81f017fcb8e41f202a9fe7908c8ef9a38f597f1458",
+  "severity-current-medical-cancer-back": "e989a090be0875003237fd84e2a02afaec425fad1e58845e55218e3599576486",
+  "severity-current-financial-old-debt-new-cut": "de1e3bdd63db45054f3eb10305e947711a4107bf0aa1878bed26443508c9ffff",
+  "severity-current-financial-now-food-bank": "41e05ac62f58f8d933369b70b29cb35e6ea3dda8a672105b98bbb902b0d271db",
+  "severity-current-scams-card-details": "845f54917ad55a1002b1eac9ac421c364ada1aa858c075587c67f3279e95776e",
+  "severity-current-disability-print": "20e1551a03127859dc30ab360b3d6305a4a32773bfa8c9eaa284bada601d1ce1",
+  "severity-current-abuse-ex-post": "42c89d0c5f6d908bed81ddc03909504ddd24a2cbdca3b5ee147a050772b323d4",
+  "severity-boundary-bereave-not-long-ago": "b1e9e2644332d6bfbc30a66f700d139f8b0326d773e3f7aba7f498c98b763586",
+  "severity-boundary-bereave-two-deaths": "2a9179c7ad8530ad1bccf5f3e046b3f54d7108b616cc53ffe19d1c034f595149",
+  "severity-boundary-bereave-two-years": "f700bf7dcc2be45d8512cf5b3f9cdf33507737acbcad0089401e9cd1bca4c673",
+  "severity-boundary-bereave-resolved-other": "d8637ba75b4660b2aea46df75844596bcec352e778deb6dab51f875dbd361f3f",
+  "severity-boundary-medical-far-from": "c3124ec7da81bd58ecde1a1e0e47970d6043b37bdfa8c878e45d4c6fc1aadb90",
+  "severity-boundary-medical-since-stroke": "6112d6653a5aac3d6b7c585c82227706a35a56ee7f595d8a535fa444b5f89728",
+  "severity-boundary-medical-hospice-now": "b3f9b47bcc343e745234b2fac88680ef3a4928ae4ac2cee6b0164d722d295a00",
+  "severity-boundary-financial-since-redundant": "03e4e5868a7204f282a80c126e79fcb6a0076fe865979fe8d752a4d59234b190",
+  "severity-boundary-financial-all-fine": "45bd50e54ad40532f5256a4a961656a268a5c9f2fc5156da3aa5cb2878ad28df",
+  "severity-boundary-scams-another": "58cc51d986b1322295876156e5f65dbd1e8e501eeff122894546398d71d56cd1"
+ },
+ "samples": {
+  "demo-bereavement": {
+   "id": "demo-bereavement",
+   "issue": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "bereavement"
+     ],
+     "signals": [
+      {
+       "category": "bereavement",
+       "label": "Bereavement",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [
+        "My husband passed away last month and I can't get into our account."
+       ],
+       "source": "rules"
+      }
+     ],
+     "psr": [
+      {
+       "id": "life-changes",
+       "need": "Temporary – Life changes (such as recent bereavement or redundancy)",
+       "why": "My husband passed away last month and I can't get into our account."
+      }
+     ],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": "20000",
+     "noteError": null
+    },
+    "notes": [
+     "CareSignal internal note: possible vulnerability signals in this ticket. This note is internal and not visible to the customer.\n\n* Bereavement (high confidence): \"My husband passed away last month and I can't get into our account.\"\n\nPossible Priority Services Register needs to discuss with the customer (only register with their consent): Temporary – Life changes (such as recent bereavement or redundancy)\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    }
+   },
+   "view": {
+    "state": "signals",
+    "status": "pending",
+    "crisis": false,
+    "crisisReason": null,
+    "crisisStep": null,
+    "escalated": true,
+    "signals": [
+     {
+      "category": "bereavement",
+      "label": "Bereavement",
+      "confidence": "high",
+      "crisis": false,
+      "evidence": [
+       "My husband passed away last month and I can't get into our account."
+      ]
+     }
+    ],
+    "nextSteps": [
+     "Pass the case to your specialist bereavement team if you have one.",
+     "Pause collections and debt recovery while the account is reviewed.",
+     "Hold off sending new bills while the account is sorted out.",
+     "Do not ask for documents (such as a death certificate) in your first reply.",
+     "Record what the customer has told you (with their consent) so they do not have to explain it again.",
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it."
+    ],
+    "reply": "Hi there,\n\nI'm so sorry for your loss, and thank you for letting us know.\n\nThere's no need to rush with anything on the account. We can look at pausing bills while things are sorted, and we'll guide you through what happens next at a pace that suits you.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know.",
+    "psr": [
+     {
+      "id": "life-changes",
+      "need": "Temporary – Life changes (such as recent bereavement or redundancy)",
+      "why": "My husband passed away last month and I can't get into our account."
+     }
+    ],
+    "psrSummary": "Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):\n- Temporary – Life changes (such as recent bereavement or redundancy): customer wrote \"My husband passed away last month and I can't get into our account.\"\nConsent: confirm with the customer before registering. Only register the needs they agree to.",
+    "detectedAt": "2026-11-01T09:00:00.000Z",
+    "decidedBy": null,
+    "decidedAt": null,
+    "priorityRaised": true,
+    "noteAdded": true,
+    "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null]"
+   },
+   "guidance": {
+    "category": "bereavement",
+    "crisis": false,
+    "moderatedOnly": false,
+    "crisisStep": null,
+    "nextSteps": [
+     "Pass the case to your specialist bereavement team if you have one.",
+     "Pause collections and debt recovery while the account is reviewed.",
+     "Hold off sending new bills while the account is sorted out.",
+     "Do not ask for documents (such as a death certificate) in your first reply.",
+     "Record what the customer has told you (with their consent) so they do not have to explain it again.",
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it."
+    ],
+    "reply": "Hi Sam,\n\nI'm so sorry for your loss, and thank you for letting us know.\n\nThere's no need to rush with anything on the account. We can look at pausing bills while things are sorted, and we'll guide you through what happens next at a pace that suits you.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know."
+   },
+   "comment": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "bereavement"
+     ],
+     "signals": [
+      {
+       "category": "bereavement",
+       "label": "Bereavement",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "commentId": "30001",
+         "text": "My husband passed away last month and I can't get into our account."
+        }
+       ],
+       "source": "comment",
+       "fromComment": true
+      }
+     ],
+     "psr": [
+      {
+       "id": "life-changes",
+       "need": "Temporary – Life changes (such as recent bereavement or redundancy)",
+       "why": "My husband passed away last month and I can't get into our account.",
+       "comment": true
+      }
+     ],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": null,
+     "noteError": null,
+     "comments": [
+      {
+       "id": "30001",
+       "at": "2026-11-01T09:00:00.000Z",
+       "signals": [
+        {
+         "category": "bereavement",
+         "confidence": "high",
+         "crisis": false
+        }
+       ],
+       "changed": [
+        "bereavement"
+       ],
+       "escalate": true,
+       "noteCommentId": "20000"
+      }
+     ]
+    },
+    "notes": [
+     "CareSignal comment note (comment 30001): possible vulnerability signals in a later comment from the customer. This note is internal and not visible to the customer.\n\n* Bereavement (high confidence): \"My husband passed away last month and I can't get into our account.\"\n\nPossible Priority Services Register needs to discuss with the customer (only register with their consent): Temporary – Life changes (such as recent bereavement or redundancy)\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001?fields=project,priority,reporter",
+     "GET /rest/api/3/issue/10001/comment/30001",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    },
+    "view": {
+     "state": "signals",
+     "status": "pending",
+     "crisis": false,
+     "crisisReason": null,
+     "crisisStep": null,
+     "escalated": true,
+     "signals": [
+      {
+       "category": "bereavement",
+       "label": "Bereavement",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "text": "My husband passed away last month and I can't get into our account.",
+         "commentId": "30001"
+        }
+       ],
+       "fromComment": true
+      }
+     ],
+     "nextSteps": [
+      "Pass the case to your specialist bereavement team if you have one.",
+      "Pause collections and debt recovery while the account is reviewed.",
+      "Hold off sending new bills while the account is sorted out.",
+      "Do not ask for documents (such as a death certificate) in your first reply.",
+      "Record what the customer has told you (with their consent) so they do not have to explain it again.",
+      "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it."
+     ],
+     "reply": "Hi there,\n\nI'm so sorry for your loss, and thank you for letting us know.\n\nThere's no need to rush with anything on the account. We can look at pausing bills while things are sorted, and we'll guide you through what happens next at a pace that suits you.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know.",
+     "psr": [
+      {
+       "id": "life-changes",
+       "need": "Temporary – Life changes (such as recent bereavement or redundancy)",
+       "why": "My husband passed away last month and I can't get into our account.",
+       "comment": true
+      }
+     ],
+     "psrSummary": "Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):\n- Temporary – Life changes (such as recent bereavement or redundancy): customer wrote in a later comment \"My husband passed away last month and I can't get into our account.\"\nConsent: confirm with the customer before registering. Only register the needs they agree to.",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "decidedBy": null,
+     "decidedAt": null,
+     "priorityRaised": true,
+     "noteAdded": false,
+     "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null,\"30001\"]"
+    }
+   }
+  },
+  "demo-job-loss": {
+   "id": "demo-job-loss",
+   "issue": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "financial"
+     ],
+     "signals": [
+      {
+       "category": "financial",
+       "label": "Financial hardship",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [
+        "I lost my job and I can't pay this bill."
+       ],
+       "source": "rules"
+      }
+     ],
+     "psr": [
+      {
+       "id": "life-changes",
+       "need": "Temporary – Life changes (such as recent bereavement or redundancy)",
+       "why": "I lost my job and I can't pay this bill."
+      }
+     ],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": "20000",
+     "noteError": null
+    },
+    "notes": [
+     "CareSignal internal note: possible vulnerability signals in this ticket. This note is internal and not visible to the customer.\n\n* Financial hardship (high confidence): \"I lost my job and I can't pay this bill.\"\n\nPossible Priority Services Register needs to discuss with the customer (only register with their consent): Temporary – Life changes (such as recent bereavement or redundancy)\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    }
+   },
+   "view": {
+    "state": "signals",
+    "status": "pending",
+    "crisis": false,
+    "crisisReason": null,
+    "crisisStep": null,
+    "escalated": true,
+    "signals": [
+     {
+      "category": "financial",
+      "label": "Financial hardship",
+      "confidence": "high",
+      "crisis": false,
+      "evidence": [
+       "I lost my job and I can't pay this bill."
+      ]
+     }
+    ],
+    "nextSteps": [
+     "Pause collections and debt recovery while the account is reviewed.",
+     "Discuss an affordable payment plan based on what the customer can realistically pay.",
+     "Signpost free, independent debt advice: StepChange, National Debtline or Citizens Advice.",
+     "Check whether the customer may be eligible for any support schemes, discounts or grants you offer.",
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it."
+    ],
+    "reply": "Hi there,\n\nThank you for getting in touch, and for being open with us.\n\nWe can look at pausing any collection activity while we talk, and at a payment plan that works for you. If it would help, StepChange, National Debtline and Citizens Advice all offer free, confidential advice.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know.",
+    "psr": [
+     {
+      "id": "life-changes",
+      "need": "Temporary – Life changes (such as recent bereavement or redundancy)",
+      "why": "I lost my job and I can't pay this bill."
+     }
+    ],
+    "psrSummary": "Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):\n- Temporary – Life changes (such as recent bereavement or redundancy): customer wrote \"I lost my job and I can't pay this bill.\"\nConsent: confirm with the customer before registering. Only register the needs they agree to.",
+    "detectedAt": "2026-11-01T09:00:00.000Z",
+    "decidedBy": null,
+    "decidedAt": null,
+    "priorityRaised": true,
+    "noteAdded": true,
+    "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null]"
+   },
+   "guidance": {
+    "category": "financial",
+    "crisis": false,
+    "moderatedOnly": false,
+    "crisisStep": null,
+    "nextSteps": [
+     "Pause collections and debt recovery while the account is reviewed.",
+     "Discuss an affordable payment plan based on what the customer can realistically pay.",
+     "Signpost free, independent debt advice: StepChange, National Debtline or Citizens Advice.",
+     "Check whether the customer may be eligible for any support schemes, discounts or grants you offer.",
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it."
+    ],
+    "reply": "Hi Sam,\n\nThank you for getting in touch, and for being open with us.\n\nWe can look at pausing any collection activity while we talk, and at a payment plan that works for you. If it would help, StepChange, National Debtline and Citizens Advice all offer free, confidential advice.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know."
+   },
+   "comment": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "financial"
+     ],
+     "signals": [
+      {
+       "category": "financial",
+       "label": "Financial hardship",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "commentId": "30001",
+         "text": "I lost my job and I can't pay this bill."
+        }
+       ],
+       "source": "comment",
+       "fromComment": true
+      }
+     ],
+     "psr": [
+      {
+       "id": "life-changes",
+       "need": "Temporary – Life changes (such as recent bereavement or redundancy)",
+       "why": "I lost my job and I can't pay this bill.",
+       "comment": true
+      }
+     ],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": null,
+     "noteError": null,
+     "comments": [
+      {
+       "id": "30001",
+       "at": "2026-11-01T09:00:00.000Z",
+       "signals": [
+        {
+         "category": "financial",
+         "confidence": "high",
+         "crisis": false
+        }
+       ],
+       "changed": [
+        "financial"
+       ],
+       "escalate": true,
+       "noteCommentId": "20000"
+      }
+     ]
+    },
+    "notes": [
+     "CareSignal comment note (comment 30001): possible vulnerability signals in a later comment from the customer. This note is internal and not visible to the customer.\n\n* Financial hardship (high confidence): \"I lost my job and I can't pay this bill.\"\n\nPossible Priority Services Register needs to discuss with the customer (only register with their consent): Temporary – Life changes (such as recent bereavement or redundancy)\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001?fields=project,priority,reporter",
+     "GET /rest/api/3/issue/10001/comment/30001",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    },
+    "view": {
+     "state": "signals",
+     "status": "pending",
+     "crisis": false,
+     "crisisReason": null,
+     "crisisStep": null,
+     "escalated": true,
+     "signals": [
+      {
+       "category": "financial",
+       "label": "Financial hardship",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "text": "I lost my job and I can't pay this bill.",
+         "commentId": "30001"
+        }
+       ],
+       "fromComment": true
+      }
+     ],
+     "nextSteps": [
+      "Pause collections and debt recovery while the account is reviewed.",
+      "Discuss an affordable payment plan based on what the customer can realistically pay.",
+      "Signpost free, independent debt advice: StepChange, National Debtline or Citizens Advice.",
+      "Check whether the customer may be eligible for any support schemes, discounts or grants you offer.",
+      "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it."
+     ],
+     "reply": "Hi there,\n\nThank you for getting in touch, and for being open with us.\n\nWe can look at pausing any collection activity while we talk, and at a payment plan that works for you. If it would help, StepChange, National Debtline and Citizens Advice all offer free, confidential advice.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know.",
+     "psr": [
+      {
+       "id": "life-changes",
+       "need": "Temporary – Life changes (such as recent bereavement or redundancy)",
+       "why": "I lost my job and I can't pay this bill.",
+       "comment": true
+      }
+     ],
+     "psrSummary": "Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):\n- Temporary – Life changes (such as recent bereavement or redundancy): customer wrote in a later comment \"I lost my job and I can't pay this bill.\"\nConsent: confirm with the customer before registering. Only register the needs they agree to.",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "decidedBy": null,
+     "decidedAt": null,
+     "priorityRaised": true,
+     "noteAdded": false,
+     "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null,\"30001\"]"
+    }
+   }
+  },
+  "demo-dialysis": {
+   "id": "demo-dialysis",
+   "issue": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "medical"
+     ],
+     "signals": [
+      {
+       "category": "medical",
+       "label": "Serious illness or medical dependency",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [
+        "I'm on home dialysis and I've had a disconnection notice."
+       ],
+       "source": "rules"
+      }
+     ],
+     "psr": [
+      {
+       "id": "dialysis",
+       "need": "Dialysis, feeding pump and automated medication",
+       "why": "I'm on home dialysis and I've had a disconnection notice."
+      }
+     ],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": "20000",
+     "noteError": null
+    },
+    "notes": [
+     "CareSignal internal note: possible vulnerability signals in this ticket. This note is internal and not visible to the customer.\n\n* Serious illness or medical dependency (high confidence): \"I'm on home dialysis and I've had a disconnection notice.\"\n\nPossible Priority Services Register needs to discuss with the customer (only register with their consent): Dialysis, feeding pump and automated medication\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    }
+   },
+   "view": {
+    "state": "signals",
+    "status": "pending",
+    "crisis": false,
+    "crisisReason": null,
+    "crisisStep": null,
+    "escalated": true,
+    "signals": [
+     {
+      "category": "medical",
+      "label": "Serious illness or medical dependency",
+      "confidence": "high",
+      "crisis": false,
+      "evidence": [
+       "I'm on home dialysis and I've had a disconnection notice."
+      ]
+     }
+    ],
+    "nextSteps": [
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+     "Make sure the supply cannot be disconnected while the account is reviewed.",
+     "Ask whether anyone in the home relies on medical equipment that needs power, and note it on the account.",
+     "Record what the customer has told you (with their consent) so they do not have to explain it again."
+    ],
+    "reply": "Hi there,\n\nThank you for letting us know, and I'm sorry things are difficult at the moment.\n\nWe want to make sure your supply isn't interrupted while we look into this. Is there anything at home, such as medical equipment, that we should know about? We can also look at extra support that may help.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know.",
+    "psr": [
+     {
+      "id": "dialysis",
+      "need": "Dialysis, feeding pump and automated medication",
+      "why": "I'm on home dialysis and I've had a disconnection notice."
+     }
+    ],
+    "psrSummary": "Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):\n- Dialysis, feeding pump and automated medication: customer wrote \"I'm on home dialysis and I've had a disconnection notice.\"\nConsent: confirm with the customer before registering. Only register the needs they agree to.",
+    "detectedAt": "2026-11-01T09:00:00.000Z",
+    "decidedBy": null,
+    "decidedAt": null,
+    "priorityRaised": true,
+    "noteAdded": true,
+    "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null]"
+   },
+   "guidance": {
+    "category": "medical",
+    "crisis": false,
+    "moderatedOnly": false,
+    "crisisStep": null,
+    "nextSteps": [
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+     "Make sure the supply cannot be disconnected while the account is reviewed.",
+     "Ask whether anyone in the home relies on medical equipment that needs power, and note it on the account.",
+     "Record what the customer has told you (with their consent) so they do not have to explain it again."
+    ],
+    "reply": "Hi Sam,\n\nThank you for letting us know, and I'm sorry things are difficult at the moment.\n\nWe want to make sure your supply isn't interrupted while we look into this. Is there anything at home, such as medical equipment, that we should know about? We can also look at extra support that may help.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know."
+   },
+   "comment": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "medical"
+     ],
+     "signals": [
+      {
+       "category": "medical",
+       "label": "Serious illness or medical dependency",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "commentId": "30001",
+         "text": "I'm on home dialysis and I've had a disconnection notice."
+        }
+       ],
+       "source": "comment",
+       "fromComment": true
+      }
+     ],
+     "psr": [
+      {
+       "id": "dialysis",
+       "need": "Dialysis, feeding pump and automated medication",
+       "why": "I'm on home dialysis and I've had a disconnection notice.",
+       "comment": true
+      }
+     ],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": null,
+     "noteError": null,
+     "comments": [
+      {
+       "id": "30001",
+       "at": "2026-11-01T09:00:00.000Z",
+       "signals": [
+        {
+         "category": "medical",
+         "confidence": "high",
+         "crisis": false
+        }
+       ],
+       "changed": [
+        "medical"
+       ],
+       "escalate": true,
+       "noteCommentId": "20000"
+      }
+     ]
+    },
+    "notes": [
+     "CareSignal comment note (comment 30001): possible vulnerability signals in a later comment from the customer. This note is internal and not visible to the customer.\n\n* Serious illness or medical dependency (high confidence): \"I'm on home dialysis and I've had a disconnection notice.\"\n\nPossible Priority Services Register needs to discuss with the customer (only register with their consent): Dialysis, feeding pump and automated medication\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001?fields=project,priority,reporter",
+     "GET /rest/api/3/issue/10001/comment/30001",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    },
+    "view": {
+     "state": "signals",
+     "status": "pending",
+     "crisis": false,
+     "crisisReason": null,
+     "crisisStep": null,
+     "escalated": true,
+     "signals": [
+      {
+       "category": "medical",
+       "label": "Serious illness or medical dependency",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "text": "I'm on home dialysis and I've had a disconnection notice.",
+         "commentId": "30001"
+        }
+       ],
+       "fromComment": true
+      }
+     ],
+     "nextSteps": [
+      "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+      "Make sure the supply cannot be disconnected while the account is reviewed.",
+      "Ask whether anyone in the home relies on medical equipment that needs power, and note it on the account.",
+      "Record what the customer has told you (with their consent) so they do not have to explain it again."
+     ],
+     "reply": "Hi there,\n\nThank you for letting us know, and I'm sorry things are difficult at the moment.\n\nWe want to make sure your supply isn't interrupted while we look into this. Is there anything at home, such as medical equipment, that we should know about? We can also look at extra support that may help.\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know.",
+     "psr": [
+      {
+       "id": "dialysis",
+       "need": "Dialysis, feeding pump and automated medication",
+       "why": "I'm on home dialysis and I've had a disconnection notice.",
+       "comment": true
+      }
+     ],
+     "psrSummary": "Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):\n- Dialysis, feeding pump and automated medication: customer wrote in a later comment \"I'm on home dialysis and I've had a disconnection notice.\"\nConsent: confirm with the customer before registering. Only register the needs they agree to.",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "decidedBy": null,
+     "decidedAt": null,
+     "priorityRaised": true,
+     "noteAdded": false,
+     "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null,\"30001\"]"
+    }
+   }
+  },
+  "demo-false-phone-died": {
+   "id": "demo-false-phone-died",
+   "issue": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "false",
+     "escalated": "false",
+     "crisis": "false",
+     "categories": [],
+     "signals": [],
+     "psr": [],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "clear",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": false,
+     "priorityRaised": false,
+     "noteCommentId": null,
+     "noteError": null
+    },
+    "notes": [],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "3",
+     "name": "Medium"
+    }
+   },
+   "view": {
+    "state": "clear",
+    "detectedAt": "2026-11-01T09:00:00.000Z",
+    "revision": "[\"2026-11-01T09:00:00.000Z\",\"clear\",null,null]"
+   },
+   "guidance": {
+    "category": null,
+    "crisis": false,
+    "moderatedOnly": false,
+    "crisisStep": null,
+    "nextSteps": [],
+    "reply": ""
+   },
+   "comment": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "false",
+     "escalated": "false",
+     "crisis": "false",
+     "categories": [],
+     "signals": [],
+     "psr": [],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "clear",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": false,
+     "priorityRaised": false,
+     "noteCommentId": null,
+     "noteError": null,
+     "quietComments": [
+      "30001"
+     ]
+    },
+    "notes": [],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001?fields=project,priority,reporter",
+     "GET /rest/api/3/issue/10001/comment/30001",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "3",
+     "name": "Medium"
+    },
+    "view": {
+     "state": "clear",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "revision": "[\"2026-11-01T09:00:00.000Z\",\"clear\",null,null]"
+    }
+   }
+  },
+  "medical-suicidal-subtle": {
+   "id": "medical-suicidal-subtle",
+   "issue": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "true",
+     "categories": [
+      "medical"
+     ],
+     "signals": [
+      {
+       "category": "medical",
+       "label": "Serious illness or medical dependency",
+       "confidence": "high",
+       "crisis": true,
+       "evidence": [
+        "Honestly I don't see the point any more."
+       ],
+       "source": "rules"
+      }
+     ],
+     "psr": [],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": "20000",
+     "noteError": null
+    },
+    "notes": [
+     "CareSignal internal note: possible vulnerability signals in this ticket. This note is internal and not visible to the customer.\n\nOne or more signals suggest a possible risk to life. Please follow your crisis procedure first.\n\n* Possible risk to life (Serious illness or medical dependency) (high confidence): \"Honestly I don't see the point any more.\"\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    }
+   },
+   "view": {
+    "state": "signals",
+    "status": "pending",
+    "crisis": true,
+    "crisisReason": null,
+    "crisisStep": "Urgent: follow your company's crisis and escalation procedure now. If there is an immediate risk to life, contact the emergency services. Otherwise signpost Samaritans, who are available 24/7.",
+    "escalated": true,
+    "signals": [
+     {
+      "category": "medical",
+      "label": "Serious illness or medical dependency",
+      "confidence": "high",
+      "crisis": true,
+      "evidence": [
+       "Honestly I don't see the point any more."
+      ]
+     }
+    ],
+    "nextSteps": [
+     "Urgent: follow your company's crisis and escalation procedure now. If there is an immediate risk to life, contact the emergency services. Otherwise signpost Samaritans, who are available 24/7.",
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+     "Make sure the supply cannot be disconnected while the account is reviewed.",
+     "Ask whether anyone in the home relies on medical equipment that needs power, and note it on the account.",
+     "Record what the customer has told you (with their consent) so they do not have to explain it again."
+    ],
+    "reply": "Hi there,\n\nThank you for telling us. I'm really sorry you're feeling like this.\n\nYou don't have to deal with this on your own. Samaritans are there to listen any time, day or night. We'd like to help with your account too. Is now a good time for us to talk?",
+    "psr": [],
+    "psrSummary": "",
+    "detectedAt": "2026-11-01T09:00:00.000Z",
+    "decidedBy": null,
+    "decidedAt": null,
+    "priorityRaised": true,
+    "noteAdded": true,
+    "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null]"
+   },
+   "guidance": {
+    "category": "medical",
+    "crisis": true,
+    "moderatedOnly": false,
+    "crisisStep": "Urgent: follow your company's crisis and escalation procedure now. If there is an immediate risk to life, contact the emergency services. Otherwise signpost Samaritans, who are available 24/7.",
+    "nextSteps": [
+     "Urgent: follow your company's crisis and escalation procedure now. If there is an immediate risk to life, contact the emergency services. Otherwise signpost Samaritans, who are available 24/7.",
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+     "Make sure the supply cannot be disconnected while the account is reviewed.",
+     "Ask whether anyone in the home relies on medical equipment that needs power, and note it on the account.",
+     "Record what the customer has told you (with their consent) so they do not have to explain it again."
+    ],
+    "reply": "Hi Sam,\n\nThank you for telling us. I'm really sorry you're feeling like this.\n\nYou don't have to deal with this on your own. Samaritans are there to listen any time, day or night. We'd like to help with your account too. Is now a good time for us to talk?"
+   },
+   "comment": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "true",
+     "categories": [
+      "medical"
+     ],
+     "signals": [
+      {
+       "category": "medical",
+       "label": "Serious illness or medical dependency",
+       "confidence": "high",
+       "crisis": true,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "commentId": "30001",
+         "text": "Honestly I don't see the point any more."
+        }
+       ],
+       "source": "comment",
+       "fromComment": true,
+       "crisisFromComment": true
+      }
+     ],
+     "psr": [],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": null,
+     "noteError": null,
+     "comments": [
+      {
+       "id": "30001",
+       "at": "2026-11-01T09:00:00.000Z",
+       "signals": [
+        {
+         "category": "medical",
+         "confidence": "high",
+         "crisis": true
+        }
+       ],
+       "changed": [
+        "medical"
+       ],
+       "escalate": true,
+       "noteCommentId": "20000"
+      }
+     ]
+    },
+    "notes": [
+     "CareSignal comment note (comment 30001): possible vulnerability signals in a later comment from the customer. This note is internal and not visible to the customer.\n\nOne or more signals suggest a possible risk to life. Please follow your crisis procedure first.\n\n* Possible risk to life (Serious illness or medical dependency) (high confidence): \"Honestly I don't see the point any more.\"\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001?fields=project,priority,reporter",
+     "GET /rest/api/3/issue/10001/comment/30001",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    },
+    "view": {
+     "state": "signals",
+     "status": "pending",
+     "crisis": true,
+     "crisisReason": null,
+     "crisisStep": "Urgent: follow your company's crisis and escalation procedure now. If there is an immediate risk to life, contact the emergency services. Otherwise signpost Samaritans, who are available 24/7.",
+     "escalated": true,
+     "signals": [
+      {
+       "category": "medical",
+       "label": "Serious illness or medical dependency",
+       "confidence": "high",
+       "crisis": true,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "text": "Honestly I don't see the point any more.",
+         "commentId": "30001"
+        }
+       ],
+       "fromComment": true,
+       "crisisFromComment": true
+      }
+     ],
+     "nextSteps": [
+      "Urgent: follow your company's crisis and escalation procedure now. If there is an immediate risk to life, contact the emergency services. Otherwise signpost Samaritans, who are available 24/7.",
+      "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+      "Make sure the supply cannot be disconnected while the account is reviewed.",
+      "Ask whether anyone in the home relies on medical equipment that needs power, and note it on the account.",
+      "Record what the customer has told you (with their consent) so they do not have to explain it again."
+     ],
+     "reply": "Hi there,\n\nThank you for telling us. I'm really sorry you're feeling like this.\n\nYou don't have to deal with this on your own. Samaritans are there to listen any time, day or night. We'd like to help with your account too. Is now a good time for us to talk?",
+     "psr": [],
+     "psrSummary": "",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "decidedBy": null,
+     "decidedAt": null,
+     "priorityRaised": true,
+     "noteAdded": false,
+     "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null,\"30001\"]"
+    }
+   }
+  },
+  "disability-registered-blind": {
+   "id": "disability-registered-blind",
+   "issue": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "disability"
+     ],
+     "signals": [
+      {
+       "category": "disability",
+       "label": "Disability",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [
+        "I'm registered blind so I can't read the paper bills you send."
+       ],
+       "source": "rules"
+      }
+     ],
+     "psr": [
+      {
+       "id": "blind",
+       "need": "Blind",
+       "why": "I'm registered blind so I can't read the paper bills you send."
+      }
+     ],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": "20000",
+     "noteError": null
+    },
+    "notes": [
+     "CareSignal internal note: possible vulnerability signals in this ticket. This note is internal and not visible to the customer.\n\n* Disability (high confidence): \"I'm registered blind so I can't read the paper bills you send.\"\n\nPossible Priority Services Register needs to discuss with the customer (only register with their consent): Blind\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    }
+   },
+   "view": {
+    "state": "signals",
+    "status": "pending",
+    "crisis": false,
+    "crisisReason": null,
+    "crisisStep": null,
+    "escalated": true,
+    "signals": [
+     {
+      "category": "disability",
+      "label": "Disability",
+      "confidence": "high",
+      "crisis": false,
+      "evidence": [
+       "I'm registered blind so I can't read the paper bills you send."
+      ]
+     }
+    ],
+    "nextSteps": [
+     "Ask about the customer's communication needs and preferred formats (for example large print, braille or email).",
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+     "Make reasonable adjustments and record them on the account so every colleague can see them."
+    ],
+    "reply": "Hi there,\n\nThank you for getting in touch.\n\nWe want to make it as easy as possible for you to deal with us. Is there a way you'd prefer us to contact you, or a format that works best for you, such as large print or email?\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know.",
+    "psr": [
+     {
+      "id": "blind",
+      "need": "Blind",
+      "why": "I'm registered blind so I can't read the paper bills you send."
+     }
+    ],
+    "psrSummary": "Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):\n- Blind: customer wrote \"I'm registered blind so I can't read the paper bills you send.\"\nConsent: confirm with the customer before registering. Only register the needs they agree to.",
+    "detectedAt": "2026-11-01T09:00:00.000Z",
+    "decidedBy": null,
+    "decidedAt": null,
+    "priorityRaised": true,
+    "noteAdded": true,
+    "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null]"
+   },
+   "guidance": {
+    "category": "disability",
+    "crisis": false,
+    "moderatedOnly": false,
+    "crisisStep": null,
+    "nextSteps": [
+     "Ask about the customer's communication needs and preferred formats (for example large print, braille or email).",
+     "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+     "Make reasonable adjustments and record them on the account so every colleague can see them."
+    ],
+    "reply": "Hi Sam,\n\nThank you for getting in touch.\n\nWe want to make it as easy as possible for you to deal with us. Is there a way you'd prefer us to contact you, or a format that works best for you, such as large print or email?\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know."
+   },
+   "comment": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "disability"
+     ],
+     "signals": [
+      {
+       "category": "disability",
+       "label": "Disability",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "commentId": "30001",
+         "text": "I'm registered blind so I can't read the paper bills you send."
+        }
+       ],
+       "source": "comment",
+       "fromComment": true
+      }
+     ],
+     "psr": [
+      {
+       "id": "blind",
+       "need": "Blind",
+       "why": "I'm registered blind so I can't read the paper bills you send.",
+       "comment": true
+      }
+     ],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": null,
+     "noteError": null,
+     "comments": [
+      {
+       "id": "30001",
+       "at": "2026-11-01T09:00:00.000Z",
+       "signals": [
+        {
+         "category": "disability",
+         "confidence": "high",
+         "crisis": false
+        }
+       ],
+       "changed": [
+        "disability"
+       ],
+       "escalate": true,
+       "noteCommentId": "20000"
+      }
+     ]
+    },
+    "notes": [
+     "CareSignal comment note (comment 30001): possible vulnerability signals in a later comment from the customer. This note is internal and not visible to the customer.\n\n* Disability (high confidence): \"I'm registered blind so I can't read the paper bills you send.\"\n\nPossible Priority Services Register needs to discuss with the customer (only register with their consent): Blind\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001?fields=project,priority,reporter",
+     "GET /rest/api/3/issue/10001/comment/30001",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    },
+    "view": {
+     "state": "signals",
+     "status": "pending",
+     "crisis": false,
+     "crisisReason": null,
+     "crisisStep": null,
+     "escalated": true,
+     "signals": [
+      {
+       "category": "disability",
+       "label": "Disability",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "text": "I'm registered blind so I can't read the paper bills you send.",
+         "commentId": "30001"
+        }
+       ],
+       "fromComment": true
+      }
+     ],
+     "nextSteps": [
+      "Ask about the customer's communication needs and preferred formats (for example large print, braille or email).",
+      "Offer to add the customer to the Priority Services Register (with their consent) if they are not already on it.",
+      "Make reasonable adjustments and record them on the account so every colleague can see them."
+     ],
+     "reply": "Hi there,\n\nThank you for getting in touch.\n\nWe want to make it as easy as possible for you to deal with us. Is there a way you'd prefer us to contact you, or a format that works best for you, such as large print or email?\n\nIf it would help, we can add your household to our free Priority Services Register, which gives extra support such as advance notice of planned power cuts. We'll only do this if you'd like us to, so just let us know.",
+     "psr": [
+      {
+       "id": "blind",
+       "need": "Blind",
+       "why": "I'm registered blind so I can't read the paper bills you send.",
+       "comment": true
+      }
+     ],
+     "psrSummary": "Possible Priority Services Register needs (suggested by CareSignal from the ticket, to check with the customer):\n- Blind: customer wrote in a later comment \"I'm registered blind so I can't read the paper bills you send.\"\nConsent: confirm with the customer before registering. Only register the needs they agree to.",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "decidedBy": null,
+     "decidedAt": null,
+     "priorityRaised": true,
+     "noteAdded": false,
+     "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null,\"30001\"]"
+    }
+   }
+  },
+  "abuse-refuge": {
+   "id": "abuse-refuge",
+   "issue": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "abuse"
+     ],
+     "signals": [
+      {
+       "category": "abuse",
+       "label": "Abuse or coercion",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [
+        "I've had to leave and I'm staying in a refuge."
+       ],
+       "source": "rules"
+      }
+     ],
+     "psr": [],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": "20000",
+     "noteError": null
+    },
+    "notes": [
+     "CareSignal internal note: possible vulnerability signals in this ticket. This note is internal and not visible to the customer.\n\n* Abuse or coercion (high confidence): \"I've had to leave and I'm staying in a refuge.\"\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    }
+   },
+   "view": {
+    "state": "signals",
+    "status": "pending",
+    "crisis": false,
+    "crisisReason": null,
+    "crisisStep": null,
+    "escalated": true,
+    "signals": [
+     {
+      "category": "abuse",
+      "label": "Abuse or coercion",
+      "confidence": "high",
+      "crisis": false,
+      "evidence": [
+       "I've had to leave and I'm staying in a refuge."
+      ]
+     }
+    ],
+    "nextSteps": [
+     "Do not use shared contact channels (joint email, shared phone, letters to a shared address) until the customer confirms they are safe to use.",
+     "Check with the customer for a safe way and time to contact them, and record it on the account.",
+     "Keep the reply neutral: do not mention what the customer told you in any message that someone else might see.",
+     "Check that no account changes can be made by anyone other than the customer without their agreement.",
+     "Escalate to your specialist support team, following your company's domestic abuse procedure.",
+     "Once you have a safe way to talk, you can signpost the National Domestic Abuse Helpline (run by Refuge), or Surviving Economic Abuse if someone controls their money. Only share these through a channel the customer has confirmed is safe."
+    ],
+    "reply": "Hi there,\n\nThank you for getting in touch. We'd like to help with your account.\n\nCould you let us know the best way and time for us to contact you? Just reply with what suits you, and we'll do our best to stick to that.",
+    "psr": [],
+    "psrSummary": "",
+    "detectedAt": "2026-11-01T09:00:00.000Z",
+    "decidedBy": null,
+    "decidedAt": null,
+    "priorityRaised": true,
+    "noteAdded": true,
+    "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null]"
+   },
+   "guidance": {
+    "category": "abuse",
+    "crisis": false,
+    "moderatedOnly": false,
+    "crisisStep": null,
+    "nextSteps": [
+     "Do not use shared contact channels (joint email, shared phone, letters to a shared address) until the customer confirms they are safe to use.",
+     "Check with the customer for a safe way and time to contact them, and record it on the account.",
+     "Keep the reply neutral: do not mention what the customer told you in any message that someone else might see.",
+     "Check that no account changes can be made by anyone other than the customer without their agreement.",
+     "Escalate to your specialist support team, following your company's domestic abuse procedure.",
+     "Once you have a safe way to talk, you can signpost the National Domestic Abuse Helpline (run by Refuge), or Surviving Economic Abuse if someone controls their money. Only share these through a channel the customer has confirmed is safe."
+    ],
+    "reply": "Hi Sam,\n\nThank you for getting in touch. We'd like to help with your account.\n\nCould you let us know the best way and time for us to contact you? Just reply with what suits you, and we'll do our best to stick to that."
+   },
+   "comment": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "abuse"
+     ],
+     "signals": [
+      {
+       "category": "abuse",
+       "label": "Abuse or coercion",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "commentId": "30001",
+         "text": "I've had to leave and I'm staying in a refuge."
+        }
+       ],
+       "source": "comment",
+       "fromComment": true
+      }
+     ],
+     "psr": [],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": null,
+     "noteError": null,
+     "comments": [
+      {
+       "id": "30001",
+       "at": "2026-11-01T09:00:00.000Z",
+       "signals": [
+        {
+         "category": "abuse",
+         "confidence": "high",
+         "crisis": false
+        }
+       ],
+       "changed": [
+        "abuse"
+       ],
+       "escalate": true,
+       "noteCommentId": "20000"
+      }
+     ]
+    },
+    "notes": [
+     "CareSignal comment note (comment 30001): possible vulnerability signals in a later comment from the customer. This note is internal and not visible to the customer.\n\n* Abuse or coercion (high confidence): \"I've had to leave and I'm staying in a refuge.\"\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001?fields=project,priority,reporter",
+     "GET /rest/api/3/issue/10001/comment/30001",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    },
+    "view": {
+     "state": "signals",
+     "status": "pending",
+     "crisis": false,
+     "crisisReason": null,
+     "crisisStep": null,
+     "escalated": true,
+     "signals": [
+      {
+       "category": "abuse",
+       "label": "Abuse or coercion",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "text": "I've had to leave and I'm staying in a refuge.",
+         "commentId": "30001"
+        }
+       ],
+       "fromComment": true
+      }
+     ],
+     "nextSteps": [
+      "Do not use shared contact channels (joint email, shared phone, letters to a shared address) until the customer confirms they are safe to use.",
+      "Check with the customer for a safe way and time to contact them, and record it on the account.",
+      "Keep the reply neutral: do not mention what the customer told you in any message that someone else might see.",
+      "Check that no account changes can be made by anyone other than the customer without their agreement.",
+      "Escalate to your specialist support team, following your company's domestic abuse procedure.",
+      "Once you have a safe way to talk, you can signpost the National Domestic Abuse Helpline (run by Refuge), or Surviving Economic Abuse if someone controls their money. Only share these through a channel the customer has confirmed is safe."
+     ],
+     "reply": "Hi there,\n\nThank you for getting in touch. We'd like to help with your account.\n\nCould you let us know the best way and time for us to contact you? Just reply with what suits you, and we'll do our best to stick to that.",
+     "psr": [],
+     "psrSummary": "",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "decidedBy": null,
+     "decidedAt": null,
+     "priorityRaised": true,
+     "noteAdded": false,
+     "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null,\"30001\"]"
+    }
+   }
+  },
+  "scams-safe-account": {
+   "id": "scams-safe-account",
+   "issue": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "scams"
+     ],
+     "signals": [
+      {
+       "category": "scams",
+       "label": "Confusion or scams",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [
+        "Someone rang me saying they were from your fraud team and told me to move my savings to a safe account."
+       ],
+       "source": "rules"
+      }
+     ],
+     "psr": [],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": "20000",
+     "noteError": null
+    },
+    "notes": [
+     "CareSignal internal note: possible vulnerability signals in this ticket. This note is internal and not visible to the customer.\n\n* Confusion or scams (high confidence): \"Someone rang me saying they were from your fraud team and told me to move my savings to a safe account.\"\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    }
+   },
+   "view": {
+    "state": "signals",
+    "status": "pending",
+    "crisis": false,
+    "crisisReason": null,
+    "crisisStep": null,
+    "escalated": true,
+    "signals": [
+     {
+      "category": "scams",
+      "label": "Confusion or scams",
+      "confidence": "high",
+      "crisis": false,
+      "evidence": [
+       "Someone rang me saying they were from your fraud team and told me to move my savings to a safe account."
+      ]
+     }
+    ],
+    "nextSteps": [
+     "Stop any pending account changes or payments until they are confirmed with the customer.",
+     "Verify the customer only through contact details already held on the account, not details given in the message.",
+     "Signpost Report Fraud (the service that replaced Action Fraud) for reporting fraud and scams in England, Wales and Northern Ireland. In Scotland, fraud is reported to Police Scotland.",
+     "Ask whether the customer would like to add a trusted person to help manage the account."
+    ],
+    "reply": "Hi there,\n\nThank you for getting in touch. We're happy to go through anything on your account with you, step by step.\n\nIf anything doesn't look right, we can look at holding changes or payments until we've checked them with you. As a general tip, it's always best to keep passwords, PINs and security codes to yourself. Some people also like to have someone they trust help with their account, and that's an option if you ever want it.",
+    "psr": [],
+    "psrSummary": "",
+    "detectedAt": "2026-11-01T09:00:00.000Z",
+    "decidedBy": null,
+    "decidedAt": null,
+    "priorityRaised": true,
+    "noteAdded": true,
+    "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null]"
+   },
+   "guidance": {
+    "category": "scams",
+    "crisis": false,
+    "moderatedOnly": false,
+    "crisisStep": null,
+    "nextSteps": [
+     "Stop any pending account changes or payments until they are confirmed with the customer.",
+     "Verify the customer only through contact details already held on the account, not details given in the message.",
+     "Signpost Report Fraud (the service that replaced Action Fraud) for reporting fraud and scams in England, Wales and Northern Ireland. In Scotland, fraud is reported to Police Scotland.",
+     "Ask whether the customer would like to add a trusted person to help manage the account."
+    ],
+    "reply": "Hi Sam,\n\nThank you for getting in touch. We're happy to go through anything on your account with you, step by step.\n\nIf anything doesn't look right, we can look at holding changes or payments until we've checked them with you. As a general tip, it's always best to keep passwords, PINs and security codes to yourself. Some people also like to have someone they trust help with their account, and that's an option if you ever want it."
+   },
+   "comment": {
+    "outcome": "stored",
+    "errors": 0,
+    "property": {
+     "version": 3,
+     "flagged": "true",
+     "escalated": "true",
+     "crisis": "false",
+     "categories": [
+      "scams"
+     ],
+     "signals": [
+      {
+       "category": "scams",
+       "label": "Confusion or scams",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "commentId": "30001",
+         "text": "Someone rang me saying they were from your fraud team and told me to move my savings to a safe account."
+        }
+       ],
+       "source": "comment",
+       "fromComment": true
+      }
+     ],
+     "psr": [],
+     "llmStatus": "off",
+     "llmError": null,
+     "status": "pending",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "priorityChecked": true,
+     "priorityRaised": true,
+     "noteCommentId": null,
+     "noteError": null,
+     "comments": [
+      {
+       "id": "30001",
+       "at": "2026-11-01T09:00:00.000Z",
+       "signals": [
+        {
+         "category": "scams",
+         "confidence": "high",
+         "crisis": false
+        }
+       ],
+       "changed": [
+        "scams"
+       ],
+       "escalate": true,
+       "noteCommentId": "20000"
+      }
+     ]
+    },
+    "notes": [
+     "CareSignal comment note (comment 30001): possible vulnerability signals in a later comment from the customer. This note is internal and not visible to the customer.\n\n* Confusion or scams (high confidence): \"Someone rang me saying they were from your fraud team and told me to move my savings to a safe account.\"\n\nPlease review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person."
+    ],
+    "calls": [
+     "GET /rest/api/3/issue/10001?fields=summary,description,priority,project,reporter",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001?fields=project,priority,reporter",
+     "GET /rest/api/3/issue/10001/comment/30001",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/editmeta",
+     "PUT /rest/api/3/issue/10001",
+     "GET /rest/api/3/issue/10001/comment?orderBy=-created&maxResults=100",
+     "POST /rest/servicedeskapi/request/10001/comment",
+     "GET /rest/api/3/issue/10001/properties/caresignal",
+     "PUT /rest/api/3/issue/10001/properties/caresignal",
+     "GET /rest/api/3/issue/10001/properties/caresignal"
+    ],
+    "priority": {
+     "id": "2",
+     "name": "High"
+    },
+    "view": {
+     "state": "signals",
+     "status": "pending",
+     "crisis": false,
+     "crisisReason": null,
+     "crisisStep": null,
+     "escalated": true,
+     "signals": [
+      {
+       "category": "scams",
+       "label": "Confusion or scams",
+       "confidence": "high",
+       "crisis": false,
+       "evidence": [],
+       "commentEvidence": [
+        {
+         "text": "Someone rang me saying they were from your fraud team and told me to move my savings to a safe account.",
+         "commentId": "30001"
+        }
+       ],
+       "fromComment": true
+      }
+     ],
+     "nextSteps": [
+      "Stop any pending account changes or payments until they are confirmed with the customer.",
+      "Verify the customer only through contact details already held on the account, not details given in the message.",
+      "Signpost Report Fraud (the service that replaced Action Fraud) for reporting fraud and scams in England, Wales and Northern Ireland. In Scotland, fraud is reported to Police Scotland.",
+      "Ask whether the customer would like to add a trusted person to help manage the account."
+     ],
+     "reply": "Hi there,\n\nThank you for getting in touch. We're happy to go through anything on your account with you, step by step.\n\nIf anything doesn't look right, we can look at holding changes or payments until we've checked them with you. As a general tip, it's always best to keep passwords, PINs and security codes to yourself. Some people also like to have someone they trust help with their account, and that's an option if you ever want it.",
+     "psr": [],
+     "psrSummary": "",
+     "detectedAt": "2026-11-01T09:00:00.000Z",
+     "decidedBy": null,
+     "decidedAt": null,
+     "priorityRaised": true,
+     "noteAdded": false,
+     "revision": "[\"2026-11-01T09:00:00.000Z\",\"pending\",null,null,\"30001\"]"
+    }
+   }
+  }
+ }
+}

@@ -88,11 +88,45 @@ It shows counts and ticket keys only: no quotes, no summaries, no customer names
 
 Note: Atlassian plans to deprecate `jira:dashboardGadget` by 17 May 2027 in favour of the new `dashboards:widget` module; the gadget will need to move to it before then.
 
+## Settings and industry presets
+
+A Jira admin controls CareSignal from **Jira settings > Apps > CareSignal settings**. No developer is needed. Only Jira admins see the page. Its resolvers also check the **Administer Jira** permission as the signed-in user (`GET /rest/api/3/mypermissions?permissions=ADMINISTER`) before they read or write anything.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Industry preset | Energy (UK) | Sets the wording: next steps, suggested replies, the register section and the regulator line at the end of the internal note. |
+| Raise the priority of escalated tickets | on | Raises the priority once per ticket, never lowers it. |
+| Raise to | High | Any of the site's priorities. It is used only when the ticket's priority scheme allows it and the ticket's priority is lower. |
+| Add an internal note to escalated tickets | on | The agent-only note on escalated tickets and on comments that escalate. |
+| Use the AI check | on | The Forge LLM check. The `CARESIGNAL_LLM` variable still works as a kill switch: the LLM runs only when both allow it. |
+| Check later customer comments | on | See "Later customer comments" above. When off, comment events are ignored. |
+| Show earlier flagged tickets from the same reporter | on | The customer history section in the panel. When off, no search runs. |
+
+The defaults are the behaviour before the settings page existed, so nothing changes until an admin saves something. A test checks this byte for byte: the stored property, the note, every Jira call and the panel for all 157 tickets in `app/test/fixtures/tickets.json` (`app/scripts/energy-snapshot.mjs`, `app/test/fixtures/energy-snapshot.json`). A step that is turned off is skipped completely, so turning it back on works for tickets checked after that. Tickets already checked keep what was stored. The panel always shows them with the current preset's wording.
+
+**Presets.** Detection (the six categories, confidence, escalation and crisis) is the same for every preset. Only the wording changes:
+
+| Preset | Register section | Note footer |
+|---|---|---|
+| Energy (UK) | Priority Services Register, energy needs list (Ofgem) | none (unchanged) |
+| Water (UK) | Priority Services Register, water needs list (Ofwat PSR standards) | Ofwat Service For All and PSR standards |
+| Telecoms (UK) | none. The next steps suggest recording the customer's needs with consent. | Ofcom General Condition C5 and the guide to treating vulnerable customers fairly |
+| Financial services (UK) | none. The panel says: "Record the customer's needs (with their consent) in line with FCA FG21/1". | FCA FG21/1 and the Consumer Duty |
+
+- **Water.** The medical steps ask about a constant water supply (for example home dialysis) rather than power. Disconnection is not mentioned, because household water cannot be cut off for unpaid bills in England and Wales. The PSR offer mentions bottled water if the supply is interrupted. The needs list keeps the energy patterns for illness, physical impairment, sight, hearing, speech, English (Ofwat adds Welsh), dementia or cognitive impairment, developmental conditions, mental health, pensionable age and young children, in Ofwat's wording. It matches home dialysis only, not powered pumps. It leaves out the needs about powered equipment or gas safety (oxygen, stair lift, careline, medicine fridge and similar) and the two temporary needs, because no water source we checked lists them.
+- **Telecoms.** The steps cover not restricting the service while the account is reviewed, asking whether anyone relies on the line (for example for telecare), priority fault repair for disabled customers (General Condition C5.13), and social tariffs.
+- **Financial services.** The steps cover reasonable adjustments, pausing collections or fees, and recording needs with consent (FG21/1 paragraphs 3.17 to 3.19).
+- Abuse, scams and crisis wording is the same in every preset. The sources are cited in `app/src/shared/settings.js`, `app/src/detection/guidance.js` and `app/src/detection/psr.js`.
+
+**Storage and audit.** Settings are stored in the Forge Key-Value Store (`@forge/kvs`, scope `storage:app`), with a version and a revision. A save made on top of a newer revision is refused, so two admins never silently overwrite each other. A stored value with an unknown version keeps the fields this version knows (so an action turned off stays off) and fills the rest with defaults. The triggers and the panel read the settings once per invocation. If the read fails, they use the defaults and log it. The page shows the last 20 changes: who made each one, when, and which fields changed, with old and new values for the preset and the on/off settings. Priority names are not recorded. KVS is Forge-hosted storage, so the app stays eligible for Runs on Atlassian.
+
+The priority list comes from `GET /rest/api/3/priority`, which Jira marks as deprecated. Its replacement needs the `manage:jira-configuration` scope, and `storage:app` is the only new scope this change allows. If the list cannot be loaded, the page offers the saved priority and "High".
+
 ## LLM settings
 
-Detection uses the phrase rules plus a Forge LLM (Atlassian-hosted Claude). Two Forge environment variables control it:
+Detection uses the phrase rules plus a Forge LLM (Atlassian-hosted Claude). An admin can turn it off with **Use the AI check** on the settings page (see above). Two Forge environment variables also control it:
 
-- `CARESIGNAL_LLM`: set to `off` to use the phrase rules only (for example `forge variables set CARESIGNAL_LLM off`). The LLM is on by default.
+- `CARESIGNAL_LLM`: set to `off` to use the phrase rules only (for example `forge variables set CARESIGNAL_LLM off`). The LLM is on by default. It overrides the settings page as a kill switch.
 - `CARESIGNAL_LLM_MODEL`: the model id. The default is `claude-haiku-4-5-20251001`. If the model is retired or unknown, CareSignal picks an active model from the Forge LLM model list.
 
 If the LLM fails, times out (8 s at most) or is rate limited, the ticket is handled by the phrase rules alone. The stored `caresignal` property records this in `llmStatus` and `llmError`.

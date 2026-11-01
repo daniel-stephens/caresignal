@@ -21,7 +21,8 @@
 import { shouldEscalate, hasCrisis } from '../detection/rules.js';
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
-import { suggestPsr, cleanPsr, canScanText } from '../detection/psr.js';
+import { suggestPsr, cleanPsr, canScanText, psrNeedsFor } from '../detection/psr.js';
+import { settingsOf, presetInfo } from '../shared/settings.js';
 import { adfToText } from './adf.js';
 import { applyCommentRecords, keepCommentEvidence } from '../detection/commentMerge.js';
 import { fitProperty } from './propertySize.js';
@@ -70,7 +71,9 @@ export const PROPERTY_VERSION = 3;
 // never overwrite these.
 export const DECIDED_STATUSES = ['confirmed', 'dismissed'];
 
-// Priority set on escalated tickets (only ever raised, never lowered).
+// Priority set on escalated tickets (only ever raised, never lowered). Since
+// issue #37 an admin can choose another one (settings.targetPriority, matched
+// by id or name); this is the default, matched by name as before.
 export const TARGET_PRIORITY = 'High';
 
 // Every note we post starts with this exact text. Before posting, we look for
@@ -255,11 +258,16 @@ export const fetchAllowedPriorities = async (requestJira, issueId) => {
   return priority && Array.isArray(priority.allowedValues) ? priority.allowedValues : null;
 };
 
-export const raisePriority = async (requestJira, issueId, current) => {
+/**
+ * Raise the priority to `targetPriority` (a name, or { id, name } from the
+ * settings; TARGET_PRIORITY by default) when that is a raise. A target this
+ * issue's priority scheme does not allow is left alone.
+ */
+export const raisePriority = async (requestJira, issueId, current, targetPriority = TARGET_PRIORITY) => {
   const allowed = await fetchAllowedPriorities(requestJira, issueId);
   if (!allowed) return { raised: false, reason: 'priority-not-editable' };
 
-  const target = allowed[priorityIndex(TARGET_PRIORITY, allowed)];
+  const target = allowed[priorityIndex(targetPriority, allowed)];
   if (!target) return { raised: false, reason: 'target-not-allowed' };
   if (!shouldRaisePriority(current, target, allowed)) return { raised: false, reason: 'already-same-or-higher' };
 
@@ -345,13 +353,24 @@ export const psrLine = (psr) => {
 };
 
 /**
+ * The regulator line after NOTE_OUTRO for an industry preset (issue #37), as
+ * a list of lines: [] for energy, so the energy note is exactly the note
+ * from before #37.
+ */
+export const noteFooterLines = (preset) => {
+  const footer = presetInfo(preset).noteFooter;
+  return footer ? [footer] : [];
+};
+
+/**
  * Plain-text body of the internal note: the categories found, the evidence
  * phrases, a crisis line when any signal carries `crisis`, a Priority
  * Services Register line when `psr` has suggestions, and a pointer to the
  * CareSignal panel. Evidence is quoted exactly as detected (short snippets,
- * never the full ticket).
+ * never the full ticket). `preset` adds that industry's regulator line at
+ * the end (none for energy, see noteFooterLines).
  */
-export const buildNoteText = (signals, { psr } = {}) =>
+export const buildNoteText = (signals, { psr, preset } = {}) =>
   [
     `${NOTE_MARKER}: ${NOTE_INTRO}`,
     ...crisisLine(signals),
@@ -360,6 +379,7 @@ export const buildNoteText = (signals, { psr } = {}) =>
     ...psrLine(psr),
     '',
     NOTE_OUTRO,
+    ...noteFooterLines(preset),
   ].join('\n');
 
 /**
@@ -411,8 +431,8 @@ const deleteComment = async (requestJira, issueId, commentId) => {
  * code `comment-not-internal`. The caller stores that code so we never try
  * again on this ticket.
  */
-export const addInternalNote = (requestJira, issueId, signals, { psr } = {}) =>
-  postInternalNote(requestJira, issueId, buildNoteText(signals, { psr }));
+export const addInternalNote = (requestJira, issueId, signals, { psr, preset } = {}) =>
+  postInternalNote(requestJira, issueId, buildNoteText(signals, { psr, preset }));
 
 /**
  * Post `text` as an internal note and return its comment id. The checks are
@@ -477,6 +497,16 @@ export const writeProperty = async (requestJira, issueId, value) => {
  *        the time left in the budget (see llmTimeBudget), and any failure
  *        falls back to the rules only.
  * @param {Function} [options.clock]      Returns ms (Date.now); for tests.
+ * @param {object} [options.settings]     The CareSignal settings (issue #37),
+ *        loaded once by the caller for this invocation. Defaults to
+ *        DEFAULT_SETTINGS (today's behaviour). They decide:
+ *          - the industry preset: the PSR needs list (or no `psr` at all
+ *            for a preset without a register) and the note's wording;
+ *          - raisePriority / targetPriority: whether and to what the
+ *            priority is raised;
+ *          - addNote: whether the internal note is added;
+ *          - aiCheck: off means no LLM, whatever `llm` says.
+ *        Detection itself is the same for every setting.
  *
  * @returns {Promise<object>} { outcome, reason?, property?, errors[] } where
  *   outcome is 'stored' or 'skipped'. Each error is
@@ -527,7 +557,12 @@ export const writeProperty = async (requestJira, issueId, value) => {
  * If a person already confirmed or dismissed the signals, nothing is changed.
  */
 export const processIssue = async (issueId, options = {}) => {
-  const { requestJira, logger = defaultLogger, now = () => new Date(), llm = false, clock = Date.now } = options;
+  const { requestJira, logger = defaultLogger, now = () => new Date(), llm: llmRequested = false, clock = Date.now } = options;
+  const settings = settingsOf(options.settings);
+  // The AI check setting can only turn the LLM off (issue #37).
+  const llm = settings.aiCheck ? llmRequested : false;
+  // The PSR needs list for the preset, or null when it has no register.
+  const psrNeeds = psrNeedsFor(settings.preset);
   const startedMs = clock();
   if (typeof requestJira !== 'function') throw new TypeError('processIssue needs options.requestJira');
   if (issueId == null || issueId === '') throw new TypeError('processIssue needs an issue id');
@@ -606,11 +641,18 @@ export const processIssue = async (issueId, options = {}) => {
     // comments, so suggestions that came from a comment are kept, and the
     // quotes a quiet comment left in `pendingPsr` are checked too (see
     // pendingFromTexts in ../detection/psr.js).
-    psr: suggestPsr(signals, {
-      texts: [{ text: ticket.description }, { text: ticket.summary, summary: true }],
-      earlier: (Array.isArray(prior.psr) ? prior.psr : []).filter((p) => p && p.comment === true),
-      pending: prior.pendingPsr,
-    }),
+    // A preset with no register (telecoms, financial services) stores no
+    // `psr` at all (issue #37).
+    ...(psrNeeds
+      ? {
+          psr: suggestPsr(signals, {
+            texts: [{ text: ticket.description }, { text: ticket.summary, summary: true }],
+            earlier: (Array.isArray(prior.psr) ? prior.psr : []).filter((p) => p && p.comment === true),
+            pending: prior.pendingPsr,
+            needs: psrNeeds,
+          }),
+        }
+      : {}),
     llmStatus,
     llmError: detection.llmError || null,
     status: flagged ? 'pending' : 'clear',
@@ -626,7 +668,7 @@ export const processIssue = async (issueId, options = {}) => {
     // Pending PSR quotes from quiet comments wait until a signal opens the
     // full-text scan; once it is open they are in `psr` above (issue #28).
     ...(!canScanText(signals) && Array.isArray(prior.pendingPsr) && prior.pendingPsr.length
-      ? { pendingPsr: cleanPsr(prior.pendingPsr) }
+      ? { pendingPsr: cleanPsr(prior.pendingPsr, psrNeeds || undefined) }
       : {}),
   };
 
@@ -634,6 +676,8 @@ export const processIssue = async (issueId, options = {}) => {
   //    retries on 429/5xx).
   await writeProperty(requestJira, issueId, property);
   if (!escalated) return { outcome: 'stored', property, errors: [] };
+  // Both actions turned off in the settings (issue #37): nothing else to do.
+  if (!settings.raisePriority && !settings.addNote) return { outcome: 'stored', property, errors: [] };
 
   // 6. Quiet actions for escalated tickets. Each is independent: a failure is
   //    logged and recorded, and we still store the final property.
@@ -651,9 +695,12 @@ export const processIssue = async (issueId, options = {}) => {
     logger.error(`CareSignal: ${action} failed on ${issueId}: ${errorSummary(error)}`);
   };
 
-  if (!property.priorityChecked) {
+  // Each action can be turned off in the settings (issue #37). A step that
+  // is off is skipped completely: nothing is recorded as checked or posted,
+  // so turning it on again later works on the next run.
+  if (settings.raisePriority && !property.priorityChecked) {
     try {
-      const result = await raisePriority(requestJira, issueId, fields.priority);
+      const result = await raisePriority(requestJira, issueId, fields.priority, settings.targetPriority);
       property.priorityRaised = result.raised;
       property.priorityChecked = true;
       if (!result.raised) logger.info(`CareSignal: priority unchanged on ${issueId} (${result.reason})`);
@@ -665,11 +712,11 @@ export const processIssue = async (issueId, options = {}) => {
     }
   }
 
-  if (!property.noteCommentId && !property.noteError) {
+  if (settings.addNote && !property.noteCommentId && !property.noteError) {
     try {
       property.noteCommentId =
         (await findExistingNote(requestJira, issueId)) ||
-        (await addInternalNote(requestJira, issueId, signals, { psr: property.psr }));
+        (await addInternalNote(requestJira, issueId, signals, { psr: property.psr, preset: settings.preset }));
     } catch (error) {
       record('comment', error);
       if (error.code === COMMENT_NOT_INTERNAL) property.noteError = COMMENT_NOT_INTERNAL;

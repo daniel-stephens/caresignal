@@ -87,6 +87,13 @@
 //     function time limit (25 s). The 13 counts run in parallel, so their
 //     waits overlap. A 429 is logged, like a 5xx (review item 3).
 //
+// Settings (issue #37): no setting changes these figures. They count what
+// detection stored on each ticket (flagged, escalated, crisis, category,
+// review status), which is the same for every preset and every on/off
+// setting; the settings change only wording and whether CareSignal acts on
+// a ticket (priority, note), comments and history. So the gadget does not
+// read them.
+//
 // This module does not import @forge/api; ./index.js passes the requester in,
 // so tests can use a fake Jira.
 
