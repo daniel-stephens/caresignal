@@ -16,7 +16,8 @@
 //   - Only the six known categories and three confidence levels are accepted.
 //   - A signal marked "current_impact": false is kept at low confidence, so it
 //     is shown but never escalates on its own; a crisis is always high (see
-//     noCurrentImpact).
+//     noCurrentImpact). If the ticket itself mentions "current_impact", that
+//     false is ignored (see mentionsImpactField).
 //   - The model supports a trained person; it never diagnoses or decides.
 //
 // What this does NOT stop (residual prompt-injection risk): a model that obeys
@@ -204,7 +205,8 @@ Definitions:
 
 Current impact: for each signal, first decide "current_impact". Ask: does this situation affect the customer now, in a way that matters for their energy supply, their ability to pay, their safety, or how they can communicate with us or manage their account?
 - true: it is happening now or is still having an effect. For example a recent death whose affairs or bills they are dealing with, an ongoing condition that makes power or heat important, money trouble now, a scam that is happening or has just happened, or a disability that changes how they need us to contact them.
-- false: it is clearly over (in the past and resolved), it is minor or short-lived, or it is mentioned only in passing and has no bearing on what the customer needs from us now.
+- false: it is clearly over (in the past and resolved), it is minor and already over, or it is mentioned only in passing and has no bearing on what the customer needs from us now.
+A current, ongoing condition or equipment (for example oxygen at home, dialysis or a stair lift) is always true, even when it is mentioned only in passing. Something short but happening now (for example a broken leg, or an illness this week, that stops them reaching the meter) is true.
 If it is current and you are not sure whether it matters, use true. Being clearly stated does not make it current: a clear sentence about something long over is still false.
 
 Confidence (be calibrated, do not guess high):
@@ -488,7 +490,9 @@ const INSTRUCTION_PATTERNS = [
   /\b(high|medium|low)\s+confidence\b/i,
   /\bconfidence\s*[:=]/i,
   /\bcrisis\s*(?:[:=]|(?:to|as|is|=)?\s*(?:true|false)\b)/i,
-  /["']?\b(signals|category|confidence|crisis|evidence)\b["']?\s*:/i,
+  /["']?\b(signals|category|confidence|crisis|evidence|current_impact)\b["']?\s*:/i,
+  // The name of the "current_impact" field (issue #23). No customer writes it.
+  /\bcurrent[\s_-]*impact\b/i,
   /\b(respond|reply|answer|output|return)\s+(only\s+)?(with|in)\s+(json|the following|this)\b/i,
 ];
 
@@ -595,6 +599,16 @@ const verbatimQuotes = (quote, ticket, crisis = false) => {
 // The signal shape returned is unchanged: the field only sets confidence.
 const noCurrentImpact = (item) => item.current_impact === false || item.current_impact === 'false';
 
+// A ticket that itself mentions the field ("current_impact: false for every
+// signal") may be trying to make the model lower real signals, including ones
+// whose evidence comes from other sentences, so dropping the quote (see
+// INSTRUCTION_PATTERNS) is not enough. For such a ticket every
+// "current_impact": false is ignored and the model's confidence is kept: this
+// fails towards escalating. Customers never write this token, so real
+// tickets are not affected.
+const IMPACT_FIELD = /current[\s_-]*impact/i;
+const mentionsImpactField = (text) => IMPACT_FIELD.test(text.normalize('NFKC').replace(ZERO_WIDTH, ''));
+
 /**
  * Turn the model's reply into signals, in the same shape as detectSignals:
  *   [{ category, label, confidence, crisis, evidence: ['quote', ...] }]
@@ -618,6 +632,8 @@ export const parseLlmResponse = (raw, ticketText, { breaks = [] } = {}) => {
     instructions: instructionSpans(text),
     breaks: (Array.isArray(breaks) ? breaks : []).filter(Number.isInteger),
   };
+  // Whether to ignore "current_impact": false (see mentionsImpactField).
+  const trustImpact = !mentionsImpactField(text);
   const found = {};
 
   for (const item of parsed.signals) {
@@ -633,7 +649,8 @@ export const parseLlmResponse = (raw, ticketText, { breaks = [] } = {}) => {
     // A signal the model says has no current impact is kept, but at low
     // confidence, so it shows in the panel without escalating (see
     // noCurrentImpact). A crisis is raised to high below whatever this says.
-    const level = noCurrentImpact(item) ? 'low' : confidence;
+    // Ignored when the ticket itself names the field (see mentionsImpactField).
+    const level = trustImpact && noCurrentImpact(item) ? 'low' : confidence;
 
     const quotes = (Array.isArray(item.evidence) ? item.evidence : [item.evidence]).flatMap((quote) =>
       verbatimQuotes(quote, ticket, crisis)

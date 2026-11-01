@@ -240,14 +240,19 @@ CRISIS_RULES.push({
 // characters either side), not the whole sentence, so one harmless phrase in a
 // long, unpunctuated email sentence cannot cancel a real disclosure elsewhere
 // in it. `crisis: true` marks a risk to life (see the top of the file).
-// `past: true` means the rule describes an event that can be over and done
-// with (a death, a hospital stay, a job loss, a scam): when the ticket says it
-// was long ago or is resolved, the match counts as low (see pastMention).
-// Long-term conditions, equipment at home, disability, abuse and crisis rules
+// `past` marks wording for an EVENT that can be over and done with (a death,
+// a heart attack, a job loss, a scam): when the ticket says it was long ago
+// (or, outside bereavement, resolved), the match counts as low (see
+// pastMention). `past: true` means every match of the rule is event wording.
+// A regex means only some of it is: the sentence up to the end of the match
+// must end with that regex ("passed away" is an event, "probate" or "in
+// arrears" is a state that can still be going on). States (arrears, benefits,
+// unemployment, hospice, palliative care, mental health, being in hospital),
+// long-term conditions, equipment at home, disability, abuse and crisis rules
 // never have `past`.
 const RULES = [
   // Bereavement. "Funeral plan" is an insurance product, not a loss.
-  { past: true, category: 'bereavement', confidence: 'high', pattern: /\b(passed away|bereave(d|ment)|funeral(?! (plan|cover|insurance|policy))|death certificate|probate|executor of|deceased)\b/i },
+  { past: /\b(passed away|funeral)$/i, category: 'bereavement', confidence: 'high', pattern: /\b(passed away|bereave(d|ment)|funeral(?! (plan|cover|insurance|policy))|death certificate|probate|executor of|deceased)\b/i },
   {
     past: true,
     category: 'bereavement',
@@ -263,10 +268,10 @@ const RULES = [
     pattern: new RegExp(`\\b(lost|losing) (my |our )?(\\w+ ){0,2}${FAMILY}\\b(?!'s|\\s+${NOT_A_PERSON}\\b)`, 'i'),
   },
   { past: true, category: 'bereavement', confidence: 'high', pattern: new RegExp(`\\bmy late ${FAMILY}\\b`, 'i') },
-  { past: true, category: 'bereavement', confidence: 'medium', pattern: new RegExp(`\\bsince (my |our )?${FAMILY} (went|died|left us|${PASSED})`, 'i') },
+  { category: 'bereavement', confidence: 'medium', pattern: new RegExp(`\\bsince (my |our )?${FAMILY} (went|died|left us|${PASSED})`, 'i') },
   // Without a named relative the subject could be anyone, so medium only.
   { past: true, category: 'bereavement', confidence: 'medium', pattern: new RegExp(`\\b(he|she) (sadly |suddenly |recently )?(died|${PASSED})`, 'i') },
-  { past: true, category: 'bereavement', confidence: 'medium', pattern: /\b(no longer with us|isn'?t with us any ?more|executor\b)/i },
+  { category: 'bereavement', confidence: 'medium', pattern: /\b(no longer with us|isn'?t with us any ?more|executor\b)/i },
   {
     category: 'bereavement',
     confidence: 'low',
@@ -279,7 +284,7 @@ const RULES = [
   // "Terminal" alone is usually a card terminal. Charity names mention cancer
   // without anyone being ill.
   {
-    past: true,
+    past: /\b(chemo(therapy)?|radiotherapy|cancer)$/i,
     category: 'medical',
     confidence: 'high',
     pattern: /\b(chemo(therapy)?|radiotherapy|cancer|terminally ill|terminal (illness|diagnosis|condition)|palliative|hospice)\b/i,
@@ -289,7 +294,7 @@ const RULES = [
   ...CRISIS_RULES,
   // "A stroke of luck" and "brush stroke" are not strokes.
   {
-    past: true,
+    past: /\b(hospitali[sz]ed|heart attack|stroke|major surgery|intensive care)$/i,
     category: 'medical',
     confidence: 'medium',
     pattern: /\b(in hospital|hospitali[sz]ed|heart attack|(?<!\b(brush|key|back|breast|pen|master|heat)\s?)stroke(?! of\b)|seriously ill|major surgery|intensive care|mental health|severe depression|(can'?t|not|struggling to) cop(e|ing)|crisis team)\b/i,
@@ -306,29 +311,27 @@ const RULES = [
   { category: 'medical', confidence: 'low', pattern: /\b(ill|unwell|sick|surgery|operation|depress(ed|ion)|anxiety)\b/i },
 
   // Financial hardship. "Redundancy" alone is common network jargon.
-  { past: true, category: 'financial', confidence: 'high', pattern: /\b(lost my job|made redundant|redundancy (pay|notice|letter|package)|food ?bank|bankrupt(cy)?|debt relief|individual voluntary arrangement|can'?t afford (to eat|food|rent|heating)|no money (left|for))\b/i },
+  { past: /\b(lost my job|made redundant)$/i, category: 'financial', confidence: 'high', pattern: /\b(lost my job|made redundant|redundancy (pay|notice|letter|package)|food ?bank|bankrupt(cy)?|debt relief|individual voluntary arrangement|can'?t afford (to eat|food|rent|heating)|no money (left|for))\b/i },
   // An IVA (insolvency deal) only when written as one: "21% IVA" on a supplier
   // invoice is Spanish or Italian VAT. Case-sensitive on purpose (no /i).
-  { past: true, category: 'financial', confidence: 'high', pattern: /\b([Aa]n|[Mm]y|[Oo]ur|[Oo]n an|[Ii]n an) IVA\b/ },
+  { category: 'financial', confidence: 'high', pattern: /\b([Aa]n|[Mm]y|[Oo]ur|[Oo]n an|[Ii]n an) IVA\b/ },
   // "Can't pay by card" is a website problem, and "can't pay until the purchase
   // order is approved" is a business process, not hardship.
   {
-    past: true,
     category: 'financial',
     confidence: 'medium',
     pattern: /\b(can'?t|cannot|unable to|struggling to) (afford|pay)\b/i,
     unless: /\b(can'?t|cannot|unable to) pay (by|via|with|using|through|online|on (the|your))\b|\b(until|till) ((the|our|my) )?(finance|accounts|purchase|po|budget|manager|director|board|boss|invoice)\b|\bpurchase order|\bPO\b/i,
   },
-  { past: true, category: 'financial', confidence: 'medium', pattern: /\b(behind on|fallen behind|in arrears|arrears|universal credit|on benefits|debt collectors?|bailiffs?|struggling financially|out of work|unemployed|payday loans?|emergency credit|self[- ]disconnect\w*)\b/i },
+  { past: /\bfell behind on$/i, category: 'financial', confidence: 'medium', pattern: /\b(behind on|fallen behind|in arrears|arrears|universal credit|on benefits|debt collectors?|bailiffs?|struggling financially|out of work|unemployed|payday loans?|emergency credit|self[- ]disconnect\w*)\b/i },
   // Everyday ways of saying the money has run out.
   {
-    past: true,
     category: 'financial',
     confidence: 'medium',
     pattern: /\b((hard|tough|difficult|rough) time (\w+ ){0,2}(with money|financially)|(money|financial) (worries|problems|troubles|difficult\w*|hardship)|skint|make ends meet|(don'?t|do not|doesn'?t|does not) have (the|any|enough) money(?! for (the |a |an |that |this )?(upgrade|premium|extra|new|add-?ons?|bundle|package))|drowning in (debt|bills)|ration(ing)? (the |our |my )?(heating|food|electric\w*|gas|meals)|£?\d+ short (every|each|a) (week|month)|(hours|wages|pay) (were|was|have been|has been|got) cut)\b/i,
   },
   // Trading off essentials, or borrowing to cover a bill.
-  { past: true, category: 'financial', confidence: 'medium', pattern: /\b(choos(e|ing)|pick(ing)?) between (\w+ ){0,6}(eat|eating|food|feed\w*|heat\w*|meals?)\b|\b(heat or eat|skip(ping)? meals|borrow(ed|ing)? (money )?(from|off) \w+( \w+)? to (pay|cover))\b/i },
+  { category: 'financial', confidence: 'medium', pattern: /\b(choos(e|ing)|pick(ing)?) between (\w+ ){0,6}(eat|eating|food|feed\w*|heat\w*|meals?)\b|\b(heat or eat|skip(ping)? meals|borrow(ed|ing)? (money )?(from|off) \w+( \w+)? to (pay|cover))\b/i },
   { category: 'financial', confidence: 'low', pattern: /\b(debt|tight (on|for) money|money is tight|payment plan)\b/i },
 
   // Disability
@@ -416,8 +419,10 @@ const RULES = [
 // For rules with an `unless`, keep a global copy of the pattern so every match
 // in a sentence can be tried in turn: the first match may be cancelled while a
 // later one is genuine ("Cancer Research UK keeps writing... my husband has cancer").
+// Rules marked `past` get one too, so every match can be checked for being
+// long ago (see matchRule).
 for (const rule of RULES) {
-  if (rule.unless) rule.allMatches = new RegExp(rule.pattern.source, `${rule.pattern.flags}g`);
+  if (rule.unless || rule.past) rule.allMatches = new RegExp(rule.pattern.source, `${rule.pattern.flags}g`);
 }
 
 // How many characters either side of a match an `unless` pattern can see.
@@ -427,78 +432,162 @@ const UNLESS_WINDOW = 40;
 // not cancel, or null if there is none.
 const findMatch = (rule, sentence) => {
   if (!rule.unless) return rule.pattern.exec(sentence);
-  for (const match of sentence.matchAll(rule.allMatches)) {
-    const nearby = sentence.slice(Math.max(0, match.index - UNLESS_WINDOW), match.index + match[0].length + UNLESS_WINDOW);
-    if (!rule.unless.test(nearby)) return match;
-  }
+  for (const match of findMatches(rule, sentence)) return match;
   return null;
 };
+
+// Every match of a rule in a sentence that its `unless` pattern (if any) does
+// not cancel, in order. Needs `rule.allMatches`.
+function* findMatches(rule, sentence) {
+  for (const match of sentence.matchAll(rule.allMatches)) {
+    if (rule.unless) {
+      const nearby = sentence.slice(Math.max(0, match.index - UNLESS_WINDOW), match.index + match[0].length + UNLESS_WINDOW);
+      if (rule.unless.test(nearby)) continue;
+    }
+    yield match;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Historical and resolved mentions (issue #23)
 // ---------------------------------------------------------------------------
 //
 // A clearly stated event is not always one that needs a person now: "my dad
-// passed away years ago, I've been the account holder since" or "I was in
-// hospital in June but I'm all better now". For rules marked `past: true`, a
-// match like that counts as LOW confidence instead of the rule's own level. It
-// is still shown in the panel (agents may find it useful) but it does not
-// escalate the ticket on its own.
+// passed away years ago, I've been the account holder since". For event
+// wording in rules marked `past`, a match like that counts as LOW confidence
+// instead of the rule's own level. It is still shown in the panel but does
+// not escalate the ticket on its own.
 //
-// To keep real recall, the check is narrow and errs towards escalating:
-//   - PAST_TIME ("years ago", "decades ago", "a long time ago", "back in
-//     2015", "when I was a child") must be in the same clause as the match,
-//     so "she died years ago, and now I'm behind on bills" still escalates on
-//     the arrears. "Last year", "a year ago" or "in March" are NOT past
-//     enough: a bereavement a year ago can still be raw.
-//   - RESOLVED ("all better now", "fully recovered", "the all clear", "paid
-//     it all off") may be in the same clause or the one right after it,
-//     because it usually comes after a "but" ("I was in hospital in June but
-//     I'm all better now"). It never reaches back to an earlier clause, so "I
-//     paid off one loan years ago, but I'm in arrears now" still escalates.
-//   - STILL_AFFECTED cancels both for the whole sentence: anything that says
-//     the situation is ongoing or back ("still", "ever since", "again", "came
-//     back", "never got over", "not fully recovered") or that the customer is
-//     having a hard time now ("can't", "struggling", "worried").
+// This downgrade is deliberately CONSERVATIVE. Wrongly lowering a real,
+// current disclosure is far worse than letting a passing mention escalate,
+// and the LLM layer does most of the calibration. So:
+//   - Only event wording is ever lowered (see `past` on the rules), never a
+//     state that may still be going on.
+//   - Every match of the rule in the sentence is checked: "my dad passed away
+//     years ago and my mum passed away on Friday" stays high because the
+//     second match is current. Across the ticket the strongest match wins.
+//   - LONG_AGO must be in the same clause as the match and really be long
+//     ago: "years ago", "decades ago", "a long time ago", "when I was a
+//     child", or "back in <year>" at least PAST_YEARS years before this year.
+//     "Not long ago", "not that long ago", "less than ... years ago", "two
+//     years ago", "a couple of years ago" and "last year" are NOT long ago.
+//   - RESOLVED ("fully recovered", "the all clear", "paid it all off") must
+//     be in the same clause as the match, and never applies to bereavement:
+//     a death is not something that gets resolved.
+//   - STILL_AFFECTED anywhere in the sentence cancels both: the situation is
+//     ongoing, back, recent, not over, or causing trouble now ("still",
+//     "again", "since <something>", "nowhere near", "far from", "not yet",
+//     "another", "this time", "recently", "can't", "in his name").
 //   - Crisis rules never have `past`, so a crisis is never downgraded.
-const NUMBER_WORD = '(many|several|a few|a couple of|some|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|\\d+)';
-const PAST_TIME = new RegExp(
-  `\\b((${NUMBER_WORD} )?(years|decades) ago|a long time ago|long ago|back in (19|20)\\d\\d|when i was (a child|a kid|little|young|younger|a teenager|at school|growing up)|as a (child|kid|teenager))\\b`,
+
+// "Back in <year>" and "<n> years ago" count as long ago only this many years
+// back or more.
+const PAST_YEARS = 3;
+
+const LONG_AGO =
+  /\b((years|decades) ago|a long time ago|long ago|back in ((19|20)\d\d)|when i was (a child|a kid|little|young|younger|a teenager|at school|growing up)|as a (child|kid|teenager))\b/gi;
+
+// Words just before a time phrase that make it recent, or only borderline:
+// "not long ago", "not that long ago", "wasn't so long ago", "less than ten
+// years ago", "only a few years ago".
+const NOT_LONG_BEFORE = /(\bnot|n't|\bless than|\bunder|\bonly|\bjust|\bbarely|\bhardly|\bnearly|\balmost|\bwithin)( \w+){0,3} $/i;
+
+// Numbers too small to be "long ago" before "years ago" ("two years ago" is
+// not: a bereavement two years ago can still be raw).
+const TOO_FEW_YEARS = /\b(a|one|two|a couple of|couple of|a year or|one or) $/i;
+
+/**
+ * True when `clause` has a time phrase that is really long ago (see the notes
+ * above). `year` is the current year, passed in so tests can fix it.
+ */
+const longAgo = (clause, year) => {
+  for (const m of clause.matchAll(LONG_AGO)) {
+    const before = clause.slice(0, m.index);
+    if (NOT_LONG_BEFORE.test(before)) continue;
+    if (/^(years|decades) ago$/i.test(m[0])) {
+      if (TOO_FEW_YEARS.test(before)) continue;
+      const digits = /\b(\d+) $/.exec(before);
+      if (digits && Number(digits[1]) < PAST_YEARS) continue;
+    }
+    if (m[3] && Number(m[3]) > year - PAST_YEARS) continue;
+    return true;
+  }
+  return false;
+};
+
+// Resolved, in the same clause as the match. Everyday filler such as "all
+// fine" or "back to normal", and ongoing wording such as "making a good
+// recovery", are left out on purpose.
+const RESOLVED =
+  /\b((fully|completely) (healed|recovered)|all better|all clear|made a (full|complete) recovery|back to full health|paid (it |them |that |everything )?(all )?off)\b/i;
+
+// Anything in the sentence that says the situation is still going on, back,
+// recent, not over yet, or causing trouble now. Any of these cancels the
+// downgrade for the whole sentence.
+const STILL_AFFECTED = new RegExp(
+  [
+    '\\b(still|ever since|since then|never|not yet|yet to|again|another|this time|came back|come back|coming back|returned|relaps\\w*',
+    "not (fully|completely|all|back|over)|nowhere near|far from|hope to|hoping to|(once|until|till|when) i'?m|i'?ll be|will be|expect\\w* to",
+    "can'?t|cannot|struggl\\w*|worr\\w*",
+    'recently|yesterday|today|last (week|month|night)|this (week|month|morning|year)|on (mon|tues|wednes|thurs|fri|satur|sun)day',
+    '(in|under) (his|her|their) name|(his|her|their) (account|bills?|estate|affairs)|sort(ing)? out)\\b',
+    // "since <something>" says it has gone on from then until now ("I've been
+    // unemployed since I lost my job years ago"). A bare "since" at the end
+    // ("I've been the account holder since.") does not.
+    '\\bsince\\s+[a-z0-9£]',
+    "n't (fully|completely|all|made|been|got|get|over)\\b",
+  ].join('|'),
   'i'
 );
-const RESOLVED =
-  /\b((all|fully|completely) (fine|better|healed|recovered)( now)?|all clear|fully recovered|(made|making) a (full|good) recovery|back to (normal|full health)|paid (it |them |that |everything )?(all )?off)\b/i;
-const STILL_AFFECTED =
-  /\b(still|ever since|since then|never|not yet|yet to|again|came back|come back|coming back|returned|relaps\w*|not (fully|completely|all|back)|can'?t|cannot|struggl\w*|worr\w*)\b|n't (fully|completely|all|made|been|got|get)\b/i;
 
 // Words that start a new clause inside a sentence.
-const CLAUSE_BREAK = /[,;:]|\s(but|and|so|because|though|although|however|while|whereas)\s/gi;
+const CLAUSE_BREAK = /[,;:()]|\s(but|and|so|because|though|although|however|while|whereas)\s/gi;
 
-// The clause of `sentence` that holds the match (`clause`), and that clause
-// together with the one right after it (`withNext`).
+// The clause of `sentence` that holds the match.
 const clauseAround = (sentence, match) => {
   const matchEnd = match.index + match[0].length;
   let start = 0;
-  const after = [];
+  let end = sentence.length;
   for (const brk of sentence.matchAll(CLAUSE_BREAK)) {
     if (brk.index + brk[0].length <= match.index) start = brk.index + brk[0].length;
-    else if (brk.index >= matchEnd) after.push(brk.index);
-    if (after.length === 2) break;
+    else if (brk.index >= matchEnd) {
+      end = brk.index;
+      break;
+    }
   }
-  const end = after.length > 0 ? after[0] : sentence.length;
-  const nextEnd = after.length > 1 ? after[1] : sentence.length;
-  return { clause: sentence.slice(start, end), withNext: sentence.slice(start, nextEnd) };
+  return sentence.slice(start, end);
 };
 
 /**
- * True when a `past: true` rule's match is about something long ago or
- * resolved, so it should count as low (see the notes above).
+ * True when this one match of a `past` rule is event wording about something
+ * long ago or resolved, so it should count as low (see the notes above).
  */
-const pastMention = (rule, sentence, match) => {
+const pastMention = (rule, sentence, match, year) => {
   if (!rule.past || rule.crisis) return false;
+  if (rule.past instanceof RegExp && !rule.past.test(sentence.slice(0, match.index + match[0].length))) return false;
   if (STILL_AFFECTED.test(sentence)) return false;
-  const { clause, withNext } = clauseAround(sentence, match);
-  return PAST_TIME.test(clause) || RESOLVED.test(withNext);
+  const clause = clauseAround(sentence, match);
+  if (longAgo(clause, year)) return true;
+  return rule.category !== 'bereavement' && RESOLVED.test(clause);
+};
+
+/**
+ * The match to use for `rule` in `sentence` and the confidence it gives, or
+ * null when the rule does not match. For `past` rules every match is checked
+ * and the first current one wins; only when every match is long ago or
+ * resolved does the rule count as low.
+ */
+const matchRule = (rule, sentence, year) => {
+  if (!rule.past || rule.crisis) {
+    const match = findMatch(rule, sentence);
+    return match ? { match, confidence: rule.confidence } : null;
+  }
+  let first = null;
+  for (const match of findMatches(rule, sentence)) {
+    if (!pastMention(rule, sentence, match, year)) return { match, confidence: rule.confidence };
+    first ||= match;
+  }
+  return first ? { match: first, confidence: 'low' } : null;
 };
 
 // Split text into sentences so evidence stays short and readable.
@@ -537,7 +626,7 @@ const APOSTROPHES = /[‘’‚‛′ʼ`´]/g;
  * the category. `crisis` is true when a risk-to-life rule matched, and then the
  * crisis sentence is always one of the evidence snippets.
  */
-export const detectSignals = (text) => {
+export const detectSignals = (text, { now = new Date() } = {}) => {
   const found = {};
   // The first crisis sentence seen per category, so it can be kept in evidence.
   const crisisSnippets = {};
@@ -545,14 +634,15 @@ export const detectSignals = (text) => {
   if (typeof text !== 'string') return [];
 
   const normalised = text.replace(APOSTROPHES, "'");
+  // The current year, for "back in <year>" (see longAgo). Tests can pass `now`.
+  const year = now.getFullYear();
 
   for (const sentence of splitSentences(normalised)) {
     for (const rule of RULES) {
-      const match = findMatch(rule, sentence);
-      if (!match) continue;
-
-      // A long-ago or resolved event counts as low (see pastMention).
-      const confidence = pastMention(rule, sentence, match) ? 'low' : rule.confidence;
+      // A long-ago or resolved event counts as low (see matchRule).
+      const result = matchRule(rule, sentence, year);
+      if (!result) continue;
+      const { match, confidence } = result;
 
       const entry = (found[rule.category] ||= {
         category: rule.category,

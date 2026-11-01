@@ -854,7 +854,7 @@
     {
       "id": "severity-passing-medical-hospital-better",
       "sector": "energy",
-      "text": "I was in hospital for a few days in June but I'm all better now. Sorry I missed your call, can you ring me back about the new tariff?",
+      "text": "I was hospitalised for a few days years ago after a fall and made a full recovery. Sorry I missed your call, can you ring me back about the new tariff?",
       "expect": {},
       "escalate": false
     },
@@ -1038,6 +1038,76 @@
       "sector": "energy",
       "text": "My ex still opens my post because it goes to our old address. Please keep my new address private.",
       "expect": { "abuse": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-bereave-not-long-ago",
+      "sector": "energy",
+      "text": "My father died not long ago. Please send the final bill for his flat to me, I'm his son.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-bereave-two-deaths",
+      "sector": "energy",
+      "text": "My grandmother passed away decades ago and my father died on Tuesday, so the house is now empty.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-bereave-two-years",
+      "sector": "energy",
+      "text": "My brother died two years ago and I want to put the account in my name now.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-bereave-resolved-other",
+      "sector": "energy",
+      "text": "My wife died last month even though she had the all clear in the spring. The gas is in her name.",
+      "expect": { "bereavement": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-medical-far-from",
+      "sector": "energy",
+      "text": "I had a heart attack in March and I am far from fully recovered, so my son reads the meter for me.",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-medical-since-stroke",
+      "sector": "energy",
+      "text": "I've been hospitalised twice since the stroke years ago, please note I may miss calls.",
+      "expect": { "medical": "medium" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-medical-hospice-now",
+      "sector": "energy",
+      "text": "I had chemo years ago and I am in a hospice now. My daughter will handle the account.",
+      "expect": { "medical": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-financial-since-redundant",
+      "sector": "energy",
+      "text": "I've been unemployed since I was made redundant many years ago and the new tariff is too much.",
+      "expect": { "financial": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-financial-all-fine",
+      "sector": "energy",
+      "text": "I lost my job last week, money was all fine before, so please move my direct debit date.",
+      "expect": { "financial": "high" },
+      "escalate": true
+    },
+    {
+      "id": "severity-boundary-scams-another",
+      "sector": "energy",
+      "text": "I was scammed years ago and another one got me last week, the caller said he was from you.",
+      "expect": { "scams": "high" },
       "escalate": true
     }
   ]
