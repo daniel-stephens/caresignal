@@ -26,21 +26,35 @@
 // Reading: every reader (the triggers, the panel) loads the settings ONCE per
 // invocation and passes that copy down (see `once`). There is no cache that
 // outlives the invocation, so a change takes effect on the next event. A
-// failed read falls back to DEFAULT_SETTINGS (today's behaviour) and logs a
-// short line with no values.
+// failed read falls back to FALLBACK_SETTINGS and logs a short line with no
+// values: the defaults for the safety actions (priority, note, comments), but
+// the AI check and the customer history OFF, because an admin may have
+// turned those off for data protection (PR #43 review, item 4).
 
 import { kvs as forgeKvs } from '@forge/kvs';
-import { DEFAULT_SETTINGS, normaliseSettings, validateSettings, auditEntry, appendAudit, cleanAudit, changedFields } from '../shared/settings.js';
+import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, SETTINGS_VERSION, normaliseSettings, validateSettings, auditEntry, appendAudit, cleanAudit, changedFields } from '../shared/settings.js';
 
 export const SETTINGS_KEY = 'caresignal-settings';
 export const AUDIT_KEY = 'caresignal-settings-audit';
 
+// A short code for a KVS error, never its message (which could echo a value).
+const errorCode = (error) => (error && (error.code || error.name)) || 'error';
+
+const unavailable = (what) => {
+  const error = new Error(`Reading ${what} failed`);
+  error.code = 'settings-unavailable';
+  return error;
+};
+
 /**
  * Load the settings. Never throws.
  *
- * @returns {Promise<{ settings, revision, updatedAt, updatedBy, source }>}
+ * @returns {Promise<{ settings, revision, updatedAt, updatedBy, source, newer }>}
  *   source is 'stored', 'migrated', 'default' (nothing stored yet) or
- *   'fallback' (the read failed).
+ *   'fallback' (the read failed; settings are FALLBACK_SETTINGS). `newer` is
+ *   true when the stored value has a higher version than this code knows (a
+ *   later CareSignal wrote it, then the app was rolled back): it is read
+ *   field by field, but never saved over (see saveSettings).
  */
 export const readSettings = async ({ kvs = forgeKvs, logger = console } = {}) => {
   let stored;
@@ -48,8 +62,8 @@ export const readSettings = async ({ kvs = forgeKvs, logger = console } = {}) =>
     stored = await kvs.get(SETTINGS_KEY);
   } catch (error) {
     // Only the error name, never a value.
-    logger.error(`CareSignal: reading settings failed (${(error && (error.code || error.name)) || 'error'}); using defaults`);
-    return { settings: { ...DEFAULT_SETTINGS }, revision: 0, updatedAt: null, updatedBy: null, source: 'fallback' };
+    logger.error(`CareSignal: reading settings failed (${errorCode(error)}); using defaults, with the AI check and customer history off`);
+    return { settings: { ...FALLBACK_SETTINGS }, revision: 0, updatedAt: null, updatedBy: null, source: 'fallback', newer: false };
   }
   const { settings, stored: found, migratedFrom } = normaliseSettings(stored);
   if (migratedFrom !== undefined) {
@@ -61,10 +75,11 @@ export const readSettings = async ({ kvs = forgeKvs, logger = console } = {}) =>
     updatedAt: found && typeof stored.updatedAt === 'string' ? stored.updatedAt : null,
     updatedBy: found && typeof stored.updatedBy === 'string' ? stored.updatedBy : null,
     source: !found ? 'default' : migratedFrom !== undefined ? 'migrated' : 'stored',
+    newer: found && typeof stored.version === 'number' && stored.version > SETTINGS_VERSION,
   };
 };
 
-/** Just the settings (DEFAULT_SETTINGS when the read fails). Never throws. */
+/** Just the settings (FALLBACK_SETTINGS when the read fails). Never throws. */
 export const loadSettings = async (deps = {}) => (await readSettings(deps)).settings;
 
 /**
@@ -80,13 +95,30 @@ export const once = (load) => {
   };
 };
 
-/** The audit log (newest last). Never throws; [] on failure. */
+/**
+ * The audit log (newest last), for display. Never throws; [] on failure.
+ * The save path uses readAuditStrict instead.
+ */
 export const readAudit = async ({ kvs = forgeKvs, logger = console } = {}) => {
   try {
     return cleanAudit(await kvs.get(AUDIT_KEY));
   } catch (error) {
-    logger.error(`CareSignal: reading the settings log failed (${(error && (error.code || error.name)) || 'error'})`);
+    logger.error(`CareSignal: reading the settings log failed (${errorCode(error)})`);
     return [];
+  }
+};
+
+/**
+ * The audit log for a save: throws `settings-unavailable` when it cannot be
+ * read. A save writes the whole log back, so reading it as [] after a failed
+ * read would wipe it (PR #43 review, item 2).
+ */
+export const readAuditStrict = async ({ kvs = forgeKvs, logger = console } = {}) => {
+  try {
+    return cleanAudit(await kvs.get(AUDIT_KEY));
+  } catch (error) {
+    logger.error(`CareSignal: reading the settings log failed (${errorCode(error)}); not saving`);
+    throw unavailable('the settings log');
   }
 };
 
@@ -94,26 +126,39 @@ export const readAudit = async ({ kvs = forgeKvs, logger = console } = {}) => {
  * Save new settings and log the change. The caller must already have checked
  * that the user is a Jira admin.
  *
- * Concurrency: `revision` is the revision the admin loaded. If someone else
- * saved since, nothing is written and { conflict: true } comes back, so one
- * admin never silently overwrites another. KVS has no compare-and-set on a
- * plain key, so two saves in the same instant can still both pass this
- * check; the last one wins, and both are in the log.
+ * Concurrency: `revision` is the revision the admin loaded, and must be a
+ * whole number (0 when nothing was stored). If someone else saved since,
+ * nothing is written and { conflict: true } comes back, so one admin never
+ * silently overwrites another. KVS has no compare-and-set on a plain key, so
+ * two saves in the same instant can still both pass this check; the last one
+ * wins, and both are in the log.
  *
- * @returns {Promise<{ ok: true, unchanged?: true, ... } | { ok: false, errors } | { ok: false, conflict: true, ... }>}
+ * Versions: a stored value from a newer CareSignal (version above
+ * SETTINGS_VERSION) is never saved over, because this version would drop
+ * the fields it does not know and write its own version over it
+ * ({ newer: true }, PR #43 review item 3).
+ *
+ * Reads: both keys are read strictly. If either cannot be read, nothing is
+ * written and `settings-unavailable` is thrown.
+ *
+ * @returns {Promise<{ ok: true, unchanged?: true, ... } | { ok: false, errors } | { ok: false, conflict: true, ... } | { ok: false, newer: true, version }>}
  */
 export const saveSettings = async ({ kvs = forgeKvs, logger = console, input, revision, accountId, now = () => new Date() }) => {
   const valid = validateSettings(input);
   if (!valid.ok) return { ok: false, errors: valid.errors };
 
+  // A revision that is not a whole number (true, null, '', '1') is refused
+  // outright, never coerced (PR #43 review, item 8).
+  if (!Number.isInteger(revision) || revision < 0) return { ok: false, errors: ['revision'] };
+
   const current = await readSettings({ kvs, logger });
-  if (current.source === 'fallback') {
-    // Could not read what is there: do not write blind.
-    const error = new Error('Reading settings failed');
-    error.code = 'settings-unavailable';
-    throw error;
+  // Could not read what is there: do not write blind.
+  if (current.source === 'fallback') throw unavailable('settings');
+  if (current.newer) {
+    logger.warn('CareSignal: settings were saved by a newer version; not saving over them');
+    return { ok: false, newer: true, settings: current.settings, revision: current.revision };
   }
-  if (Number(revision) !== current.revision) {
+  if (revision !== current.revision) {
     return { ok: false, conflict: true, settings: current.settings, revision: current.revision };
   }
   if (changedFields(current.settings, valid.settings).length === 0) {
@@ -122,7 +167,7 @@ export const saveSettings = async ({ kvs = forgeKvs, logger = console, input, re
 
   const at = now().toISOString();
   const next = { ...valid.settings, revision: current.revision + 1, updatedAt: at, updatedBy: accountId || null };
-  const log = appendAudit(await readAudit({ kvs, logger }), auditEntry({ before: current.settings, after: valid.settings, accountId, at }));
+  const log = appendAudit(await readAuditStrict({ kvs, logger }), auditEntry({ before: current.settings, after: valid.settings, accountId, at }));
   await kvs.transact().set(SETTINGS_KEY, next).set(AUDIT_KEY, log).execute();
   return { ok: true, settings: valid.settings, revision: next.revision, updatedAt: at, updatedBy: next.updatedBy, audit: log };
 };

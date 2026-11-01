@@ -46,6 +46,8 @@ export const SETTINGS_ERROR = {
   NOT_ADMIN: 'not-admin',
   INVALID: 'invalid',
   CONFLICT: 'conflict',
+  // The stored settings come from a newer CareSignal (PR #43 review, item 3).
+  NEWER: 'newer-version',
   UNAVAILABLE: 'unavailable',
   UNEXPECTED: 'unexpected',
 };
@@ -133,6 +135,9 @@ export const createSettingsResolvers = ({ requestJira, kvs, logger = console, no
       // 'fallback' means storage could not be read: the page says so and
       // does not offer Save, so nothing is written over what is there.
       source: current.source,
+      // Saved by a newer CareSignal: the page says so and does not offer
+      // Save, because a save here would lose the newer settings.
+      newer: current.newer === true,
       audit,
       presets: presetOptions(),
       priorities,
@@ -164,6 +169,9 @@ export const createSettingsResolvers = ({ requestJira, kvs, logger = console, no
       accountId: req.context.accountId,
       now,
     });
+    if (result.newer) {
+      return { ok: false, error: { code: SETTINGS_ERROR.NEWER }, settings: result.settings, revision: result.revision };
+    }
     if (result.conflict) {
       return { ok: false, error: { code: SETTINGS_ERROR.CONFLICT }, settings: result.settings, revision: result.revision };
     }

@@ -267,8 +267,9 @@ const PsrSection = ({ view }) => {
 };
 
 // The financial services preset has no register (issue #37). Instead of the
-// PSR section, the panel asks the agent to record the customer's needs, with
-// consent, in line with FCA FG21/1 (see FCA_REGISTER_TEXT in
+// PSR section, the panel asks the agent to record the customer's needs in
+// line with FCA FG21/1, with their consent or after the appropriate checks
+// (paragraphs 3.17 to 3.20; see FCA_REGISTER_TEXT in
 // ../resolvers/panel.js). Nothing when the view has no such note.
 const RegisterNote = ({ view }) => {
   const note = view && view.registerNote;

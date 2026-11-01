@@ -18,23 +18,23 @@ export const FIELD_TEXT = {
   },
   raisePriority: {
     label: 'Raise the priority of escalated tickets',
-    help: 'Only ever raises the priority, never lowers it, and only once per ticket.',
+    help: 'Only ever raises the priority, never lowers it, and only once per ticket. A possible risk to life is always raised, even when this is off.',
   },
   targetPriority: {
     label: 'Raise to',
-    help: 'Used only when the ticket\'s priority is lower and the ticket\'s priority scheme allows this priority.',
+    help: 'Used only when the ticket\'s priority is lower and the ticket\'s priority scheme allows this priority. A possible risk to life is always raised to at least High, even if you choose a lower priority here.',
   },
   addNote: {
     label: 'Add an internal note to escalated tickets',
-    help: 'The note is internal and never visible to the customer.',
+    help: 'The note is internal and never visible to the customer. A possible risk to life always gets the note, even when this is off.',
   },
   aiCheck: {
     label: 'Use the AI check',
-    help: 'Atlassian-hosted AI (Forge LLM) reads the ticket as well as the phrase rules. A developer can still turn it off for the whole app with the CARESIGNAL_LLM variable.',
+    help: 'Atlassian-hosted AI (Forge LLM) reads the ticket as well as the phrase rules. A developer can still turn it off for the whole app with the CARESIGNAL_LLM variable. If you turn this off, some crisis disclosures will not be detected, because the AI check finds subtle wording that the phrase rules miss.',
   },
   monitorComments: {
     label: 'Check later customer comments',
-    help: 'Public comments from the customer side are checked like a new ticket.',
+    help: 'Public comments from the customer side are checked like a new ticket. If you turn this off, a crisis that a customer discloses in a later comment will not be detected.',
   },
   showHistory: {
     label: 'Show earlier flagged tickets from the same reporter',
@@ -47,7 +47,7 @@ export const PRESET_REGISTER_TEXT = {
   energy: 'Register section: Priority Services Register (energy needs list).',
   water: 'Register section: Priority Services Register (water needs list, following Ofwat\'s PSR standards).',
   telecoms: 'No register section. Next steps suggest recording the customer\'s needs with their consent (Ofcom General Condition C5).',
-  finance: 'No register section. The panel asks agents to record the customer\'s needs, with consent, in line with FCA FG21/1.',
+  finance: 'No register section. The panel asks agents to record the customer\'s needs in line with FCA FG21/1, with their consent or after the appropriate checks.',
 };
 
 export const SAVE_TEXT = 'Save';
@@ -57,7 +57,9 @@ export const AUDIT_TITLE = 'Recent changes';
 export const AUDIT_EMPTY_TEXT = 'No changes yet. CareSignal is using its default settings.';
 export const AUDIT_HELP = 'The last 20 changes. Priority names are not recorded, only that the priority changed.';
 export const FALLBACK_TEXT =
-  'CareSignal could not read its saved settings, so it is using the defaults for now. Reload the page to try again; saving is turned off until the settings can be read.';
+  'CareSignal could not read its saved settings. Until it can, it raises the priority, adds the internal note and checks later comments as usual, but keeps the AI check and the customer history off, in case you had turned them off. Reload the page to try again; saving is turned off until the settings can be read.';
+export const NEWER_TEXT =
+  'These settings were saved by a newer version of CareSignal. This version can use them, but saving here would lose the newer settings, so saving is turned off. Update CareSignal to the latest version to change them.';
 export const PRIORITIES_UNAVAILABLE_TEXT =
   'The list of priorities could not be loaded, so only the saved priority and "High" are offered.';
 
@@ -67,6 +69,7 @@ const ERRORS = {
   invalid: 'Some settings were not valid. Check them and try again.',
   conflict: 'Someone else saved CareSignal settings while you were editing. The latest settings are shown below; make your change again.',
   unavailable: 'CareSignal could not read its saved settings, so nothing was saved. Please try again in a moment.',
+  'newer-version': NEWER_TEXT,
   unexpected: 'Something went wrong. Please try again.',
 };
 export const settingsErrorText = (error) => ERRORS[error && error.code] || ERRORS.unexpected;

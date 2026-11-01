@@ -43,6 +43,7 @@ import {
   AUDIT_EMPTY_TEXT,
   AUDIT_HELP,
   FALLBACK_TEXT,
+  NEWER_TEXT,
   PRIORITIES_UNAVAILABLE_TEXT,
   settingsErrorText,
   presetSelectOptions,
@@ -63,11 +64,13 @@ const call = async (name, payload) => {
   }
 };
 
-// One on/off setting: the toggle, its label and its help text.
+// One on/off setting: the toggle, its label and its help text. The name
+// comes from the <Label> (linked by id) only; a `label` prop on the Toggle as
+// well could make a screen reader say it twice (PR #43 review, item 12).
 const ToggleField = ({ name, register, getFieldId }) => (
   <Stack space="space.050">
     <Label labelFor={getFieldId(name)}>{FIELD_TEXT[name].label}</Label>
-    <Toggle {...register(name)} label={FIELD_TEXT[name].label} />
+    <Toggle {...register(name)} />
     <HelperMessage>{FIELD_TEXT[name].help}</HelperMessage>
   </Stack>
 );
@@ -81,7 +84,9 @@ const SettingsForm = ({ data, onSaved }) => {
   // Only for the help text under the preset; the field itself stays
   // uncontrolled.
   const [preset, setPreset] = useState(defaults.preset && defaults.preset.value);
-  const readOnly = data.source === 'fallback';
+  // No Save when the settings could not be read, or were saved by a newer
+  // CareSignal (a save here would lose its settings; PR #43 review item 3).
+  const readOnly = data.source === 'fallback' || data.newer === true;
 
   const save = async (values) => {
     setSaving(true);
@@ -93,8 +98,8 @@ const SettingsForm = ({ data, onSaved }) => {
       onSaved(result, result.unchanged ? UNCHANGED_TEXT : SAVED_TEXT);
       return;
     }
-    if (result.error && result.error.code === 'conflict') {
-      // Someone else saved: reload, and say why.
+    if (result.error && (result.error.code === 'conflict' || result.error.code === 'newer-version')) {
+      // Someone else saved, or a newer CareSignal did: reload, and say why.
       onSaved(null, settingsErrorText(result.error), 'warning');
       return;
     }
@@ -253,6 +258,11 @@ const App = () => {
         {data.source === 'fallback' ? (
           <SectionMessage appearance="warning">
             <Text>{FALLBACK_TEXT}</Text>
+          </SectionMessage>
+        ) : null}
+        {data.newer === true ? (
+          <SectionMessage appearance="warning">
+            <Text>{NEWER_TEXT}</Text>
           </SectionMessage>
         ) : null}
         {notice ? (

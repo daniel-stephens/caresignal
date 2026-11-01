@@ -35,7 +35,7 @@
 
 import { buildGuidance, CRISIS_STEP } from '../detection/guidance.js';
 import { suggestPsr, cleanPsr, psrSummaryText, psrNeedsFor } from '../detection/psr.js';
-import { DEFAULT_SETTINGS, settingsOf, presetInfo } from '../shared/settings.js';
+import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, settingsOf, presetInfo } from '../shared/settings.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 import {
   processIssue as defaultProcessIssue,
@@ -253,11 +253,15 @@ const signalsKey = (property) => JSON.stringify(cleanSignals(property && propert
 
 // Shown in the panel instead of the PSR section for the financial services
 // preset (issue #37). FCA FG21/1 paragraphs 3.17 to 3.19: firms should
-// record and use what customers tell them about their needs, within data
-// protection law (the TEXAS model it describes asks for explicit consent).
+// record and use what customers tell them about their needs, so they do not
+// have to repeat them. Paragraph 3.20, on data protection: the TEXAS model
+// asks that "eXplicit consent is sought or cheXs made", and "the ICO is
+// clear that firms need not rely on consent to process data". So the line
+// says explicit consent OR the appropriate checks, and asks the agent to
+// explain how the information will be used (PR #43 review, item 6).
 export const FCA_REGISTER_TITLE = "Recording the customer's needs";
 export const FCA_REGISTER_TEXT =
-  "Record the customer's needs (with their consent) in line with FCA FG21/1, so they do not have to explain them again. Only record what they agree to.";
+  "Record the customer's needs in line with FCA FG21/1, with their consent or after the appropriate checks, so they do not have to explain them again. Explain how the information will be used.";
 
 /**
  * Turn a stored property (or null) into what the panel shows. Guidance is
@@ -390,13 +394,14 @@ export const createPanelResolvers = ({
   };
 
   // The settings for one resolver call, read at most once (issue #37). A
-  // loader that throws gives the defaults, so the panel always renders.
+  // loader that throws gives FALLBACK_SETTINGS (the defaults, with the AI
+  // check and customer history off), so the panel always renders.
   const settingsFor = async () => {
     try {
       return (await loadSettings()) || DEFAULT_SETTINGS;
     } catch {
-      logger.error('CareSignal panel: reading settings failed; using defaults');
-      return DEFAULT_SETTINGS;
+      logger.error('CareSignal panel: reading settings failed; using defaults, with the AI check off');
+      return FALLBACK_SETTINGS;
     }
   };
 

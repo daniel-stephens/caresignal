@@ -171,29 +171,35 @@ export const GUIDANCE = {
 // every word here: no labels, no presuming, no promises, no phone numbers.
 //
 // Sources (checked 1 Nov 2026; full links in ../shared/settings.js):
-//   - Water: Ofwat's PSR standards (Nov 2024 consultation, standards from
-//     1 April 2025) list "delivery of alternative water supplies during an
-//     interruption" as a PSR service, and water companies note a need for a
-//     constant supply, for example for home dialysis (Cambridge Water's PSR
-//     form; see ../detection/psr.js). Household water cannot be cut off for
-//     unpaid bills in England and Wales (Water Industry Act 1999), so the
-//     water steps do not mention disconnection. WaterSure caps bills for
-//     some households that use a lot of water for a medical reason.
+//   - Water: Ofwat's final "Priority Services Register standards" for
+//     water companies in England and Wales (in force from 1 April 2025)
+//     list "delivery of alternative water supplies during an interruption"
+//     as a PSR service, and water companies note a need for a constant
+//     supply, for example for home dialysis (Cambridge Water's PSR form; see
+//     ../detection/psr.js). Household water cannot be cut off for unpaid
+//     bills in England and Wales (Water Industry Act 1999), so the water
+//     steps do not mention disconnection. WaterSure caps the bills of
+//     metered households where someone gets a means-tested benefit and the
+//     household uses a lot of water, either because of a medical condition
+//     or because it is a large family; Wales runs its own scheme, WaterSure
+//     Wales.
 //   - Telecoms: Ofcom General Condition C5.3 asks providers to record the
-//     needs of customers who may be vulnerable, and C5.13 requires priority
-//     fault repair for disabled customers with a genuine need. Ofcom's guide
+//     needs of customers who may be vulnerable, and C5.11 requires a
+//     priority fault repair service for disabled customers with a genuine
+//     need for an urgent repair. Ofcom's guide
 //     "Treating vulnerable customers fairly" (2020, updated 2022 for
 //     customers in debt) recommends avoiding or limiting service
 //     restrictions as a way to collect payment. There is no register.
 //   - Financial services: FCA FG21/1 paragraphs 3.17 to 3.19 (record and
-//     use what customers tell you about their needs, within data protection
-//     law; the TEXAS model asks for explicit consent), and the Consumer Duty.
-//     There is no register.
+//     use what customers tell you about their needs) and 3.20 (data
+//     protection: the TEXAS model asks for explicit consent OR appropriate
+//     checks, and firms "need not rely on consent to process data"), and the
+//     Consumer Duty. There is no register.
 
 // The register step for each preset: the PSR offer where there is a
 // register, a "record the needs" step where there is not.
 const STEP_RECORD_FCA =
-  'Record the customer\'s needs (with their consent) in line with FCA FG21/1, so they do not have to explain them again.';
+  'Record the customer\'s needs in line with FCA FG21/1, with their consent or after the appropriate checks, so they do not have to explain them again.';
 const REGISTER_STEP = {
   energy: STEP_PSR,
   water: STEP_PSR,

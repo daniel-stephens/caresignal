@@ -133,6 +133,9 @@ import {
   readProperty,
   writeProperty,
   raisePriority,
+  actionsFor,
+  priorityOpen,
+  isCrisisLevel,
   findExistingNote,
   postInternalNote,
   signalLine,
@@ -242,19 +245,36 @@ const isQuiet = (property, commentId) => quietOf(property).some((id) => String(i
 const wantsNote = (record) => Boolean(record) && (record.escalate === true || record.reopened === true);
 const noteOpen = (property, record) => !record.noteCommentId && !record.noteError && !property.noteError;
 
+// A record without its claim fields.
+const unclaimed = (record) => {
+  const out = { ...record };
+  delete out.claim;
+  delete out.claimAt;
+  return out;
+};
+
+// Does this comment record carry a crisis (a possible risk to life)? Then
+// its actions are forced, whatever the settings say (PR #43 review, item 1;
+// see actionsFor in ./processIssue.js).
+export const isCrisisRecord = (record) => wantsNote(record) && hasCrisis(record.signals);
+
+// The actions for this record: the settings, or both for a crisis.
+const actionsForRecord = (record, settings) => actionsFor(settings, { crisis: isCrisisRecord(record) });
+
 /**
  * Does this comment record still need its actions (priority, note)? Only a
  * record that escalates or re-opened the ticket, and only while its note is
- * not posted (and may be), or (when it escalates) the priority was never
- * checked. An action turned off in the settings (issue #37) is never
- * needed, so a record whose actions are all off is done at once.
+ * not posted (and may be), or (when it escalates) the priority is still to be
+ * checked (see priorityOpen). An action turned off in the settings (issue
+ * #37) is never needed, unless the record is a crisis, so a non-crisis
+ * record whose actions are all off is done at once.
  */
 export const needsActions = (property, record, settings) => {
-  const { addNote, raisePriority } = settingsOf(settings);
+  const actions = actionsForRecord(record, settings);
   return (
     wantsNote(record) &&
-    ((addNote && noteOpen(property, record)) ||
-      (raisePriority && record.escalate === true && property.priorityChecked !== true))
+    ((actions.addNote && noteOpen(property, record)) ||
+      (actions.raisePriority && record.escalate === true && priorityOpen(property, actions)))
   );
 };
 
@@ -474,7 +494,9 @@ export const buildCommentNoteText = (property, record, ownSignals = null, text =
  *   loaded once by the caller. Defaults to DEFAULT_SETTINGS. With
  *   monitorComments off nothing is read at all ('skipped', 'comments-off');
  *   aiCheck off means no LLM; raisePriority, targetPriority and addNote
- *   control the actions; the preset picks the PSR list and note wording.
+ *   control the actions, except for a crisis comment, which always gets the
+ *   note and a priority of at least "High" (see isCrisisRecord); the preset
+ *   picks the PSR list and note wording.
  *
  * @returns {Promise<object>} { outcome, reason?, property?, record?, changes?,
  *   escalated?, reopened?, retryAfter?, errors[] } where outcome is one of:
@@ -636,12 +658,19 @@ export const processComment = async (issueId, commentId, options = {}) => {
         return { done: { outcome: 'conflict', reason: 'record-lost', errors: [conflictError()] } };
       }
       const result = mergeCommentIntoProperty(current, { commentId: id, signals: detection.signals, at, token, text, preset });
+      // No action to take (both turned off, or only the priority and it was
+      // already checked): store the record without a claim, so no stale
+      // `claim`/`claimAt` is left behind (PR #43 review, item 11).
+      if (result.record && !needsActions(result.property, result.record, settings)) {
+        const comments = recordsOf(result.property).map((c) => (c === result.record ? unclaimed(c) : c));
+        return { property: { ...result.property, comments }, info: { changes: result.changes, reopened: result.reopened } };
+      }
       return { property: result.property, info: { changes: result.changes, reopened: result.reopened } };
     },
     check: (after) => {
       const record = recordFor(after, id);
       if (!record) return 'lost';
-      if (wantsNote(record) && record.claim !== token) return 'other';
+      if (needsActions(after, record, settings) && record.claim !== token) return 'other';
       return 'ok';
     },
   });
@@ -677,19 +706,29 @@ export const processComment = async (issueId, commentId, options = {}) => {
     logger.error(`CareSignal: ${action} failed on ${issueId} (comment): ${errorSummary(error)}`);
   };
 
-  const patch = { priorityChecked: false, priorityRaised: false, noteCommentId: null, noteError: null, ticketNoteError: null };
-  if (settings.raisePriority && record.escalate === true && property.priorityChecked !== true) {
+  // A crisis comment forces both actions (PR #43 review, item 1).
+  const actions = actionsForRecord(record, settings);
+  const patch = {
+    priorityChecked: false,
+    priorityRaised: false,
+    crisisPriorityChecked: false,
+    noteCommentId: null,
+    noteError: null,
+    ticketNoteError: null,
+  };
+  if (actions.raisePriority && record.escalate === true && priorityOpen(property, actions)) {
     try {
-      const result = await raisePriority(requestJira, issueId, fields.priority, settings.targetPriority);
+      const result = await raisePriority(requestJira, issueId, fields.priority, actions.targetPriority, { crisis: actions.crisis });
       patch.priorityRaised = result.raised;
       patch.priorityChecked = true;
+      if (actions.crisis && !isCrisisLevel(actions.targetPriority)) patch.crisisPriorityChecked = true;
       if (!result.raised) logger.info(`CareSignal: priority unchanged on ${issueId} (${result.reason})`);
     } catch (error) {
       fail('priority', error);
       patch.priorityChecked = !isTransientStatus(error.status);
     }
   }
-  if (settings.addNote && noteOpen(property, record)) {
+  if (actions.addNote && noteOpen(property, record)) {
     if (clock() - startedMs > NOTE_DEADLINE_MS) {
       // Too late to post and still save the note's id before Forge stops
       // this run. Save what we have (step 7 releases the claim) and retry.
@@ -729,9 +768,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
     if (patch.noteError) next.noteError = patch.noteError;
     // Done with the actions: release the claim so a retry (for a step that
     // hit a rate limit) does not have to wait for it to expire.
-    delete next.claim;
-    delete next.claimAt;
-    return next;
+    return unclaimed(next);
   };
   const saved = await storeChecked(requestJira, issueId, {
     sleep,
@@ -752,6 +789,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
           comments,
           priorityChecked: latest.priorityChecked === true || patch.priorityChecked,
           priorityRaised: latest.priorityRaised === true || patch.priorityRaised,
+          ...(latest.crisisPriorityChecked === true || patch.crisisPriorityChecked ? { crisisPriorityChecked: true } : {}),
           noteError: latest.noteError || patch.ticketNoteError || null,
         },
       };

@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   DEFAULT_SETTINGS,
+  FALLBACK_SETTINGS,
   SETTINGS_VERSION,
   PRESET_KEYS,
   PRESETS,
@@ -24,12 +25,12 @@ import {
   cleanAudit,
   cleanPriority,
 } from '../src/shared/settings.js';
-import { readSettings, loadSettings, saveSettings, readAudit, once, SETTINGS_KEY, AUDIT_KEY } from '../src/settings/store.js';
+import { readSettings, loadSettings, saveSettings, readAudit, readAuditStrict, once, SETTINGS_KEY, AUDIT_KEY } from '../src/settings/store.js';
 import { createSettingsResolvers, isJiraAdmin, ADMIN_PERMISSION_PATH, PRIORITIES_PATH } from '../src/resolvers/settings.js';
 import { buildGuidance, GUIDANCE, GUIDANCE_BY_PRESET, CRISIS_REPLY, PSR_REPLY, presetWording } from '../src/detection/guidance.js';
 import { suggestPsr, cleanPsr, psrNeedsFor, PSR_NEEDS, WATER_PSR_NEEDS } from '../src/detection/psr.js';
 import { detectSignals } from '../src/detection/rules.js';
-import { processIssue, buildNoteText, NOTE_OUTRO } from '../src/processing/processIssue.js';
+import { processIssue, buildNoteText, NOTE_OUTRO, crisisTarget, actionsFor, priorityOpen, isCrisisLevel } from '../src/processing/processIssue.js';
 import { processComment, needsActions, buildCommentNoteText } from '../src/processing/processComment.js';
 import { buildView, createPanelResolvers, FCA_REGISTER_TEXT } from '../src/resolvers/panel.js';
 import { createHistoryResolver } from '../src/resolvers/history.js';
@@ -44,6 +45,8 @@ import {
   changeText,
   settingsErrorText,
   presetSelectOptions,
+  FIELD_TEXT,
+  NEWER_TEXT,
 } from '../src/frontend/settingsView.js';
 
 const quiet = () => {
@@ -64,8 +67,9 @@ const response = (status, body) => ({
 
 const settingsWith = (changes) => ({ ...DEFAULT_SETTINGS, ...changes });
 
-// A fake KVS: get/set/transact like @forge/kvs. `fail` makes get throw.
-const fakeKvs = (initial = {}, { fail = false } = {}) => {
+// A fake KVS: get/set/transact like @forge/kvs. `fail` makes get throw;
+// `failKeys` makes it throw for those keys only.
+const fakeKvs = (initial = {}, { fail = false, failKeys = [] } = {}) => {
   const data = { ...initial };
   const calls = [];
   return {
@@ -73,7 +77,7 @@ const fakeKvs = (initial = {}, { fail = false } = {}) => {
     calls,
     get: async (key) => {
       calls.push(['get', key]);
-      if (fail) throw Object.assign(new Error('boom: secret value'), { code: 'INTERNAL_ERROR' });
+      if (fail || failKeys.includes(key)) throw Object.assign(new Error('boom: secret value'), { code: 'INTERNAL_ERROR' });
       return data[key];
     },
     set: async (key, value) => {
@@ -223,13 +227,19 @@ describe('settings store (KVS)', () => {
     assert.deepEqual(result.settings, { ...DEFAULT_SETTINGS });
   });
 
-  test('a failed read falls back to the defaults and logs no value', async () => {
+  test('a failed read: defaults for the safety actions, AI check and history off, no value logged', async () => {
     const logger = quiet();
     const kvs = fakeKvs({}, { fail: true });
     const result = await readSettings({ kvs, logger });
     assert.equal(result.source, 'fallback');
-    assert.deepEqual(result.settings, { ...DEFAULT_SETTINGS });
-    assert.deepEqual(await loadSettings({ kvs, logger }), { ...DEFAULT_SETTINGS });
+    assert.deepEqual(result.settings, { ...FALLBACK_SETTINGS });
+    assert.deepEqual(await loadSettings({ kvs, logger }), { ...FALLBACK_SETTINGS });
+    // Fail open for safety, closed for data protection (PR #43 review, item 4).
+    for (const field of ['raisePriority', 'addNote', 'monitorComments']) assert.equal(result.settings[field], true, field);
+    assert.deepEqual(result.settings.targetPriority, DEFAULT_SETTINGS.targetPriority);
+    assert.equal(result.settings.preset, DEFAULT_SETTINGS.preset);
+    assert.equal(result.settings.aiCheck, false);
+    assert.equal(result.settings.showHistory, false);
     assert.ok(logger.lines.some((l) => /reading settings failed \(INTERNAL_ERROR\); using defaults/.test(l)));
     assert.ok(logger.lines.every((l) => !l.includes('secret value')));
     assert.deepEqual(await readAudit({ kvs, logger }), []);
@@ -281,6 +291,56 @@ describe('settings store (KVS)', () => {
       (error) => error.code === 'settings-unavailable'
     );
     assert.equal(kvs.calls.some((c) => c[0] === 'transact'), false);
+  });
+
+  test('save: a log that cannot be read is never overwritten (PR #43 review, item 2)', async () => {
+    const log = [1, 2, 3, 4, 5].map((n) => ({ at: `2026-10-0${n}T09:00:00.000Z`, by: 'a', fields: ['preset'], changes: [] }));
+    const kvs = fakeKvs({ [AUDIT_KEY]: log }, { failKeys: [AUDIT_KEY] });
+    const logger = quiet();
+    await assert.rejects(
+      saveSettings({ kvs, logger, input: settingsWith({ preset: 'water' }), revision: 0, accountId: 'a', now: NOW }),
+      (error) => error.code === 'settings-unavailable'
+    );
+    assert.equal(kvs.calls.some((c) => c[0] === 'transact'), false);
+    assert.equal(kvs.data[AUDIT_KEY].length, 5);
+    assert.ok(logger.lines.every((l) => !l.includes('secret value')));
+    await assert.rejects(readAuditStrict({ kvs, logger }), (error) => error.code === 'settings-unavailable');
+    // The display read is still lenient.
+    assert.deepEqual(await readAudit({ kvs, logger }), []);
+  });
+
+  test('save: never writes over settings from a newer version (PR #43 review, item 3)', async () => {
+    const newer = { ...settingsWith({ addNote: false }), version: SETTINGS_VERSION + 1, revision: 4, newField: { keep: true } };
+    const kvs = fakeKvs({ [SETTINGS_KEY]: newer });
+    const logger = quiet();
+    const read = await readSettings({ kvs, logger });
+    assert.equal(read.newer, true);
+    assert.equal(read.settings.addNote, false, 'still read field by field');
+    const result = await saveSettings({ kvs, logger, input: DEFAULT_SETTINGS, revision: 4, accountId: 'a', now: NOW });
+    assert.equal(result.ok, false);
+    assert.equal(result.newer, true);
+    assert.equal(kvs.calls.some((c) => c[0] === 'transact'), false);
+    assert.deepEqual(kvs.data[SETTINGS_KEY], newer, 'the newer value is untouched');
+    // An older or unversioned value is still migrated and saved as before.
+    const older = fakeKvs({ [SETTINGS_KEY]: { ...settingsWith({ addNote: false }), version: 0, revision: 2 } });
+    assert.equal((await readSettings({ kvs: older, logger })).newer, false);
+    const saved = await saveSettings({ kvs: older, logger, input: DEFAULT_SETTINGS, revision: 2, accountId: 'a', now: NOW });
+    assert.equal(saved.ok, true);
+    assert.equal(older.data[SETTINGS_KEY].version, SETTINGS_VERSION);
+  });
+
+  test('save: the revision must be a whole number, never coerced (PR #43 review, item 8)', async () => {
+    for (const revision of [true, false, null, undefined, '', '0', '1', 1.5, -1, NaN, {}]) {
+      const kvs = fakeKvs();
+      const result = await saveSettings({ kvs, logger: quiet(), input: settingsWith({ preset: 'water' }), revision, accountId: 'a', now: NOW });
+      assert.deepEqual(result, { ok: false, errors: ['revision'] }, String(revision));
+      assert.deepEqual(kvs.calls, [], String(revision));
+    }
+    // `true` used to pass as revision 1.
+    const kvs = fakeKvs({ [SETTINGS_KEY]: { ...DEFAULT_SETTINGS, revision: 1 } });
+    const result = await saveSettings({ kvs, logger: quiet(), input: settingsWith({ preset: 'water' }), revision: true, accountId: 'a', now: NOW });
+    assert.equal(result.ok, false);
+    assert.equal(kvs.data[SETTINGS_KEY].preset, 'energy');
   });
 
   test('once: the loader runs at most once', async () => {
@@ -382,6 +442,27 @@ describe('admin resolvers', () => {
     assert.equal(conflict.error.code, 'conflict');
     const invalid = await save(adminRequest({ settings: { preset: 'energy' }, revision: 1 }));
     assert.equal(invalid.error.code, 'invalid');
+  });
+
+  test('settings from a newer version: getSettings says so, saveSettings refuses with "newer-version"', async () => {
+    const kvs = fakeKvs({ [SETTINGS_KEY]: { ...DEFAULT_SETTINGS, version: SETTINGS_VERSION + 1, revision: 2 } });
+    const { getSettings: get, saveSettings: save } = createSettingsResolvers({ requestJira: adminJira().requestJira, kvs, logger: quiet() });
+    const loaded = await get(adminRequest());
+    assert.equal(loaded.ok, true);
+    assert.equal(loaded.newer, true);
+    const result = await save(adminRequest({ settings: settingsWith({ preset: 'water' }), revision: 2 }));
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'newer-version');
+    assert.equal(settingsErrorText(result.error), NEWER_TEXT);
+    assert.match(NEWER_TEXT, /newer version of CareSignal/);
+    assert.equal(kvs.calls.some((c) => c[0] === 'transact'), false);
+  });
+
+  test('saveSettings: a log that cannot be read gives "unavailable" and writes nothing', async () => {
+    const kvs = fakeKvs({}, { failKeys: [AUDIT_KEY] });
+    const { saveSettings: save } = createSettingsResolvers({ requestJira: adminJira().requestJira, kvs, logger: quiet() });
+    assert.deepEqual(await save(adminRequest({ settings: settingsWith({ preset: 'water' }), revision: 0 })), { ok: false, error: { code: 'unavailable' } });
+    assert.equal(kvs.calls.some((c) => c[0] === 'transact'), false);
   });
 
   test('saveSettings: storage that cannot be read gives "unavailable"', async () => {
@@ -607,7 +688,10 @@ describe('panel view by preset', () => {
     const finance = buildView(property, { settings: settingsWith({ preset: 'finance' }) });
     assert.deepEqual(finance.psr, []);
     assert.equal(finance.registerNote.text, FCA_REGISTER_TEXT);
-    assert.match(FCA_REGISTER_TEXT, /record the customer's needs \(with their consent\) in line with FCA FG21\/1/i);
+    assert.match(FCA_REGISTER_TEXT, /record the customer's needs in line with FCA FG21\/1, with their consent or after the appropriate checks/i);
+    // FG21/1 para 3.20: consent is not the only basis (PR #43 review, item 6).
+    assert.doesNotMatch(FCA_REGISTER_TEXT, /Only record what they agree to/);
+    assert.match(FCA_REGISTER_TEXT, /Explain how the information will be used\./);
 
     const dismissed = buildView({ ...property, status: 'dismissed' }, { settings: settingsWith({ preset: 'finance' }) });
     assert.equal('registerNote' in dismissed, false);
@@ -823,6 +907,156 @@ describe('processComment respects each setting', () => {
   });
 });
 
+// --- The crisis override (PR #43 review, item 1) ------------------------------
+
+const TEXT_CRISIS = 'I want to end my life. I cannot pay the bill.';
+const ALL_OFF = settingsWith({ raisePriority: false, addNote: false });
+const CRISIS_PRIORITIES = [
+  { id: '1', name: 'Highest' },
+  { id: '2', name: 'High' },
+  { id: '3', name: 'Medium' },
+  { id: '4', name: 'Low' },
+];
+
+describe('a crisis overrides the action settings', () => {
+  test('crisisTarget: at least High, by name; never the first value just because it is first', () => {
+    const name = (target, list = CRISIS_PRIORITIES) => (crisisTarget(target, list) || {}).name;
+    assert.equal(name('High'), 'High');
+    assert.equal(name({ id: '1', name: 'Highest' }), 'Highest');
+    assert.equal(name('Medium'), 'High');
+    assert.equal(name({ id: '4', name: 'Low' }), 'High');
+    assert.equal(name('Not on this site'), 'High');
+    // No "High": "Highest" is the floor.
+    const noHigh = [{ id: '1', name: 'Highest' }, { id: '3', name: 'Medium' }, { id: '4', name: 'Low' }];
+    assert.equal(name('Low', noHigh), 'Highest');
+    assert.equal(name('Highest', noHigh), 'Highest');
+    // Neither: the configured target as it is, or nothing.
+    const custom = [{ id: '10', name: 'P1' }, { id: '11', name: 'P2' }, { id: '12', name: 'P3' }];
+    assert.equal(name('P3', custom), 'P3');
+    assert.equal(crisisTarget('High', custom), undefined);
+    assert.equal(crisisTarget('High', null), undefined);
+  });
+
+  test('actionsFor and priorityOpen', () => {
+    assert.deepEqual(actionsFor(ALL_OFF), { raisePriority: false, addNote: false, targetPriority: DEFAULT_SETTINGS.targetPriority, crisis: false });
+    assert.deepEqual(actionsFor(ALL_OFF, { crisis: true }), { raisePriority: true, addNote: true, targetPriority: DEFAULT_SETTINGS.targetPriority, crisis: true });
+    assert.equal(isCrisisLevel({ name: 'high' }), true);
+    assert.equal(isCrisisLevel('Highest'), true);
+    assert.equal(isCrisisLevel('Low'), false);
+    // Default target: once per ticket, exactly as before.
+    assert.equal(priorityOpen({ priorityChecked: true }, { crisis: true, targetPriority: 'High' }), false);
+    assert.equal(priorityOpen({ priorityChecked: false }, { crisis: false, targetPriority: 'Low' }), true);
+    // A low target was checked for a non-crisis: a crisis checks once more.
+    assert.equal(priorityOpen({ priorityChecked: true }, { crisis: true, targetPriority: 'Low' }), true);
+    assert.equal(priorityOpen({ priorityChecked: true, crisisPriorityChecked: true }, { crisis: true, targetPriority: 'Low' }), false);
+    assert.equal(priorityOpen({ priorityChecked: true }, { crisis: false, targetPriority: 'Low' }), false);
+  });
+
+  test('processIssue: both actions off, a crisis still gets the note and High', async () => {
+    const { jira, result } = await runIssue(ALL_OFF, { text: TEXT_CRISIS });
+    assert.equal(result.property.crisis, 'true');
+    assert.equal(jira.state.priority.name, 'High');
+    assert.equal(jira.state.notes.length, 1);
+    assert.match(jira.state.notes[0], /crisis procedure/);
+    assert.equal(result.property.priorityChecked, true);
+    assert.equal(result.property.priorityRaised, true);
+    assert.ok(result.property.noteCommentId);
+    // A non-crisis ticket with the same settings still gets nothing.
+    const plain = await runIssue(ALL_OFF);
+    assert.equal(plain.jira.state.priority.name, 'Medium');
+    assert.equal(plain.jira.state.notes.length, 0);
+  });
+
+  test('processIssue: each toggle off on its own, a crisis still gets both', async () => {
+    for (const settings of [settingsWith({ raisePriority: false }), settingsWith({ addNote: false })]) {
+      const { jira } = await runIssue(settings, { text: TEXT_CRISIS });
+      assert.equal(jira.state.priority.name, 'High');
+      assert.equal(jira.state.notes.length, 1);
+    }
+  });
+
+  test('processIssue: a target below High is raised to High for a crisis, but not for other tickets', async () => {
+    for (const targetPriority of [{ id: '4', name: 'Low' }, { id: '3', name: 'Medium' }]) {
+      const crisis = await runIssue(settingsWith({ targetPriority }), { text: TEXT_CRISIS });
+      assert.equal(crisis.jira.state.priority.name, 'High', targetPriority.name);
+      assert.equal(crisis.result.property.crisisPriorityChecked, true);
+      const plain = await runIssue(settingsWith({ targetPriority }));
+      assert.equal(plain.jira.state.priority.name, 'Medium', targetPriority.name);
+      assert.equal('crisisPriorityChecked' in plain.result.property, false);
+    }
+    // A target above High is kept.
+    const highest = await runIssue(settingsWith({ targetPriority: { id: '1', name: 'Highest' }, raisePriority: false }), { text: TEXT_CRISIS });
+    assert.equal(highest.jira.state.priority.name, 'Highest');
+  });
+
+  test('processIssue: with the default settings a crisis is exactly as before', async () => {
+    const before = await runIssue(undefined, { text: TEXT_CRISIS });
+    const explicit = await runIssue(DEFAULT_SETTINGS, { text: TEXT_CRISIS });
+    assert.deepEqual(explicit.jira.state.calls, before.jira.state.calls);
+    assert.deepEqual(explicit.result.property, before.result.property);
+    assert.equal('crisisPriorityChecked' in before.result.property, false);
+    assert.equal(before.jira.state.priority.name, 'High');
+  });
+
+  test('processComment: both actions off, a crisis comment still gets the note and High', async () => {
+    const { jira, result } = await runComment(ALL_OFF, { text: TEXT_CRISIS });
+    assert.equal(result.outcome, 'stored');
+    assert.equal(result.escalated, true);
+    assert.equal(jira.state.priority.name, 'High');
+    assert.equal(jira.state.notes.length, 1);
+    assert.match(jira.state.notes[0], /crisis procedure/);
+    const record = jira.state.property.comments[0];
+    assert.ok(record.noteCommentId);
+    assert.equal('claim' in record, false);
+    assert.equal(needsActions(jira.state.property, record, ALL_OFF), false);
+  });
+
+  test('processComment: a crisis after a non-crisis check with a low target is raised to High', async () => {
+    const settings = settingsWith({ targetPriority: { id: '4', name: 'Low' } });
+    // The ticket escalates (not a crisis): its one check leaves Medium.
+    const jira = snapshotJira({ summary: 'Help with my account', description: TEXT_ESCALATE, comment: TEXT_CRISIS });
+    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet(), now: NOW, settings });
+    assert.equal(jira.state.property.priorityChecked, true);
+    assert.equal(jira.state.priority.name, 'Medium');
+    const result = await processComment('10001', '30001', {
+      requestJira: jira.requestJira, logger: quiet(), now: NOW, clock: CLOCK, sleep: async () => {}, token: 't', settings,
+    });
+    assert.equal(result.outcome, 'stored');
+    assert.equal(jira.state.priority.name, 'High');
+    assert.equal(jira.state.property.crisisPriorityChecked, true);
+  });
+
+  test('processComment: with the default settings a crisis comment is exactly as before', async () => {
+    const before = await runComment(undefined, { text: TEXT_CRISIS });
+    const explicit = await runComment(DEFAULT_SETTINGS, { text: TEXT_CRISIS });
+    assert.deepEqual(explicit.jira.state.calls, before.jira.state.calls);
+    assert.deepEqual(explicit.jira.state.property, before.jira.state.property);
+    assert.equal('crisisPriorityChecked' in before.jira.state.property, false);
+    assert.equal(before.jira.state.priority.name, 'High');
+  });
+
+  test('a non-crisis comment with both actions off stores no claim (PR #43 review, item 11)', async () => {
+    const { jira, result } = await runComment(ALL_OFF);
+    assert.equal(result.outcome, 'stored');
+    const record = jira.state.property.comments[0];
+    assert.equal(record.escalate, true);
+    assert.equal('claim' in record, false);
+    assert.equal('claimAt' in record, false);
+    // Only the priority on, and it was already checked: no claim either.
+    const priorityOnly = await runComment(settingsWith({ addNote: false }));
+    const again = priorityOnly.jira.state.property.comments[0];
+    assert.equal('claim' in again, false);
+  });
+
+  test('the admin page warns that turning off comments or the AI check misses crises', () => {
+    assert.match(FIELD_TEXT.monitorComments.help, /crisis .* will not be detected/);
+    assert.match(FIELD_TEXT.aiCheck.help, /some crisis disclosures will not be detected/);
+    assert.match(FIELD_TEXT.raisePriority.help, /risk to life is always raised/);
+    assert.match(FIELD_TEXT.addNote.help, /risk to life always gets the note/);
+    assert.match(FIELD_TEXT.targetPriority.help, /at least High/);
+  });
+});
+
 // --- Triggers ------------------------------------------------------------------
 
 describe('triggers read the settings once per event', () => {
@@ -864,9 +1098,12 @@ describe('triggers read the settings once per event', () => {
       },
     });
     await handler({ issue: { id: '1' } });
-    assert.equal(calls[0].settings, DEFAULT_SETTINGS);
-    assert.equal(calls[0].llm, true);
-    assert.ok(logger.lines.some((l) => /reading settings failed; using defaults/.test(l)));
+    // The safety defaults, but no LLM (PR #43 review, item 4).
+    assert.equal(calls[0].settings, FALLBACK_SETTINGS);
+    assert.equal(calls[0].settings.raisePriority, true);
+    assert.equal(calls[0].settings.addNote, true);
+    assert.equal(calls[0].llm, false);
+    assert.ok(logger.lines.some((l) => /reading settings failed; using defaults, with the AI check off/.test(l)));
   });
 
   test('comment trigger: monitorComments off never calls processComment', async () => {
@@ -925,20 +1162,23 @@ describe('customer history setting', () => {
     assert.deepEqual(calls, []);
   });
 
-  test('a loader that throws counts as on', async () => {
+  test('a loader that throws counts as OFF, and is logged without values', async () => {
     const calls = [];
+    const logger = quiet();
     const resolver = createHistoryResolver({
       requestJira: async (path) => {
         calls.push(path);
         return response(404, null);
       },
-      logger: quiet(),
+      logger,
       loadSettings: async () => {
-        throw new Error('down');
+        throw new Error('down: secret value');
       },
     });
-    await resolver({ context: { extension: { issue: { id: '10001' } } } });
-    assert.equal(calls.length, 1);
+    const result = await resolver({ context: { extension: { issue: { id: '10001' } } } });
+    assert.equal(result.history.off, true);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(logger.lines, ['CareSignal history: reading settings failed; customer history off']);
   });
 });
 

@@ -258,16 +258,92 @@ export const fetchAllowedPriorities = async (requestJira, issueId) => {
   return priority && Array.isArray(priority.allowedValues) ? priority.allowedValues : null;
 };
 
+// ---------------------------------------------------------------------------
+// The crisis override (PR #43 review, item 1)
+//
+// A crisis (any signal with `crisis`, a possible risk to life) always gets
+// the internal note and always has its priority raised, whatever the "Raise
+// the priority" and "Add an internal note" settings say. Those two settings
+// apply to non-crisis escalations only. Both actions are internal and can be
+// undone; a missed crisis cannot. With the default settings (both on, target
+// "High") nothing changes: the same calls, the same note, the same property.
+//
+// The crisis priority is at least "High". An admin can set the target to any
+// of the site's priorities, including "Low", which would quietly mean a
+// crisis is never raised (we only ever raise). So for a crisis:
+//   - a target at or above "High" in this issue's list is used as it is;
+//   - a target below "High", or one this issue does not allow, becomes
+//     "High" from the allowed values;
+//   - when the list has no "High", "Highest" is the floor instead;
+//   - when it has neither, the configured target is used as it is (or left
+//     alone if not allowed), because we cannot tell which values are urgent.
+// We do not take "the first value in the list" as the floor: Jira does not
+// document the order of allowedValues (see shouldRaisePriority).
+// ---------------------------------------------------------------------------
+
+// The floor for a crisis, by name, in order of preference.
+export const CRISIS_FLOOR = ['High', 'Highest'];
+
+const priorityName = (priority) =>
+  typeof priority === 'string' ? priority : priority && typeof priority.name === 'string' ? priority.name : '';
+
+/** True when the target is named "High" or "Highest" (case-insensitive). */
+export const isCrisisLevel = (priority) => CRISIS_FLOOR.some((name) => priorityName(priority).trim().toLowerCase() === name.toLowerCase());
+
+/**
+ * The priority a crisis is raised to, from this issue's allowed values: the
+ * configured target, but never below the crisis floor (see above). Returns
+ * one of `allowed`, or undefined when there is nothing to raise to.
+ */
+export const crisisTarget = (targetPriority, allowed) => {
+  if (!Array.isArray(allowed)) return undefined;
+  const target = priorityIndex(targetPriority, allowed);
+  const high = priorityIndex(CRISIS_FLOOR[0], allowed);
+  const floor = high !== -1 ? high : priorityIndex(CRISIS_FLOOR[1], allowed);
+  if (target === -1) return high !== -1 ? allowed[high] : undefined;
+  if (floor === -1 || target <= floor) return allowed[target];
+  return allowed[floor];
+};
+
+/**
+ * Which actions to take for one escalation. `crisis` forces both, with the
+ * crisis floor on the priority; otherwise the settings decide.
+ *
+ * @returns {{ raisePriority: boolean, addNote: boolean, targetPriority, crisis: boolean }}
+ */
+export const actionsFor = (settings, { crisis = false } = {}) => {
+  const s = settingsOf(settings);
+  return {
+    raisePriority: crisis || s.raisePriority,
+    addNote: crisis || s.addNote,
+    targetPriority: s.targetPriority,
+    crisis: Boolean(crisis),
+  };
+};
+
+/**
+ * Is the priority still to be checked? Normally once per ticket
+ * (`priorityChecked`), so a later manual lowering is respected. One
+ * exception: a crisis after a check whose target may have been below the
+ * crisis floor (the target is not named "High" or "Highest"), and no crisis
+ * check yet (`crisisPriorityChecked`). With the default target, "High", this
+ * is exactly `priorityChecked !== true`, as before.
+ */
+export const priorityOpen = (property, { crisis = false, targetPriority } = {}) =>
+  (property && property.priorityChecked) !== true ||
+  (crisis && property.crisisPriorityChecked !== true && !isCrisisLevel(targetPriority));
+
 /**
  * Raise the priority to `targetPriority` (a name, or { id, name } from the
  * settings; TARGET_PRIORITY by default) when that is a raise. A target this
- * issue's priority scheme does not allow is left alone.
+ * issue's priority scheme does not allow is left alone. With `crisis`, the
+ * target is never below the crisis floor (see crisisTarget).
  */
-export const raisePriority = async (requestJira, issueId, current, targetPriority = TARGET_PRIORITY) => {
+export const raisePriority = async (requestJira, issueId, current, targetPriority = TARGET_PRIORITY, { crisis = false } = {}) => {
   const allowed = await fetchAllowedPriorities(requestJira, issueId);
   if (!allowed) return { raised: false, reason: 'priority-not-editable' };
 
-  const target = allowed[priorityIndex(targetPriority, allowed)];
+  const target = crisis ? crisisTarget(targetPriority, allowed) : allowed[priorityIndex(targetPriority, allowed)];
   if (!target) return { raised: false, reason: 'target-not-allowed' };
   if (!shouldRaisePriority(current, target, allowed)) return { raised: false, reason: 'already-same-or-higher' };
 
@@ -505,6 +581,8 @@ export const writeProperty = async (requestJira, issueId, value) => {
  *          - raisePriority / targetPriority: whether and to what the
  *            priority is raised;
  *          - addNote: whether the internal note is added;
+ *          A crisis overrides the two actions: it always gets the note and
+ *          a priority of at least "High" (see actionsFor, crisisTarget);
  *          - aiCheck: off means no LLM, whatever `llm` says.
  *        Detection itself is the same for every setting.
  *
@@ -535,6 +613,9 @@ export const writeProperty = async (requestJira, issueId, value) => {
  *                                       // never evaluated again, so a later
  *                                       // manual lowering is respected
  *     priorityRaised: boolean,          // we changed the priority
+ *     crisisPriorityChecked?: true,     // a crisis re-check ran (only when
+ *                                       // the target is not High/Highest,
+ *                                       // see priorityOpen)
  *     noteCommentId: string | null,     // id of our internal note, if added
  *     noteError: "comment-not-internal" | null  // never post again if set
  *     comments?: [...],                 // customer comments with signals,
@@ -659,6 +740,7 @@ export const processIssue = async (issueId, options = {}) => {
     detectedAt: now().toISOString(),
     priorityChecked: prior.priorityChecked === true || prior.priorityRaised === true,
     priorityRaised: prior.priorityRaised === true,
+    ...(prior.crisisPriorityChecked === true ? { crisisPriorityChecked: true } : {}),
     noteCommentId: prior.noteCommentId || null,
     noteError: prior.noteError || null,
     // Kept from the fresh copy, only when there are some (issue #27).
@@ -676,8 +758,10 @@ export const processIssue = async (issueId, options = {}) => {
   //    retries on 429/5xx).
   await writeProperty(requestJira, issueId, property);
   if (!escalated) return { outcome: 'stored', property, errors: [] };
-  // Both actions turned off in the settings (issue #37): nothing else to do.
-  if (!settings.raisePriority && !settings.addNote) return { outcome: 'stored', property, errors: [] };
+  // A crisis forces both actions; otherwise the settings decide (issue #37,
+  // PR #43 review item 1). Both off and no crisis: nothing else to do.
+  const actions = actionsFor(settings, { crisis: hasCrisis(signals) });
+  if (!actions.raisePriority && !actions.addNote) return { outcome: 'stored', property, errors: [] };
 
   // 6. Quiet actions for escalated tickets. Each is independent: a failure is
   //    logged and recorded, and we still store the final property.
@@ -695,14 +779,15 @@ export const processIssue = async (issueId, options = {}) => {
     logger.error(`CareSignal: ${action} failed on ${issueId}: ${errorSummary(error)}`);
   };
 
-  // Each action can be turned off in the settings (issue #37). A step that
-  // is off is skipped completely: nothing is recorded as checked or posted,
-  // so turning it on again later works on the next run.
-  if (settings.raisePriority && !property.priorityChecked) {
+  // Each action can be turned off in the settings (issue #37), except for a
+  // crisis. A step that is off is skipped completely: nothing is recorded as
+  // checked or posted, so turning it on again later works on the next run.
+  if (actions.raisePriority && priorityOpen(property, actions)) {
     try {
-      const result = await raisePriority(requestJira, issueId, fields.priority, settings.targetPriority);
-      property.priorityRaised = result.raised;
+      const result = await raisePriority(requestJira, issueId, fields.priority, actions.targetPriority, { crisis: actions.crisis });
+      property.priorityRaised = property.priorityRaised || result.raised;
       property.priorityChecked = true;
+      if (actions.crisis && !isCrisisLevel(actions.targetPriority)) property.crisisPriorityChecked = true;
       if (!result.raised) logger.info(`CareSignal: priority unchanged on ${issueId} (${result.reason})`);
     } catch (error) {
       record('priority', error);
@@ -712,7 +797,7 @@ export const processIssue = async (issueId, options = {}) => {
     }
   }
 
-  if (settings.addNote && !property.noteCommentId && !property.noteError) {
+  if (actions.addNote && !property.noteCommentId && !property.noteError) {
     try {
       property.noteCommentId =
         (await findExistingNote(requestJira, issueId)) ||
@@ -738,6 +823,7 @@ export const processIssue = async (issueId, options = {}) => {
         // Never undo what another run (the comment trigger) already did.
         priorityChecked: property.priorityChecked || latest.priorityChecked === true,
         priorityRaised: property.priorityRaised || latest.priorityRaised === true,
+        ...(property.crisisPriorityChecked || latest.crisisPriorityChecked === true ? { crisisPriorityChecked: true } : {}),
         noteCommentId: property.noteCommentId || latest.noteCommentId || null,
         noteError: property.noteError || latest.noteError || null,
       }

@@ -73,7 +73,7 @@
 import { buildView, issueIdFrom, isConsentError } from './panel.js';
 import { PROPERTY_KEY, errorSummary } from '../processing/processIssue.js';
 import { MODERATED_LABEL, MODERATED_REASON, isModerationOnly } from '../shared/status.js';
-import { DEFAULT_SETTINGS } from '../shared/settings.js';
+import { DEFAULT_SETTINGS, FALLBACK_SETTINGS } from '../shared/settings.js';
 
 // How many earlier tickets the panel shows.
 export const HISTORY_LIMIT = 5;
@@ -256,13 +256,16 @@ export const createHistoryResolver = ({ requestJira, logger = console, loadSetti
     try {
       // Always the ticket from the Forge context, never from the payload.
       // Turned off on the settings page (issue #37): no search at all. A
-      // settings read that fails counts as the default (on), like every
-      // other reader.
+      // settings read that fails counts as OFF (FALLBACK_SETTINGS): an admin
+      // may have turned the history off for data protection (PR #43 review,
+      // item 4). The failure is logged like in the panel and the triggers
+      // (item 13), without any value.
       let settings;
       try {
         settings = (await loadSettings()) || DEFAULT_SETTINGS;
       } catch {
-        settings = DEFAULT_SETTINGS;
+        logger.error('CareSignal history: reading settings failed; customer history off');
+        settings = FALLBACK_SETTINGS;
       }
       if (settings.showHistory === false) return { ok: true, history: { ...empty(), off: true } };
 

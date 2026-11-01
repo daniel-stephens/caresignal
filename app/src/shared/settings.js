@@ -24,7 +24,8 @@ export const SETTINGS_VERSION = 1;
 //
 //   register  'psr'   a Priority Services Register section (energy, water);
 //             'fca'   no register; the panel says to record the customer's
-//                     needs, with consent, in line with FCA FG21/1;
+//                     needs in line with FCA FG21/1, with their consent or
+//                     after the appropriate checks;
 //             null    no register section at all (telecoms).
 //   noteFooter        an extra last line in the internal note naming the
 //                     regulator's guidance, or null. Energy has none, so its
@@ -33,18 +34,22 @@ export const SETTINGS_VERSION = 1;
 // Sources (checked 1 Nov 2026):
 //   - Ofgem, Priority Services Register:
 //     https://www.ofgem.gov.uk/your-energy-supply/how-manage-your-energy-supply/join-your-suppliers-priority-services-register
-//   - Ofwat, "Priority services registers – a consultation on standards for
-//     water companies in England and Wales" (Nov 2024; standards from
-//     1 April 2025), and Ofwat's "Service For All" vulnerability guidance:
-//     https://www.ofwat.gov.uk/wp-content/uploads/2024/11/Priority-services-registers-%E2%80%93-a-consultation-on-standards-for-water-companies-in-England-and-Wales.pdf
+//   - Ofwat, the final "Priority Services Register standards" for water
+//     companies in England and Wales (in force from 1 April 2025), which
+//     confirmed the needs list proposed in its November 2024 consultation,
+//     and Ofwat's "Service For All" vulnerability guidance (ofwat.gov.uk).
 //   - Ofcom, General Conditions of Entitlement, Condition C5 (C5.2 and C5.3:
 //     policies for customers whose circumstances may make them vulnerable,
-//     including how their needs are recorded), and Ofcom's guide "Treating
+//     including how their needs are recorded; C5.11: priority fault repair
+//     for disabled customers with a genuine need), and Ofcom's guide "Treating
 //     vulnerable customers fairly" (July 2020, updated 2022):
 //     https://www.ofcom.org.uk/phones-and-broadband/vulnerable-customers/treating-vulnerable-consumers-fairly/
 //   - FCA, FG21/1 "Guidance for firms on the fair treatment of vulnerable
 //     customers" (Feb 2021), paragraphs 3.17 to 3.19 on recording needs, and
-//     the Consumer Duty:
+//     3.20 on data protection: firms record needs with the customer's
+//     explicit consent or after appropriate checks ("TEXAS": eXplicit
+//     consent is sought or cheXs made), and "need not rely on consent to
+//     process data". Also the Consumer Duty:
 //     https://www.fca.org.uk/publication/finalised-guidance/fg21-1.pdf
 export const PRESETS = {
   energy: { label: 'Energy (UK)', register: 'psr', noteFooter: null },
@@ -89,6 +94,19 @@ export const DEFAULT_SETTINGS = Object.freeze({
   monitorComments: true,
   // Earlier flagged tickets from the same reporter in the panel (issue #31).
   showHistory: true,
+});
+
+// What a reader uses when the stored settings cannot be read (a KVS outage;
+// PR #43 review, item 4). The safety actions keep their defaults (raise the
+// priority, add the note, check later comments), so an outage can never turn
+// them off. The two settings an admin may have turned off for data
+// protection stay OFF: the AI check (ticket text sent to the Forge LLM) and
+// the customer history (another ticket's details shown to agents). Failing
+// closed there only costs some recall, and the phrase rules still run.
+export const FALLBACK_SETTINGS = Object.freeze({
+  ...DEFAULT_SETTINGS,
+  aiCheck: false,
+  showHistory: false,
 });
 
 // The on/off settings, in the order the admin page shows them.

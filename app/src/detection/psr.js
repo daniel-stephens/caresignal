@@ -430,9 +430,13 @@ export const PSR_NEEDS = [
 // codes also apply in water, and water companies share PSR data with energy
 // networks, but the water list is not the same. Sources (checked
 // 1 Nov 2026):
-//   - Ofwat, "Priority services registers – a consultation on standards for
-//     water companies in England and Wales" (Nov 2024), section 3 "Needs and
-//     services": customers likely to benefit are those "of pensionable age",
+//   - Ofwat, the final "Priority Services Register standards" for water
+//     companies in England and Wales (in force from 1 April 2025). They
+//     confirmed the needs and services first set out in section 3, "Needs
+//     and services", of the November 2024 consultation ("Priority services
+//     registers – a consultation on standards for water companies in England
+//     and Wales", link below for the wording): customers likely to benefit
+//     are those "of pensionable age",
 //     who "are disabled", "have an illness which affects their day-to-day
 //     life", "are pregnant or live with children aged 5 and under", "have a
 //     mental health condition", "have a hearing or sight condition", "are

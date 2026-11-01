@@ -12,7 +12,7 @@ import {
   isTransientStatus,
   DEFAULT_RETRY_AFTER,
 } from './processing/processIssue.js';
-import { DEFAULT_SETTINGS, effectiveLlm } from './shared/settings.js';
+import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, effectiveLlm } from './shared/settings.js';
 import { loadSettings as loadStoredSettings } from './settings/store.js';
 
 // Adapter from the plain `(path, init)` requester that processIssue expects to
@@ -122,16 +122,17 @@ export const createHandler =
   };
 
 /**
- * Call a settings loader and fall back to DEFAULT_SETTINGS if it throws, so
- * a storage problem never stops a ticket being checked. Logs only that it
- * failed, never a value.
+ * Call a settings loader and fall back to FALLBACK_SETTINGS if it throws, so
+ * a storage problem never stops a ticket being checked: the safety actions
+ * keep their defaults, and the AI check and customer history stay off (PR
+ * #43 review, item 4). Logs only that it failed, never a value.
  */
 export const readSettingsSafely = async (loadSettings, logger = console) => {
   try {
     return (await loadSettings()) || DEFAULT_SETTINGS;
   } catch {
-    logger.error('CareSignal: reading settings failed; using defaults');
-    return DEFAULT_SETTINGS;
+    logger.error('CareSignal: reading settings failed; using defaults, with the AI check off');
+    return FALLBACK_SETTINGS;
   }
 };
 
