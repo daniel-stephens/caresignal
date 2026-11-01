@@ -94,6 +94,10 @@
 // a ticket (priority, note), comments and history. So the gadget does not
 // read them.
 //
+// The CareSignal Insights Rovo agent (issue #42, ../rovo/insights.js) reuses
+// this module's JQL builders, createDashboardQueries and the getDashboard
+// resolver, so the agent and the gadget always give the same figures.
+//
 // This module does not import @forge/api; ./index.js passes the requester in,
 // so tests can use a fake Jira.
 
@@ -182,6 +186,9 @@ export const waitingScopeJql = ({ projectKey, days } = {}) => {
 const FLAGGED = 'caresignalFlagged = "true"';
 const ESCALATED = 'caresignalEscalated = "true"';
 const status = (value) => `caresignalStatus = "${value}"`;
+// One category. Only ever called with one of CATEGORY_KEYS, never with
+// text from the user.
+const inCategory = (category) => `caresignalCategory = "${category}"`;
 
 /**
  * The JQL for every count, by name. Returns null when the config is not
@@ -204,7 +211,7 @@ export const countQueries = (config) => {
     waiting: `${wide} AND ${ESCALATED} AND ${status('pending')}`,
   };
   for (const category of CATEGORY_KEYS) {
-    queries[`category:${category}`] = `${scope} AND ${FLAGGED} AND caresignalCategory = "${category}"`;
+    queries[`category:${category}`] = `${scope} AND ${FLAGGED} AND ${inCategory(category)}`;
   }
   return queries;
 };
@@ -218,12 +225,22 @@ export const oldestWaitingJql = (config) => {
   return scope ? `${scope} AND ${ESCALATED} AND ${status('pending')} ORDER BY created ASC` : null;
 };
 
-/** Decided tickets in the scope, newest first (for the median). */
-export const decidedJql = (config) => {
+/**
+ * Decided tickets in the scope, newest first (for the median). With a
+ * category (the Rovo get-category-stats action, issue #42), only tickets in
+ * that category, the same clause as its count; a category that is not one
+ * of CATEGORY_KEYS gives null, so nothing is searched. Without one, the
+ * gadget's JQL, unchanged.
+ */
+export const decidedJql = (config, category) => {
   const scope = scopeJql(config);
-  return scope
-    ? `${scope} AND ${FLAGGED} AND (${status('confirmed')} OR ${status('dismissed')}) ORDER BY created DESC`
-    : null;
+  if (!scope) return null;
+  let filter = FLAGGED;
+  if (category !== undefined) {
+    if (!CATEGORY_KEYS.includes(category)) return null;
+    filter = `${FLAGGED} AND ${inCategory(category)}`;
+  }
+  return `${scope} AND ${filter} AND (${status('confirmed')} OR ${status('dismissed')}) ORDER BY created DESC`;
 };
 
 /** The count from an approximate-count body, or null if it has none. */
@@ -298,8 +315,10 @@ export const retryWaitMs = (response, nowMs = Date.now()) => {
   return Math.min(wanted, MAX_RETRY_WAIT_MS);
 };
 
-// The Jira calls and error handling that both resolvers share.
-const dashboardJira = ({ requestJira, logger, sleep }) => {
+// The Jira calls and error handling that the gadget's resolvers and the Rovo
+// actions (../rovo/insights.js) share. `source` names the caller in the logs
+// ("dashboard" or "Rovo").
+const dashboardJira = ({ requestJira, logger, sleep, source }) => {
   // Log a failed figure without the JQL (it holds the project key) or any
   // ticket content. A routine 4xx (for example a project the user cannot
   // see, which Jira reports as a JQL error) is not logged; a 429, a 5xx and
@@ -308,7 +327,7 @@ const dashboardJira = ({ requestJira, logger, sleep }) => {
     if (isConsentError(error)) throw error;
     const statusCode = error && Number(error.status);
     if (!(statusCode >= 400 && statusCode < 500) || isTransientStatus(statusCode)) {
-      logger.error(`CareSignal dashboard: ${name} failed: ${errorSummary(error)}`);
+      logger.error(`CareSignal ${source}: ${name} failed: ${errorSummary(error)}`);
     }
     return null;
   };
@@ -320,7 +339,7 @@ const dashboardJira = ({ requestJira, logger, sleep }) => {
     const response = await requestJira(path, init);
     if (!response || response.status !== 429) return response;
     const waitMs = retryWaitMs(response);
-    logger.error(`CareSignal dashboard: ${name} rate limited (HTTP 429), retrying once in ${waitMs} ms`);
+    logger.error(`CareSignal ${source}: ${name} rate limited (HTTP 429), retrying once in ${waitMs} ms`);
     await sleep(waitMs);
     return requestJira(path, init);
   };
@@ -339,33 +358,33 @@ const checkDeps = (name, requestJira) => {
 };
 
 /**
- * Build the getDashboard resolver. The payload is the gadget configuration
- * ({ projectKey, days }); it is cleaned and validated here, never trusted.
+ * The figure-by-figure queries, shared by the gadget's resolvers below and
+ * the Rovo actions (issue #42, ../rovo/insights.js), so both always ask Jira
+ * the same thing. Every function runs one figure's request(s) through
+ * `requestJira` (as the user) and gives null when that figure failed; only
+ * the consent error is thrown.
  *
- * Resolves to { ok: true, config, overview } where overview is
- *   { flagged, escalated, crisis, pending, confirmed, dismissed,
- *     categories: [{ key, label, count }, ...] (the six, in order),
- *     waiting: { count, oldest: { key, created } | null, days } }
- * and every number is null when its query failed. `waiting.days` is
- * WAITING_DAYS, the wide bound the waiting figures use. The median is not
- * here: see createDashboardMedianResolver.
+ *   count(name, jql)            { count, status }: the approximate count,
+ *                               and the HTTP status of a failed call (or
+ *                               null);
+ *   projectFound(projectKey)    true, false (404/403: unknown to this user)
+ *                               or null (the lookup itself failed);
+ *   oldest(config)              { key, created } of the oldest pending
+ *                               escalated ticket, or null;
+ *   decision(config, category)  { medianMs, sample, capped } for decided
+ *                               tickets (in one category, if one is given),
+ *                               or null.
  *
- * Errors, as { ok: false, error: { code }, config }:
- *   'bad-project'      the key is not a valid project key (Jira not called);
- *   'unknown-project'  a key is set and GET /rest/api/3/project/{key}
- *                      answered 404 or 403 (no count is run), or every
- *                      count failed with HTTP 400: the project does not
- *                      exist or the user cannot see it.
- * Only the consent error is thrown, so Forge can show "Allow access".
- *
- * @param {object} deps
- * @param {Function} deps.requestJira  (path, init) => Response, as the USER.
- * @param {object} [deps.logger]
- * @param {Function} [deps.sleep]  (ms) => Promise, for the 429 retry (tests).
+ * @param {object} deps  Same as createDashboardResolver.
  */
-export const createDashboardResolver = ({ requestJira, logger = console, sleep = defaultSleep } = {}) => {
-  checkDeps('createDashboardResolver', requestJira);
-  const { fail, post, search } = dashboardJira({ requestJira, logger, sleep });
+export const createDashboardQueries = ({
+  requestJira,
+  logger = console,
+  sleep = defaultSleep,
+  source = 'dashboard',
+} = {}) => {
+  checkDeps('createDashboardQueries', requestJira);
+  const { fail, post, search } = dashboardJira({ requestJira, logger, sleep, source });
 
   // Resolves to { count, status }: status is the HTTP status of a failed
   // call (or null), so the caller can spot "every count was a 400".
@@ -401,7 +420,7 @@ export const createDashboardResolver = ({ requestJira, logger = console, sleep =
       let response = await requestJira(path, init);
       if (response && response.status === 429) {
         const waitMs = retryWaitMs(response);
-        logger.error(`CareSignal dashboard: project lookup rate limited (HTTP 429), retrying once in ${waitMs} ms`);
+        logger.error(`CareSignal ${source}: project lookup rate limited (HTTP 429), retrying once in ${waitMs} ms`);
         await sleep(waitMs);
         response = await requestJira(path, init);
       }
@@ -422,6 +441,72 @@ export const createDashboardResolver = ({ requestJira, logger = console, sleep =
       return fail('oldest waiting', error);
     }
   };
+
+  // Pages through decided tickets until DECISION_CAP, then takes the median.
+  // A category that is not one of CATEGORY_KEYS searches nothing (null).
+  const decision = async (config, category) => {
+    const jql = decidedJql(config, category);
+    if (!jql) return null;
+    try {
+      const issues = [];
+      let nextPageToken;
+      let more = true;
+      while (more && issues.length < DECISION_CAP) {
+        const body = await search('decision time', {
+          jql,
+          fields: ['created'],
+          properties: [PROPERTY_KEY],
+          maxResults: Math.min(DECISION_PAGE_SIZE, DECISION_CAP - issues.length),
+          ...(nextPageToken ? { nextPageToken } : {}),
+        });
+        const page = Array.isArray(body.issues) ? body.issues : [];
+        issues.push(...page);
+        nextPageToken = typeof body.nextPageToken === 'string' ? body.nextPageToken : null;
+        more = Boolean(nextPageToken) && body.isLast !== true && page.length > 0;
+      }
+      const times = decisionTimes(issues.slice(0, DECISION_CAP));
+      return { medianMs: median(times), sample: times.length, capped: more };
+    } catch (error) {
+      return fail('decision time', error);
+    }
+  };
+
+  return { count, projectFound, oldest, decision };
+};
+
+/**
+ * Build the getDashboard resolver. The payload is the gadget configuration
+ * ({ projectKey, days }); it is cleaned and validated here, never trusted.
+ *
+ * Resolves to { ok: true, config, overview } where overview is
+ *   { flagged, escalated, crisis, pending, confirmed, dismissed,
+ *     categories: [{ key, label, count }, ...] (the six, in order),
+ *     waiting: { count, oldest: { key, created } | null, days } }
+ * and every number is null when its query failed. `waiting.days` is
+ * WAITING_DAYS, the wide bound the waiting figures use. The median is not
+ * here: see createDashboardMedianResolver.
+ *
+ * Errors, as { ok: false, error: { code }, config }:
+ *   'bad-project'      the key is not a valid project key (Jira not called);
+ *   'unknown-project'  a key is set and GET /rest/api/3/project/{key}
+ *                      answered 404 or 403 (no count is run), or every
+ *                      count failed with HTTP 400: the project does not
+ *                      exist or the user cannot see it.
+ * Only the consent error is thrown, so Forge can show "Allow access".
+ *
+ * The Rovo get-overview action (../rovo/insights.js) calls this same
+ * resolver, so the agent and the gadget always give the same figures.
+ *
+ * @param {object} deps
+ * @param {Function} deps.requestJira  (path, init) => Response, as the USER.
+ * @param {object} [deps.logger]
+ * @param {Function} [deps.sleep]  (ms) => Promise, for the 429 retry (tests).
+ * @param {string} [deps.source]  The caller's name in log lines, "dashboard"
+ *   by default.
+ */
+export const createDashboardResolver = ({ requestJira, logger = console, sleep = defaultSleep, source } = {}) => {
+  checkDeps('createDashboardResolver', requestJira);
+  const { count, projectFound, oldest } = createDashboardQueries({ requestJira, logger, sleep, source });
 
   return async (req) => {
     const config = cleanConfig(req && req.payload);
@@ -481,35 +566,9 @@ export const createDashboardResolver = ({ requestJira, logger = console, sleep =
  *
  * @param {object} deps  Same as createDashboardResolver.
  */
-export const createDashboardMedianResolver = ({ requestJira, logger = console, sleep = defaultSleep } = {}) => {
+export const createDashboardMedianResolver = ({ requestJira, logger = console, sleep = defaultSleep, source } = {}) => {
   checkDeps('createDashboardMedianResolver', requestJira);
-  const { fail, search } = dashboardJira({ requestJira, logger, sleep });
-
-  // Pages through decided tickets until DECISION_CAP, then takes the median.
-  const decision = async (config) => {
-    try {
-      const issues = [];
-      let nextPageToken;
-      let more = true;
-      while (more && issues.length < DECISION_CAP) {
-        const body = await search('decision time', {
-          jql: decidedJql(config),
-          fields: ['created'],
-          properties: [PROPERTY_KEY],
-          maxResults: Math.min(DECISION_PAGE_SIZE, DECISION_CAP - issues.length),
-          ...(nextPageToken ? { nextPageToken } : {}),
-        });
-        const page = Array.isArray(body.issues) ? body.issues : [];
-        issues.push(...page);
-        nextPageToken = typeof body.nextPageToken === 'string' ? body.nextPageToken : null;
-        more = Boolean(nextPageToken) && body.isLast !== true && page.length > 0;
-      }
-      const times = decisionTimes(issues.slice(0, DECISION_CAP));
-      return { medianMs: median(times), sample: times.length, capped: more };
-    } catch (error) {
-      return fail('decision time', error);
-    }
-  };
+  const { decision } = createDashboardQueries({ requestJira, logger, sleep, source });
 
   return async (req) => {
     const config = cleanConfig(req && req.payload);
