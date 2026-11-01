@@ -45,7 +45,8 @@ import {
 } from './rules.js';
 import { ticketText, rulesText, splitSubjectEvidence } from './subject.js';
 import { detectWithLlm } from './llm.js';
-import { combineSignals, supportOptions } from './combine.js';
+import { combineSignals, supportGate } from './combine.js';
+import { supportEligible } from './allowlist.js';
 import { MODERATED_REASON } from '../shared/status.js';
 
 export {
@@ -152,29 +153,52 @@ export const llmErrorLogFields = (error) => {
  * When llmError is 'moderated', MODERATION_SIGNAL is added to the signals so
  * the ticket is reviewed as a possible crisis (see the note at the top).
  *
+ *   supportEligible  (issue #39) true when every sentence of the text is on
+ *              the support allowlist and nothing points to harm now (see
+ *              supportEligible in ./allowlist.js), whatever the LLM did.
+ *              processIssue stores it, so a later comment can only be
+ *              support when the ticket was.
+ *
  * Support needs (issue #39): a signal can be a support need (`urgency:
  * 'support'`) only when llmStatus is 'ok', the LLM said "support" for that
- * category, and nothing in the ticket points to harm now (see
- * supportOptions in ./combine.js). With the LLM off or failed, the signals
+ * category, the text is support-eligible (see above), `ticketEligible` is
+ * not false, and the category limits hold (see supportGate and
+ * combineSignals in ./combine.js). With the LLM off or failed, the signals
  * are exactly what they were before #39 (never a support need).
+ *
+ * `ticketEligible` (default true) is for a comment: whether the stored
+ * ticket was support-eligible (see processComment).
  */
-export const detect = async (input, { llm = false, log = console } = {}) => {
+export const detect = async (input, { llm = false, log = console, ticketEligible = true } = {}) => {
   const ticket = typeof input === 'string' ? null : input && typeof input === 'object' ? input : {};
   const { text, breaks } = ticket ? ticketText(ticket) : { text: input, breaks: [] };
   // With a ticket, quotes found only in the summary move to `subjectEvidence`.
   const finish = (signals) => (ticket ? splitSubjectEvidence(signals, ticket) : signals);
 
   const { signals: ruleSignals, supportHints } = scanRules(ticket ? rulesText(ticket) : text);
-  if (!llm) return { signals: finish(combineSignals(ruleSignals, [])), llmStatus: 'off', llmError: null };
+  // Whether the words alone allow a support need (the allowlist and the harm
+  // veto). Stored by processIssue whatever the LLM does.
+  const eligible = supportEligible(text);
+  if (!llm) return { signals: finish(combineSignals(ruleSignals, [])), llmStatus: 'off', llmError: null, supportEligible: eligible };
 
   try {
     const llmSignals = await detectWithLlm(text, { ...(llm === true ? {} : llm), breaks });
-    const support = supportOptions([text, ticket ? rulesText(ticket) : text], supportHints);
-    return { signals: finish(combineSignals(ruleSignals, llmSignals, support)), llmStatus: 'ok', llmError: null };
+    const gate = supportGate(text, { supportHints, ticketEligible: ticketEligible === true });
+    return {
+      signals: finish(combineSignals(ruleSignals, llmSignals, gate)),
+      llmStatus: 'ok',
+      llmError: null,
+      supportEligible: eligible,
+    };
   } catch (error) {
     const fields = llmErrorLogFields(error);
     log.warn('CareSignal: LLM detection failed, using phrase rules only', fields);
     const extra = fields.reason === 'moderated' ? [MODERATION_SIGNAL] : [];
-    return { signals: finish(combineSignals(ruleSignals, extra)), llmStatus: 'failed', llmError: fields.reason };
+    return {
+      signals: finish(combineSignals(ruleSignals, extra)),
+      llmStatus: 'failed',
+      llmError: fields.reason,
+      supportEligible: eligible,
+    };
   }
 };

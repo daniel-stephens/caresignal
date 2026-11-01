@@ -205,21 +205,27 @@ export const SAMPLE_IDS = [
   'demo-false-phone-died',
 ];
 
-// Issue #39 (three outcomes) added one field to every stored property,
+// Issue #39 (three outcomes) added two fields to every stored property:
 // `outcome` ("crisis", "priority", "support" or "none"), indexed for JQL as
-// caresignalOutcome. It is new data that no reader before #39 knows, so the
-// comparison leaves it out (see withoutOutcomeField), and
-// test/settings.test.mjs checks its value on its own. Everything else in
+// caresignalOutcome, and `supportEligible` (whether the ticket text is on the
+// support allowlist, PR #52 review round 2), plus `supportBlockedByComment`
+// on some. They are new data that no reader before #39 knows, so the
+// comparison leaves them out (see withoutOutcomeField), and
+// test/settings.test.mjs checks the outcome on its own. Everything else in
 // every record is still compared byte for byte, and no hash changed: the
 // snapshot runs the rules alone, and the rules never make a support need on
 // their own (PR #52 review, item B1), so with the LLM off every ticket is
 // handled exactly as before #39.
-/** A copy of the snapshot without the `outcome` field of the stored properties. */
+/** A copy of the snapshot without the issue #39 fields of the stored properties. */
 export const withoutOutcomeField = (snapshot) =>
   snapshot.map((entry) => {
     const copy = structuredClone(entry);
     for (const property of [copy.issue.property, copy.comment.property]) {
-      if (property && typeof property === 'object') delete property.outcome;
+      if (property && typeof property === 'object') {
+        delete property.outcome;
+        delete property.supportEligible;
+        delete property.supportBlockedByComment;
+      }
     }
     return copy;
   });

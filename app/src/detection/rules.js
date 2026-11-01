@@ -16,6 +16,8 @@
 // Every signal has a boolean `crisis`. Use `hasCrisis(signals)` to check a whole
 // ticket; guidance should show crisis support first whenever it is true.
 
+import { foldText } from './fold.js';
+
 // The six categories CareSignal looks for, with the label agents see.
 export const CATEGORIES = {
   abuse: 'Abuse or coercion',
@@ -636,49 +638,33 @@ const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
 //     adjustment, a record or a register offer, with no urgent action.
 //
 // The phrase rules NEVER make a signal "support" on their own (PR #52 review,
-// item B1). A denylist of harm phrases cannot list every way of saying that
-// a ticket is urgent, so a rules-only decision (the AI check turned off, or
-// the LLM failed or timed out) is always exactly what it was before #39:
+// item B1). A rules-only decision (the AI check turned off, or the LLM
+// failed or timed out) is always exactly what it was before #39:
 // detectSignals returns no `urgency` field at all.
 //
-// A category becomes "support" only when ALL of these hold (see
-// combineSignals in ./combine.js and detect in ./index.js):
-//   1. the LLM ran successfully and its reply said "support" for that
-//      category (see parseLlmResponse in ./llm.js);
-//   2. nothing anywhere in the ticket points to harm now or is a plea for
-//      help (harmNow below). This is a veto: any match keeps every signal at
-//      "priority", whatever the LLM said;
-//   3. the rules make no priority claim for the category: they either did
-//      not find it at medium or high, or every such match came from an
-//      `adjustable` rule and the ticket asks for an adjustment (the support
-//      hint, see supportHints). The hint can only allow the LLM's "support";
-//      it never makes one;
-//   4. it is not a crisis and not abuse (see isSupportSignal).
+// A ticket can have support needs only when ALL of these hold (PR #52 review
+// round 2, the allowlist design; see combineSignals in ./combine.js and
+// detect in ./index.js):
+//   1. the LLM ran successfully and its reply said "support" for the
+//      category (see parseLlmResponse in ./llm.js; a ticket that tries to
+//      steer that field is caught by its injection guard);
+//   2. the category is disability, or medical when the ticket asks about the
+//      Priority Services Register and every medical rule match is a
+//      long-term condition or equipment at home (the `adjustable` rules).
+//      Scams, money, bereavement, abuse and crisis are never support;
+//   3. EVERY sentence of the ticket is on the allowlist (./allowlist.js): an
+//      adjustment or contact-preference request, a disclosure of the
+//      condition, or a pleasantry or structural line. Anything it does not
+//      recognise keeps the whole ticket at priority. Unknown text means not
+//      support;
+//   4. nothing anywhere points to harm now (harmNow below, an extra veto);
+//   5. no other signal of the ticket is at medium or high: support is all or
+//      nothing for a ticket.
 
 export const SUPPORT_URGENCY = 'support';
 
-// The three kinds of adjustment the rules recognise. Written from the kinds
-// of reasonable adjustment UK energy guidance describes (accessible formats,
-// contact preferences, the Priority Services Register), not from tickets.
-const ADJUSTMENT = new RegExp(
-  [
-    // Accessible formats.
-    '\\b(large|larger|bigger|big) (print|font|text|type)\\b',
-    '\\b(braille|easy[- ]read|screen ?reader|audio (version|format|copy|copies|cd|file)s?)\\b',
-    '\\b(text ?relay|relay uk|typetalk|bsl|sign language)\\b',
-    // Ways of being contacted.
-    "\\b(by|via|through) (e-?mail|text|sms|letter|post|writing)\\b",
-    '\\bin writing\\b',
-    "\\b(e-?mail|text|write to|message) (me|us|him|her|them)( only)? (instead|rather)\\b",
-    "\\b(e-?mail|text|writing|letters?) only\\b",
-    "\\b(rather than|instead of) (a )?(phon(e|ing)|call(s|ing)?|ring(ing)?|phone calls?)\\b",
-    "\\b(don'?t|do not|please don'?t|never|stop|no) (phon(e|ing)|call(ing)?|ring(ing)?)\\b",
-    "\\bcontact (me|us|him|her|them) (by|via|through|only)\\b",
-    // The Priority Services Register.
-    '\\b(priority services? register|priority register|\\bpsr\\b)',
-  ].join('|'),
-  'i'
-);
+// The categories that can ever be a support need (see 2 above).
+export const SUPPORT_CATEGORIES = Object.freeze(['disability', 'medical']);
 
 // Things in a home that stop working.
 const SUPPLY_THING =
@@ -726,7 +712,11 @@ const HARM_NOW = new RegExp(
     // A communication barrier that is already stopping or harming the
     // customer: they cannot read, hear or use what we send, did not know,
     // or have missed something.
-    "\\b(can'?t|cannot|can not|couldn'?t|unable to|not able to|no longer( able to)?) (read|hear|see|understand|use|access|get|reach|manage|make out|keep|put|turn|have|heat|top|cook|charge|stay)\\b",
+    // The reason given for an adjustment ("I can't hear the phone", "I can't
+    // read the small print") is not harm (PR #52 review 1, N1), so those two
+    // exact shapes are left out; anything else that cannot be read, heard
+    // or used still counts.
+    "\\b(can'?t|cannot|can not|couldn'?t|unable to|not able to|no longer( able to)?) (read|hear|see|understand|use|access|get|reach|manage|make out|keep|put|turn|have|heat|top|cook|charge|stay)\\b(?! (on )?(the )?(tele)?phone( calls)?\\b(?! (bill|bills|number|line)))(?! (the )?(small|normal|standard|regular|tiny|usual) (print|text|font|writing|ones|type)\\b)",
     "\\b(missed|missing|never got to|didn'?t get to|couldn'?t get to|lost) (\\w+ ){0,3}(appointments?|appts?|visits?|calls?|payments?|letters?|bills?|engineers?|bookings?|slots?|clinic|hospital|surgery)\\b",
     "\\b(had no idea|no idea|didn'?t know|did not know|wasn'?t told|was not told|not told|never told|didn'?t hear|didn'?t see|didn'?t realise|didn'?t realize|unread|wasn'?t there|nobody (was in|emailed|told|wrote|rang|called))\\b",
     '\\b(keeps?|kept|keep on) (calling|phoning|ringing|texting)\\b',
@@ -735,23 +725,7 @@ const HARM_NOW = new RegExp(
   'i'
 );
 
-// Zero-width characters, removed before the harm check so they cannot split
-// a word.
-const ZERO_WIDTH = /[​-‍⁠﻿­]/g;
-
-/**
- * True when anything in the text points to harm now or is a plea for help
- * (see HARM_NOW). Used as a veto on "support", for a ticket and for a later
- * comment on a support ticket (see ./commentMerge.js). The text is
- * normalised first (NFKC, zero-width characters removed, apostrophe
- * look-alikes straightened, spacing collapsed).
- */
-export const harmNow = (text) =>
-  typeof text === 'string' &&
-  HARM_NOW.test(text.normalize('NFKC').replace(ZERO_WIDTH, '').replace(APOSTROPHES, "'").replace(/\s+/g, ' '));
-
-// The categories the rules may hint as "support" (see `adjustable`).
-const SUPPORT_CATEGORIES = ['disability', 'medical'];
+export const harmNow = (text) => typeof text === 'string' && HARM_NOW.test(foldText(text).replace(/\s+/g, ' '));
 
 /**
  * True for a signal that counts as a support need: marked `urgency:
@@ -782,10 +756,11 @@ export const detectSignals = (text, options) => scanRules(text, options).signals
  * `signals` is exactly what detectSignals returns (never an `urgency`
  * field). `supportHints` lists the categories the rules would allow to be a
  * support need: disability or medical, every medium or high match from an
- * `adjustable` rule, no crisis anywhere, and the ticket asks for an
- * adjustment (ADJUSTMENT). It is only a hint: it can never make a support
- * need on its own, it only lets an LLM "support" through when the rules also
- * found the category (see combineSignals in ./combine.js).
+ * `adjustable` rule (a disability, a long-term condition or equipment at
+ * home), and no crisis anywhere. It is only a hint: it can never make a
+ * support need on its own, it only lets an LLM "support" through when the
+ * rules also found the category and the rest of the gate holds (the
+ * allowlist, see combineSignals in ./combine.js).
  */
 export const scanRules = (text, { now = new Date() } = {}) => {
   const found = {};
@@ -847,17 +822,16 @@ export const scanRules = (text, { now = new Date() } = {}) => {
 
   // The support hint (see scanRules above). Nothing is added to the signals.
   const anyCrisis = Object.values(found).some((entry) => entry.crisis);
-  const supportHints =
-    !anyCrisis && ADJUSTMENT.test(normalised)
-      ? Object.values(found)
-          .filter(
-            (entry) =>
-              SUPPORT_CATEGORIES.includes(entry.category) &&
-              rank(entry.confidence) >= rank('medium') &&
-              !priorityOnly.has(entry.category)
-          )
-          .map((entry) => entry.category)
-      : [];
+  const supportHints = !anyCrisis
+    ? Object.values(found)
+        .filter(
+          (entry) =>
+            SUPPORT_CATEGORIES.includes(entry.category) &&
+            rank(entry.confidence) >= rank('medium') &&
+            !priorityOnly.has(entry.category)
+        )
+        .map((entry) => entry.category)
+    : [];
 
   const categoryOrder = Object.keys(CATEGORIES);
   const signals = Object.values(found).sort(

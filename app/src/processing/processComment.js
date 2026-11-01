@@ -114,7 +114,9 @@
 
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
-import { hasCrisis, outcomeOf, isEscalatedOutcome, harmNow, isSupportSignal } from '../detection/rules.js';
+import { hasCrisis, outcomeOf, isEscalatedOutcome, isSupportSignal } from '../detection/rules.js';
+import { supportEligible } from '../detection/allowlist.js';
+import { withoutSupport } from '../detection/combine.js';
 import { suggestPsr, canScanText, pendingFromTexts, psrNeedsFor } from '../detection/psr.js';
 import { settingsOf } from '../shared/settings.js';
 import {
@@ -308,6 +310,14 @@ const withPsr = (property, current, signals, texts, needs = psrNeedsFor()) => {
 };
 
 /**
+ * Was the stored ticket support-eligible (PR #52 review round 2, B1)? Only a
+ * property that says `supportEligible: true` and has no blocking comment.
+ * A property without the flag (written before it existed) is not eligible.
+ */
+export const isTicketSupportEligible = (property) =>
+  Boolean(property) && property.supportEligible === true && property.supportBlockedByComment !== true;
+
+/**
  * Merge one comment into a stored property. Pure: returns a new property and
  * never changes the input.
  *
@@ -344,13 +354,27 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
   // The PSR needs list of the industry preset, or null for none (issue #37).
   const needs = psrNeedsFor(preset);
   const before = Array.isArray(current.signals) ? current.signals : [];
-  const compact = compactSignals(signals);
+  // The support allowlist (PR #52 review round 2, B1 and S3; see
+  // ../detection/allowlist.js). This comment is eligible only when every
+  // sentence of it is on the allowlist and nothing points to harm now.
+  const commentEligible = supportEligible(text);
+  // The comment's signals can only be support needs when the stored ticket
+  // was eligible too (a property without the flag counts as not eligible).
+  const compact = compactSignals(
+    commentEligible && isTicketSupportEligible(current) ? signals : withoutSupport(signals)
+  );
+  // A comment that is not on the allowlist blocks support for the ticket
+  // from now on, also when processIssue checks the ticket again. Only
+  // written when it changes something (the ticket was still eligible), so
+  // every other comment is stored exactly as before.
+  const block = !commentEligible && isTicketSupportEligible(current) ? { supportBlockedByComment: true } : {};
   // This comment's text, for the PSR full-text scan (issue #28).
   const texts = typeof text === 'string' && text ? [{ text, comment: true }] : [];
-  // Harm or a plea for help in a comment on a ticket with a support need
-  // (PR #52 review, item S2): the support need becomes priority, even when
-  // the comment has no signal of its own.
-  const harm = harmNow(text) && before.some(isSupportSignal);
+  // A comment that is not on the allowlist, on a ticket with a support need
+  // (PR #52 review round 2, S3): the support need becomes priority, even
+  // when the comment has no signal of its own. Conservative by design:
+  // unknown text means not support. The record keeps the old name `harm`.
+  const harm = !commentEligible && before.some(isSupportSignal);
   if (compact.length === 0 && !harm) {
     const quiet = isQuiet(current, commentId) ? quietOf(current) : [...quietOf(current), commentId];
     // A comment without signals can still name a PSR need ("my 2 year old
@@ -358,7 +382,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     // goes straight into `psr`. Otherwise only the need and its quoted
     // sentence wait in `pendingPsr` until a signal arrives (issue #28 review
     // item 5, see pendingFromTexts in ../detection/psr.js).
-    const base = { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) };
+    const base = { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS), ...block };
     return {
       property: texts.length ? withPsr(base, current, before, texts, needs) : base,
       record: null,
@@ -405,6 +429,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     comments: [...recordsOf(current), record],
     // Issue #39: the outcome after this comment.
     outcome,
+    ...block,
     // Set once (issue #46): this comment's time when it brings the ticket's
     // first signal; otherwise whatever was stored (see firstDetectedAtFor).
     ...firstDetectedAtFor(current, merged.signals.length > 0, at),
@@ -434,10 +459,11 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
 const NOTE_REOPENED =
   'An agent had dismissed this ticket. A later comment from the customer brought a new or stronger signal, so it has been re-opened for review (status back to pending; the earlier decision is kept in the history).';
 
-// A comment with harm or a plea for help on a support ticket (PR #52 review,
-// item S2). The comment is not quoted: it may have no signal of its own.
+// A comment that is not a plain adjustment request on a support ticket (PR
+// #52 review round 2, S3). The comment is not quoted: it may have no signal
+// of its own.
 const NOTE_HARM =
-  'The ticket had only support needs, but a later comment from the customer suggests harm or urgency now, so it has been raised to priority. Please read the latest comment.';
+  'The ticket had only support needs, but a later comment from the customer says more than an adjustment request and may point to harm or urgency now, so it has been raised to priority. Please read the latest comment.';
 
 /**
  * The internal note for a comment that escalated the ticket or re-opened a
@@ -608,7 +634,9 @@ export const processComment = async (issueId, commentId, options = {}) => {
       const timeoutMs = llmTimeBudget(startedMs, clock(), base.timeoutMs ?? DEFAULT_TIMEOUT_MS, commentReserveMs(settleMs));
       if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
     }
-    detection = await detect(text, { llm: llmOption, log: logger });
+    // A comment can only be a support need when the stored ticket was
+    // support-eligible (PR #52 review round 2, B1); the merge checks again.
+    detection = await detect(text, { llm: llmOption, log: logger, ticketEligible: isTicketSupportEligible(early) });
   }
   // This comment's own signals, with their quotes (for the note).
   const ownSignals = detection ? compactSignals(detection.signals) : null;
@@ -631,13 +659,21 @@ export const processComment = async (issueId, commentId, options = {}) => {
     }
     quietCurrent = current;
   }
+  // A comment that is not on the allowlist, on a support ticket (PR #52
+  // review round 2, S3), goes on to 5b, where the support need becomes
+  // priority (see mergeCommentIntoProperty).
   const harmUpgrade =
-    quietCurrent !== null && harmNow(text) && Array.isArray(quietCurrent.signals) && quietCurrent.signals.some(isSupportSignal);
+    quietCurrent !== null &&
+    !supportEligible(text) &&
+    Array.isArray(quietCurrent.signals) &&
+    quietCurrent.signals.some(isSupportSignal);
   if (quietCurrent !== null && !harmUpgrade) {
     const current = quietCurrent;
     const mergeQuiet = (latest) => mergeCommentIntoProperty(latest, { commentId: id, signals: [], at: now().toISOString(), token, text, preset });
     let quietProperty = mergeQuiet(current).property;
-    const psrKey = (p) => JSON.stringify([p.psr ?? null, p.pendingPsr ?? null]);
+    // The support block (see mergeCommentIntoProperty) is checked like the
+    // PSR fields, so a concurrent writer cannot silently drop it.
+    const psrKey = (p) => JSON.stringify([p.psr ?? null, p.pendingPsr ?? null, p.supportBlockedByComment === true]);
     if (psrKey(quietProperty) === psrKey(current)) {
       await writeProperty(requestJira, issueId, quietProperty);
     } else {

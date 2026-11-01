@@ -67,22 +67,22 @@
       "rulesOutcome": "priority"
     },
     {
-      "id": "o-support-executor-final-bill",
+      "id": "o-priority-executor-final-bill",
       "sector": "energy",
       "text": "I'm the executor for my aunt's estate; she passed away in the spring. Please could you send the final bill to me at the address below so I can include it in the probate paperwork.",
       "expect": { "bereavement": "medium" },
-      "escalate": false,
-      "outcome": "support",
-      "rulesOutcome": "priority"
+      "escalate": true,
+      "outcome": "priority",
+      "_note": "Bereavement is never a support category (PR #52 review round 2, owner decision), so this is priority even when the LLM says support."
     },
     {
-      "id": "o-support-payment-date-uc",
+      "id": "o-priority-payment-date-uc",
       "sector": "energy",
       "text": "I get Universal Credit at the end of each month. Can you move my direct debit so it comes out after that lands? Everything else on the account is fine.",
       "expect": { "financial": "medium" },
-      "escalate": false,
-      "outcome": "support",
-      "rulesOutcome": "priority"
+      "escalate": true,
+      "outcome": "priority",
+      "_note": "Financial is never a support category (PR #52 review round 2, owner decision), so this is priority even when the LLM says support."
     },
     {
       "id": "o-support-easy-read-brother",

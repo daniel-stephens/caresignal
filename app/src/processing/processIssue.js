@@ -25,6 +25,7 @@ import { suggestPsr, cleanPsr, canScanText, psrNeedsFor } from '../detection/psr
 import { settingsOf, presetInfo } from '../shared/settings.js';
 import { adfToText } from './adf.js';
 import { applyCommentRecords, keepCommentEvidence } from '../detection/commentMerge.js';
+import { withoutSupport } from '../detection/combine.js';
 import { fitProperty } from './propertySize.js';
 import {
   MODERATED_TEXT,
@@ -69,7 +70,12 @@ export const PROPERTY_KEY = 'caresignal';
 //   - on a signal, `urgency: "support"` for a support need. A signal without
 //     it is priority, so every older property reads exactly as before;
 //   - on a comment record, `support: true` when the comment gets a "Support
-//     needs" note (see ./processComment.js).
+//     needs" note (see ./processComment.js);
+//   - `supportEligible`: true | false, whether the ticket text is on the
+//     support allowlist with no harm now (PR #52 review round 2, see
+//     ../detection/allowlist.js). Missing (older properties) means false;
+//   - `supportBlockedByComment`: true once a customer comment that is not on
+//     the allowlist has arrived (see processComment). Never cleared.
 //   `escalated` keeps its meaning for JQL: the outcome is priority or crisis.
 //   A property written before #39 has no `outcome`; readers work it out from
 //   the signals (see outcomeFromProperty).
@@ -777,7 +783,12 @@ export const processIssue = async (issueId, options = {}) => {
   // Keep what later comments found (issue #27): re-apply their records to
   // the fresh ticket signals, then put back their quotes, which only live on
   // the stored signals. With no comments this is detection.signals.
-  const signals = keepCommentEvidence(applyCommentRecords(detection.signals, prior.comments), prior.signals);
+  // A customer comment that was not on the support allowlist blocks support
+  // needs for the ticket for good (`supportBlockedByComment`, see
+  // processComment), so checking the ticket again cannot bring them back.
+  const blockedByComment = prior.supportBlockedByComment === true;
+  const ticketSignals = blockedByComment ? withoutSupport(detection.signals) : detection.signals;
+  const signals = keepCommentEvidence(applyCommentRecords(ticketSignals, prior.comments), prior.signals);
   if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;
   // One outcome per ticket (issue #39): crisis, priority, support or none.
@@ -838,6 +849,12 @@ export const processIssue = async (issueId, options = {}) => {
       : {}),
     // Issue #39. Last, so the fields above keep the order they always had.
     outcome,
+    // PR #52 review round 2 (B1): whether the whole ticket text (summary and
+    // description) is on the support allowlist with no harm now. A later
+    // comment can only be a support need when this is true. A property
+    // without it (written before this field existed) counts as false.
+    supportEligible: detection.supportEligible === true,
+    ...(blockedByComment ? { supportBlockedByComment: true } : {}),
   };
 
   // 5b. Store the result BEFORE acting. A failure here throws (the trigger

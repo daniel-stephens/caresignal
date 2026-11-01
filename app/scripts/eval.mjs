@@ -87,7 +87,7 @@ import { readFileSync } from 'node:fs';
 
 import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, scanRules, shouldEscalate, hasCrisis, outcomeOf, OUTCOMES } from '../src/detection/rules.js';
 import { detectWithLlm, parseLlmResponse, configuredModel } from '../src/detection/llm.js';
-import { combineSignals, supportOptions } from '../src/detection/combine.js';
+import { combineSignals, supportGate } from '../src/detection/combine.js';
 import { llmErrorCode } from '../src/detection/index.js';
 import { summariseResults, formatSummary, ticketsFrom, RAN } from './live-eval-lib.mjs';
 
@@ -353,11 +353,12 @@ if (llm.byId) {
   const detail = Object.entries(llm.failures).map(([code, n]) => `${code}: ${n}`).join(', ');
   console.log(`  ${failed} ticket(s) fell back to rules only${detail ? ` (${detail})` : ''}`);
   // The same support rule as detect() (issue #39): a support need only with
-  // a usable LLM answer and no harm in the ticket; otherwise rules only.
+  // a usable LLM answer and a ticket fully on the allowlist with no harm;
+  // otherwise rules only.
   const combined = (ticket) => {
     const { signals, supportHints } = scanRules(ticket.text);
     const answer = llm.byId[ticket.id];
-    return Array.isArray(answer) ? combineSignals(signals, answer, supportOptions(ticket.text, supportHints)) : combineSignals(signals, []);
+    return Array.isArray(answer) ? combineSignals(signals, answer, supportGate(ticket.text, { supportHints })) : combineSignals(signals, []);
   };
   print('Rules + LLM', score(combined));
 }

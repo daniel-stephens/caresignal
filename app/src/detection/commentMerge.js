@@ -23,11 +23,12 @@
 //     confidence) is a change of kind 'urgent', so it can escalate the
 //     ticket; a comment that only says "support" never lowers a stored
 //     priority signal;
-//   - a comment that points to harm now or pleads for help (the same check
-//     as the support veto, see harmNow in ./rules.js) turns every stored
-//     support need into priority, even when the comment itself has no
-//     signal (PR #52 review, item S2). Its record carries `harm: true`, so
-//     the change is applied again when the ticket is processed again;
+//   - a comment that is not fully on the support allowlist (see
+//     ../detection/allowlist.js; this includes any harm or plea for help)
+//     turns every stored support need into priority, even when the comment
+//     itself has no signal (PR #52 reviews, S2 and round 2 S3). Its record
+//     carries `harm: true` (the name is kept from the first fix), so the
+//     change is applied again when the ticket is processed again;
 //   - the comment's quotes go into `commentEvidence` as
 //     [{ commentId, text }], so every quote says which comment it came from.
 //     The ticket's own `evidence` and `subjectEvidence` are never changed.

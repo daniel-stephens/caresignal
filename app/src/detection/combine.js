@@ -8,18 +8,21 @@
 //   - `source` records who found it: 'rules', 'llm' or 'both',
 //   - `reason: 'moderated'` (a blocked AI check) is kept while the crisis
 //     flag comes only from that block,
-//   - urgency (issue #39, fixed after the PR #52 review): the phrase rules
-//     never make a support need. A merged signal is a support need
-//     (`urgency: 'support'`) only when the caller says the LLM ran and the
-//     ticket shows no harm now (`allowSupport`, see supportOptions), the LLM
-//     said "support" for the category, and the rules make no priority claim
-//     for it (they did not find it at medium or high, or their support hint
-//     covers it). Without `allowSupport` (the AI check off, the LLM failed or
-//     timed out) no signal is ever a support need, exactly as before #39.
-//     A crisis or abuse signal never carries `urgency` (see isSupportSignal
-//     in ./rules.js).
+//   - urgency (issue #39, PR #52 reviews): the phrase rules never make a
+//     support need. A merged signal is a support need (`urgency:
+//     'support'`) only when the caller's support gate allows it (see
+//     supportGate: the LLM ran, every sentence is on the allowlist and
+//     nothing points to harm now), the LLM said "support" for the category,
+//     the category is disability (or medical with register wording), and
+//     the rules make no priority claim for it. Support is then all or
+//     nothing for the ticket: if any other medium or high signal is
+//     priority, no signal keeps its support mark. Without the gate (the AI
+//     check off, the LLM failed or timed out) no signal is ever a support
+//     need, exactly as before #39. A crisis or abuse signal never carries
+//     `urgency` (see isSupportSignal in ./rules.js).
 
-import { CATEGORIES, CONFIDENCE_LEVELS, SUPPORT_URGENCY, isSupportSignal, harmNow } from './rules.js';
+import { CATEGORIES, CONFIDENCE_LEVELS, SUPPORT_URGENCY, SUPPORT_CATEGORIES, isSupportSignal, outcomeOf } from './rules.js';
+import { checkAllowlist, supportEligible } from './allowlist.js';
 import { dropRepeatedQuotes } from './subject.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 
@@ -49,15 +52,39 @@ export const mergedUrgency = (a, b, merged) => {
 };
 
 /**
- * The support options for combineSignals, for a ticket the LLM checked
- * successfully: `allowSupport` is false when anything in `texts` points to
- * harm now or is a plea for help (the veto, see harmNow in ./rules.js).
- * `supportHints` is the rules' hint (see scanRules in ./rules.js).
+ * The support gate for combineSignals, for a ticket (or a comment) the LLM
+ * checked successfully (PR #52 review round 2, the allowlist design):
+ *   allowSupport  true only when `ticketEligible` is not false, every text
+ *                 in `texts` is fully on the allowlist and none of them
+ *                 points to harm now (see supportEligible in
+ *                 ./allowlist.js). Unknown text means not support;
+ *   registration  some text asks about the Priority Services Register (the
+ *                 only way a medical need can be support);
+ *   supportHints  the rules' hint (see scanRules in ./rules.js).
+ * `ticketEligible` is for a comment: whether the stored ticket was eligible
+ * (see processComment). A ticket passes nothing.
  */
-export const supportOptions = (texts, supportHints = []) => ({
-  allowSupport: !(Array.isArray(texts) ? texts : [texts]).some(harmNow),
-  supportHints,
-});
+export const supportGate = (texts, { supportHints = [], ticketEligible = true } = {}) => {
+  const list = Array.isArray(texts) ? texts : [texts];
+  return {
+    allowSupport: ticketEligible === true && list.length > 0 && list.every(supportEligible),
+    registration: list.some((text) => checkAllowlist(text).registration),
+    supportHints,
+  };
+};
+
+/** A copy of the signals with every support mark removed (all priority). */
+export const withoutSupport = (signals) =>
+  (Array.isArray(signals) ? signals : []).map((signal) => {
+    if (!signal || typeof signal !== 'object' || !('urgency' in signal)) return signal;
+    const copy = { ...signal };
+    delete copy.urgency;
+    return copy;
+  });
+
+// Support is all or nothing for a ticket: unless every medium or high signal
+// is a support need (the outcome is "support"), no signal keeps the mark.
+const allOrNothing = (signals) => (outcomeOf(signals) === 'support' ? signals : withoutSupport(signals));
 
 // Copy a signal and tag where it came from. A `reason` of "moderated" (the
 // blocked-AI-check signal, see MODERATION_SIGNAL in ./index.js) is kept; any
@@ -115,12 +142,15 @@ const mergePair = (rule, llm) => {
  * Either list may be empty, null or undefined (for example when the LLM call
  * failed), in which case the other list is returned, tagged with its source.
  *
- * `options` (issue #39): { allowSupport, supportHints } from supportOptions.
- * Leave it out unless the LLM ran successfully: without it no signal is a
- * support need, whatever either list says, so a rules-only result is exactly
- * what it was before #39.
+ * `options` (issue #39): { allowSupport, registration, supportHints } from
+ * supportGate. Leave it out unless the LLM ran successfully: without it no
+ * signal is a support need, whatever either list says, so a rules-only
+ * result is exactly what it was before #39. With it, an LLM "support" is
+ * kept only for disability, or for medical when `registration` is true, and
+ * only when the rules make no priority claim for the category (they did not
+ * find it at medium or high, or their hint covers it).
  */
-export const combineSignals = (ruleSignals, llmSignals, { allowSupport = false, supportHints = [] } = {}) => {
+export const combineSignals = (ruleSignals, llmSignals, { allowSupport = false, registration = false, supportHints = [] } = {}) => {
   const merged = {};
   // The rules never carry a support need (see the note at the top).
   for (const signal of ruleSignals || []) merged[signal.category] = tag(signal, 'rules');
@@ -129,11 +159,14 @@ export const combineSignals = (ruleSignals, llmSignals, { allowSupport = false, 
     // The rules claim priority for a category they found at medium or high,
     // unless their support hint covers it.
     const rulesClaimPriority = Boolean(existing) && claimsPriority(existing) && !supportHints.includes(signal.category);
-    const llm = tag(signal, 'llm', allowSupport && !rulesClaimPriority);
+    // Only these categories can ever be support (see SUPPORT_CATEGORIES).
+    const categoryAllowed =
+      SUPPORT_CATEGORIES.includes(signal.category) && (signal.category !== 'medical' || registration === true);
+    const llm = tag(signal, 'llm', allowSupport === true && categoryAllowed && !rulesClaimPriority);
     merged[signal.category] = existing ? mergePair(existing, llm) : llm;
   }
 
-  return sortSignals(Object.values(merged));
+  return sortSignals(allOrNothing(Object.values(merged)));
 };
 
 /**
