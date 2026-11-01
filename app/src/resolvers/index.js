@@ -59,7 +59,7 @@ export const handler = defineResolvers().getDefinitions();
 
 /**
  * The dynamicProperties function of the status module (jira:issueContext).
- * Jira calls it directly to get the lozenge, so it runs as the app; see
- * ./status.js for why that is safe.
+ * Jira calls it directly to get the lozenge. It reads only as the signed-in
+ * user (`asUser()`), never as the app; see ./status.js.
  */
-export const statusHandler = createStatusHandler({ requestJira: appRequester() });
+export const statusHandler = createStatusHandler({ requestJira: userRequester() });

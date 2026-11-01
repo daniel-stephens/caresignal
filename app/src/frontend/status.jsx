@@ -7,15 +7,19 @@
 // this content then shows without a click.
 //
 // It reuses the agent panel's getPanel resolver (run as the signed-in agent)
-// and the glanceStatus helper, so the property is parsed in one place only.
-// Details, evidence and Confirm/Dismiss stay in the agent panel.
+// and the glanceStatus helper from ../shared/status.js, so the property is
+// parsed in one place only. Details, evidence and Confirm/Dismiss stay in the
+// agent panel.
 
 import React, { useEffect, useState } from 'react';
 import ForgeReconciler, { Inline, Lozenge, SectionMessage, Spinner, Stack, Strong, Text } from '@forge/react';
 import { invoke } from '@forge/bridge';
-import { glanceStatus, GLANCE_UNAVAILABLE, PANEL_TITLE } from './view.js';
+import { glanceStatus, GLANCE_UNAVAILABLE, PANEL_TITLE, CRISIS_TITLE } from '../shared/status.js';
 
-const OPEN_PANEL_TEXT = 'Open the CareSignal panel on this ticket to see the signals and decide.';
+// Tells the agent where the agent panel is: the "CareSignal" button under the
+// ticket summary.
+const OPEN_PANEL_TEXT = 'Select CareSignal under the ticket summary to see the signals and decide.';
+const UNAVAILABLE_TEXT = 'Reload the page, or select CareSignal under the ticket summary.';
 
 const App = () => {
   const [status, setStatus] = useState(null);
@@ -45,16 +49,13 @@ const App = () => {
 
   if (!status) return <Spinner size="small" label="Loading CareSignal status" />;
 
-  // A crisis gets a red banner, so it cannot be missed.
+  // A crisis gets a red banner, so it cannot be missed. The title uses the
+  // agent panel's wording ("Possible risk to life"); the header lozenge
+  // already says "Crisis", so no second lozenge here.
   if (status.crisis) {
     return (
-      <SectionMessage appearance="error" title={status.text}>
+      <SectionMessage appearance="error" title={`${PANEL_TITLE}: ${CRISIS_TITLE}`}>
         <Stack space="space.100">
-          <Inline space="space.100" alignBlock="center" shouldWrap>
-            <Lozenge appearance="removed" isBold>
-              {status.label}
-            </Lozenge>
-          </Inline>
           {crisisStep ? <Text>{crisisStep}</Text> : null}
           <Text>{OPEN_PANEL_TEXT}</Text>
         </Stack>
@@ -68,9 +69,9 @@ const App = () => {
         <Strong>{PANEL_TITLE}:</Strong>
         <Lozenge appearance={status.appearance}>{status.label}</Lozenge>
       </Inline>
-      {status.hasSignals ? (
+      {status.hasSignals || status === GLANCE_UNAVAILABLE ? (
         <Text size="small" color="color.text.subtle">
-          {OPEN_PANEL_TEXT}
+          {status.hasSignals ? OPEN_PANEL_TEXT : UNAVAILABLE_TEXT}
         </Text>
       ) : null}
     </Stack>
