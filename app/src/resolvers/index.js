@@ -8,6 +8,7 @@
 import ResolverModule from '@forge/resolver';
 import api, { assumeTrustedRoute } from '@forge/api';
 import { createPanelResolvers } from './panel.js';
+import { createStatusHandler } from './status.js';
 
 // @forge/resolver is CommonJS. The Forge bundler gives us the class as the
 // default import; plain Node (unit tests) gives the module object instead.
@@ -55,3 +56,10 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
 };
 
 export const handler = defineResolvers().getDefinitions();
+
+/**
+ * The dynamicProperties function of the status module (jira:issueContext).
+ * Jira calls it directly to get the lozenge. It reads only as the signed-in
+ * user (`asUser()`), never as the app; see ./status.js.
+ */
+export const statusHandler = createStatusHandler({ requestJira: userRequester() });
