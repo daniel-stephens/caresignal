@@ -590,8 +590,10 @@ const matchRule = (rule, sentence, year) => {
   return first ? { match: first, confidence: 'low' } : null;
 };
 
-// Split text into sentences so evidence stays short and readable.
-const splitSentences = (text) =>
+// Split text into sentences so evidence stays short and readable. Also used
+// by the PSR full-text scan (../detection/psr.js, issue #28 review item 9),
+// so both modules agree on where a sentence ends.
+export const splitSentences = (text) =>
   text
     .split(/(?<=[.!?])\s+|\n+/)
     .map((s) => s.trim())

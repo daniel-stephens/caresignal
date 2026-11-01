@@ -21,7 +21,7 @@
 import { shouldEscalate, hasCrisis } from '../detection/rules.js';
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
-import { suggestPsr } from '../detection/psr.js';
+import { suggestPsr, cleanPsr, canScanText } from '../detection/psr.js';
 import { adfToText } from './adf.js';
 import { applyCommentRecords, keepCommentEvidence } from '../detection/commentMerge.js';
 import { fitProperty } from './propertySize.js';
@@ -603,10 +603,13 @@ export const processIssue = async (issueId, options = {}) => {
     // life changes, English) are also looked for in the summary and
     // description, but only when there is a signal; only the matching
     // sentence is stored (issue #28). This run cannot see the customer's
-    // comments, so suggestions that came from a comment are kept.
+    // comments, so suggestions that came from a comment are kept, and the
+    // quotes a quiet comment left in `pendingPsr` are checked too (see
+    // pendingFromTexts in ../detection/psr.js).
     psr: suggestPsr(signals, {
       texts: [{ text: ticket.description }, { text: ticket.summary, summary: true }],
       earlier: (Array.isArray(prior.psr) ? prior.psr : []).filter((p) => p && p.comment === true),
+      pending: prior.pendingPsr,
     }),
     llmStatus,
     llmError: detection.llmError || null,
@@ -620,6 +623,11 @@ export const processIssue = async (issueId, options = {}) => {
     ...(Array.isArray(prior.comments) && prior.comments.length ? { comments: prior.comments } : {}),
     ...(Array.isArray(prior.quietComments) && prior.quietComments.length ? { quietComments: prior.quietComments } : {}),
     ...(Array.isArray(prior.history) && prior.history.length ? { history: prior.history } : {}),
+    // Pending PSR quotes from quiet comments wait until a signal opens the
+    // full-text scan; once it is open they are in `psr` above (issue #28).
+    ...(!canScanText(signals) && Array.isArray(prior.pendingPsr) && prior.pendingPsr.length
+      ? { pendingPsr: cleanPsr(prior.pendingPsr) }
+      : {}),
   };
 
   // 5b. Store the result BEFORE acting. A failure here throws (the trigger

@@ -17,6 +17,10 @@ import {
   MAX_WHY,
   PSR_CONSENT_TEXT,
   PSR_INTRO_TEXT,
+  canScanText,
+  sentencesOf,
+  capWhy,
+  pendingFromTexts,
 } from '../src/detection/psr.js';
 import { buildView } from '../src/resolvers/panel.js';
 import { psrDisplay } from '../src/frontend/view.js';
@@ -741,5 +745,228 @@ describe('PSR full-text scan (issue #28)', () => {
   test('suggestions from the full text pass cleanPsr unchanged', async () => {
     const psr = await forTicket(LIVE);
     assert.deepEqual(cleanPsr(psr), psr);
+  });
+});
+
+// --- Issue #28 review fixes (PR #30) -------------------------------------------
+// Every example sentence from the review of PR #30 has a test below.
+
+describe('PSR full-text scan: review fixes (PR #30)', () => {
+  const oxygen = [sig('medical', 'I am on oxygen at home.')];
+  // The suggestions a text adds next to `signals`, without the oxygen one
+  // the `oxygen` signal itself gives.
+  const extra = (signals, text) =>
+    suggestPsr(signals, { texts: [{ text }] })
+      .filter((p) => p.id !== 'oxygen-use')
+      .map((p) => [p.id, p.why]);
+
+  // Item 1: only strong life-change phrases in the full text.
+  test('life changes: a strong sentence wins over an earlier weak one', () => {
+    assert.deepEqual(extra([sig('bereavement', "I'm grieving and can't cope")], 'The due date passed. My wife died in May.'), [
+      ['life-changes', 'My wife died in May.'],
+    ]);
+    assert.deepEqual(extra([sig('financial', 'I cannot pay.')], 'Your redundancy process failed. I was made redundant in June.'), [
+      ['life-changes', 'I was made redundant in June.'],
+    ]);
+  });
+
+  test('life changes: weak words alone never match in the full text', () => {
+    for (const [category, text] of [
+      ['bereavement', 'The deadline passed.'],
+      ['bereavement', 'The tariff passed its end date.'],
+      ['bereavement', 'We lost our paperwork.'],
+      ['bereavement', 'The funeral home next door is noisy.'],
+      ['financial', 'There was redundancy in the payment system.'],
+      ['financial', 'We were laid off the list.'],
+    ]) {
+      assert.deepEqual(extra([sig(category, 'I need help.')], text), [], text);
+    }
+  });
+
+  test('life changes: each strong phrase matches in the full text', () => {
+    for (const [category, text] of [
+      ['bereavement', 'My dad died on Friday.'],
+      ['bereavement', 'My mum passed away in June.'],
+      ['bereavement', 'I was bereaved this spring.'],
+      ['financial', 'I was made redundant last week.'],
+      ['financial', 'I lost my job in October.'],
+    ]) {
+      assert.deepEqual(extra([sig(category, 'I need help.')], text), [['life-changes', text]], text);
+    }
+  });
+
+  test('life changes: evidence quotes still use the wider words', () => {
+    const [p] = suggestPsr([sig('bereavement', 'My husband passed last month.')]);
+    assert.equal(p.id, 'life-changes');
+  });
+
+  // Item 2: pensionable age.
+  test('pensionable age: other people, negations and work pensions do not match', () => {
+    for (const text of [
+      'My mum is retired and lives in Spain.',
+      'I called on behalf of my elderly neighbour.',
+      "I'm not retired yet, I'm 45.",
+      'I paid into my work pension.',
+      'I am not yet retired.',
+      "He isn't retired.",
+      'My workplace pension statement came.',
+      'My pension contributions went up.',
+      'My friend is retired and helps me.',
+      'My elderly dad lives abroad.',
+    ]) {
+      assert.deepEqual(extra(oxygen, text), [], text);
+    }
+  });
+
+  test('pensionable age: the customer still matches, also next to those words', () => {
+    for (const text of [
+      'I am retired and live alone.',
+      "I'm 70 and paid into my work pension for years.",
+      "I'm 80 and my neighbour helps me.",
+      'My mum is retired and lives with me.',
+      'I am a pensioner.',
+      // Ambiguous, kept on purpose: most often the State Pension.
+      'My pension payment came in late.',
+    ]) {
+      assert.deepEqual(extra(oxygen, text), [['pensionable-age', text]], text);
+    }
+  });
+
+  // Item 3: young children who live elsewhere, per clause.
+  test('young children: more ways a child lives elsewhere', () => {
+    for (const text of [
+      'My 3 year old stays with his dad.',
+      'My ex has our 2 year old most of the time.',
+      'My 4 year old grandson visits at weekends.',
+      "My daughter's baby lives with them, not me.",
+      'My toddler is staying with her nan.',
+      'My 2 year old visits us on Sundays.',
+    ]) {
+      assert.deepEqual(extra(oxygen, text), [], text);
+    }
+  });
+
+  test('young children: the next sentence says the child lives elsewhere', () => {
+    assert.deepEqual(extra(oxygen, 'My 3 year old daughter. She lives with her dad.'), []);
+    assert.deepEqual(extra(oxygen, "My baby is 1. He doesn't live with me."), []);
+    // Only the very next sentence counts, and only in the same text.
+    assert.deepEqual(extra(oxygen, 'My 3 year old daughter. The meter is broken. She lives with her dad.'), [
+      ['young-children', 'My 3 year old daughter.'],
+    ]);
+    assert.deepEqual(
+      suggestPsr(oxygen, { texts: [{ text: 'My 3 year old daughter.' }, { text: 'She lives with her dad.' }] }).map((p) => p.id),
+      ['oxygen-use', 'young-children']
+    );
+  });
+
+  test('young children: a guard about another child does not cancel the match', () => {
+    for (const text of [
+      "My 2 year old lives with me but my eldest doesn't live with me.",
+      "My 2 year old lives with me and my sister's baby stays sometimes.",
+      "My daughter's baby lives with us.",
+      'My toddler lives with me, and my ex has our eldest.',
+    ]) {
+      assert.deepEqual(extra(oxygen, text), [['young-children', text]], text);
+    }
+  });
+
+  // Item 4: idioms.
+  test('young children: idioms and an unborn baby do not match', () => {
+    for (const text of [
+      "I've been crying like a baby.",
+      "It's my baby, this business.",
+      'This shop is my baby.',
+      'I slept like a baby for once.',
+      // On purpose: the need is for children 5 or under in the home.
+      "We're expecting a baby in March.",
+      'Our baby is due in May.',
+    ]) {
+      assert.deepEqual(extra(oxygen, text), [], text);
+    }
+    // A real baby still counts.
+    for (const text of ["It's my baby who keeps us up at night.", "It's my baby's room that is cold.", 'We have a baby.']) {
+      assert.deepEqual(extra(oxygen, text), [['young-children', text]], text);
+    }
+  });
+
+  // Item 8: the scan needs a signal that is not low.
+  test('a low signal on its own does not open the full-text scan', () => {
+    const low = { ...sig('medical', 'I had a cold years ago.'), confidence: 'low' };
+    const texts = [{ text: 'My 2 year old lives with me. I am 80. I need an interpreter.' }];
+    assert.deepEqual(suggestPsr([low], { texts }), []);
+    assert.deepEqual(
+      suggestPsr([low, { ...sig('financial', 'I cannot pay.'), confidence: 'medium' }], { texts }).map((p) => p.id),
+      ['english', 'pensionable-age', 'young-children']
+    );
+    assert.equal(canScanText([low]), false);
+    assert.equal(canScanText([]), false);
+    assert.equal(canScanText(oxygen), true);
+  });
+
+  // Item 9: the splitter is the phrase rules' one, so a hard-wrapped line
+  // splits the same way it does for detection.
+  test('sentences split like the phrase rules, plus "…"', () => {
+    assert.deepEqual(sentencesOf('Hi. My 3 year\nold daughter lives here!  Thanks… Bye?'), [
+      'Hi.',
+      'My 3 year',
+      'old daughter lives here!',
+      'Thanks…',
+      'Bye?',
+    ]);
+  });
+
+  // Item 10: surrogate pairs.
+  test('capWhy never cuts an emoji in half', () => {
+    for (let pad = 130; pad <= 142; pad += 1) {
+      const text = `${'a'.repeat(pad)}😀😀😀😀😀😀😀😀😀😀`;
+      const cut = capWhy(text);
+      assert.ok(cut.length <= MAX_WHY, `${pad}: ${cut.length}`);
+      assert.ok(cut.isWellFormed(), `pad ${pad} left a lone surrogate`);
+    }
+    assert.equal(capWhy('short 😀'), 'short 😀');
+    // cleanPsr uses the same cut.
+    const [p] = cleanPsr([{ need: 'Pensionable age', why: `${'a'.repeat(137)}😀 more` }]);
+    assert.ok(p.why.isWellFormed());
+  });
+
+  test('a long full-text quote with emoji stays well formed', () => {
+    for (let pad = 55; pad <= 65; pad += 1) {
+      const text = `${'😀'.repeat(pad)} and my 2 year old lives with me, ${'x'.repeat(100)}.`;
+      const [, p] = suggestPsr(oxygen, { texts: [{ text }] });
+      assert.equal(p.id, 'young-children');
+      assert.ok(p.why.isWellFormed(), `pad ${pad}`);
+      assert.ok(p.why.length <= MAX_WHY);
+      assert.match(p.why, /my 2 year old/);
+    }
+  });
+
+  // Item 5: pending suggestions.
+  test('pendingFromTexts keeps only the need and its sentence, and suggestPsr checks them again', () => {
+    const text = 'Hello. My 2 year old lives with me. I am 80. Thanks for your help with the bill.';
+    const pending = pendingFromTexts([{ text, comment: true }]);
+    assert.deepEqual(pending, [
+      { id: 'pensionable-age', need: 'Pensionable age', why: 'I am 80.', comment: true },
+      { id: 'young-children', need: 'Families with young children (5 or under)', why: 'My 2 year old lives with me.', comment: true },
+    ]);
+    assert.ok(!JSON.stringify(pending).includes('Thanks'));
+    // Earlier pending entries are kept first, one per need.
+    assert.deepEqual(pendingFromTexts([{ text: 'My baby is 1.', comment: true }], pending), pending);
+    // Applied once a signal opens the scan; never without one.
+    assert.deepEqual(
+      suggestPsr(oxygen, { pending }).map((p) => [p.id, p.why, p.comment]),
+      [
+        ['oxygen-use', 'I am on oxygen at home.', undefined],
+        ['pensionable-age', 'I am 80.', true],
+        ['young-children', 'My 2 year old lives with me.', true],
+      ]
+    );
+    assert.deepEqual(suggestPsr([], { pending }), []);
+    // A made-up pending need is dropped, and a pending life change still
+    // needs a signal of its category.
+    assert.equal(suggestPsr(oxygen, { pending: [{ need: 'Call 0900 now', why: 'I am 80.' }] }).length, 1);
+    assert.deepEqual(
+      suggestPsr(oxygen, { pending: pendingFromTexts([{ text: 'I lost my job.', comment: true }]) }).map((p) => p.id),
+      ['oxygen-use']
+    );
   });
 });

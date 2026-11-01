@@ -51,9 +51,15 @@
 //     added to `property.quietComments` (at most MAX_QUIET_COMMENTS, oldest
 //     dropped first). It does not count toward MAX_COMMENTS and does not
 //     change the panel's revision token, so a chatty thread can neither use
-//     up the cap nor make an agent's Confirm fail with a conflict. That write
-//     is not read back: losing a quiet id only means an edit of that comment
-//     is checked again, which finds nothing again.
+//     up the cap nor make an agent's Confirm fail with a conflict. Such a
+//     comment can still name a PSR need (issue #28): its matching sentence
+//     goes into `psr`, or into `pendingPsr` while the ticket has no signal
+//     that opens the full-text scan (see withPsr). Never the comment itself.
+//     A quiet write that changes `psr` or `pendingPsr` is read back and
+//     merged again like a comment with signals (see storeChecked), so a
+//     concurrent writer cannot silently drop the suggestion. A quiet write
+//     that only adds the id is not read back: losing a quiet id only means
+//     an edit of that comment is checked again, which finds nothing again.
 // Only the first MAX_COMMENT_CHARS characters of a comment are read (the LLM
 // then shortens it further, like a long ticket, see truncateTicket in
 // ../detection/llm.js). A comment is checked once: an edited comment fires
@@ -109,7 +115,7 @@
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { shouldEscalate, hasCrisis } from '../detection/rules.js';
-import { suggestPsr } from '../detection/psr.js';
+import { suggestPsr, canScanText, pendingFromTexts } from '../detection/psr.js';
 import {
   mergeCommentSignals,
   compactSignals,
@@ -245,6 +251,27 @@ export const needsActions = (property, record) =>
   (noteOpen(property, record) || (record.escalate === true && property.priorityChecked !== true));
 
 /**
+ * The PSR fields to store after a comment (issue #28): `psr` worked out from
+ * `signals` and this comment's `texts`, plus the stored `pendingPsr`. When
+ * the signals open the full-text scan (see canScanText), the pending quotes
+ * are scanned and `pendingPsr` is dropped. Otherwise the comment's needs are
+ * added to `pendingPsr`. A ticket with no signals never gets `psr` entries
+ * from this, and its `psr` field is left as it was.
+ */
+const withPsr = (property, current, signals, texts) => {
+  const out = { ...property };
+  delete out.pendingPsr;
+  if (canScanText(signals)) {
+    out.psr = suggestPsr(signals, { texts, earlier: current.psr, pending: current.pendingPsr });
+    return out;
+  }
+  if (signals.length) out.psr = suggestPsr(signals, { texts, earlier: current.psr });
+  const pending = pendingFromTexts(texts, current.pendingPsr);
+  if (pending.length) out.pendingPsr = pending;
+  return out;
+};
+
+/**
  * Merge one comment into a stored property. Pure: returns a new property and
  * never changes the input.
  *
@@ -252,11 +279,13 @@ export const needsActions = (property, record) =>
  * then null, see the top of this file).
  *
  * `text` is the comment's plain text (optional). It is only used for the
- * Priority Services Register suggestions: when the ticket has a signal, a
- * few needs that no signal covers (young children, pensionable age, life
- * changes, English) are also looked for in it, and only the matching
- * sentence is stored (issue #28, see ../detection/psr.js). The ticket text
- * is not available here, so earlier suggestions are kept.
+ * Priority Services Register suggestions: when the ticket has a signal that
+ * is not low, a few needs that no signal covers (young children, pensionable
+ * age, life changes, English) are also looked for in it, and only the
+ * matching sentence is stored (issue #28, see ../detection/psr.js). The
+ * ticket text is not available here, so earlier suggestions are kept.
+ * Before such a signal exists, the matching sentences wait in `pendingPsr`
+ * (see withPsr), so the order the comments arrive in does not matter.
  *
  * @returns {{ property, record, changes, escalate, reopened }}
  *   record  what is stored in `property.comments` for this comment:
@@ -283,10 +312,13 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
   if (compact.length === 0) {
     const quiet = isQuiet(current, commentId) ? quietOf(current) : [...quietOf(current), commentId];
     // A comment without signals can still name a PSR need ("my 2 year old
-    // lives with me") on a ticket that already has signals.
-    const psr = texts.length && before.length ? { psr: suggestPsr(before, { texts, earlier: current.psr }) } : {};
+    // lives with me"). On a ticket whose signals open the full-text scan it
+    // goes straight into `psr`. Otherwise only the need and its quoted
+    // sentence wait in `pendingPsr` until a signal arrives (issue #28 review
+    // item 5, see pendingFromTexts in ../detection/psr.js).
+    const base = { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) };
     return {
-      property: { ...current, ...psr, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) },
+      property: texts.length ? withPsr(base, current, before, texts) : base,
       record: null,
       changes: [],
       escalate: false,
@@ -309,7 +341,9 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     ...(reopened ? { reopened: true } : {}),
   };
 
-  const property = {
+  // PSR suggestions, with the pending ones moved in once the scan is open
+  // (see withPsr).
+  const property = withPsr({
     ...current,
     version: PROPERTY_VERSION,
     flagged: bool(merged.signals.length > 0),
@@ -317,9 +351,8 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     crisis: bool(hasCrisis(merged.signals)),
     categories: merged.signals.map((s) => s.category),
     signals: merged.signals,
-    psr: suggestPsr(merged.signals, { texts, earlier: current.psr }),
     comments: [...recordsOf(current), record],
-  };
+  }, current, merged.signals, texts);
 
   if (reopened) {
     property.status = 'pending';
@@ -360,8 +393,12 @@ const NOTE_REOPENED =
  * @param {Array} [ownSignals]  This comment's signals WITH quotes, from this
  *   run's detection. Without them (a retry), the quotes are taken from the
  *   stored `commentEvidence` that carries this comment's id.
+ * @param {string} [text]  The comment's plain text. Its full-text PSR needs
+ *   (issue #28, for example "my baby is 1") are named in the note's PSR line
+ *   too, like the panel shows them (issue #28 review item 6). Only the need
+ *   names go into the note, never the text.
  */
-export const buildCommentNoteText = (property, record, ownSignals = null) => {
+export const buildCommentNoteText = (property, record, ownSignals = null, text = '') => {
   const changed = Array.isArray(record.changed) ? record.changed : [];
   const own = Array.isArray(ownSignals) ? ownSignals : Array.isArray(record.signals) ? record.signals : [];
   const stored = Array.isArray(property.signals) ? property.signals : [];
@@ -396,7 +433,7 @@ export const buildCommentNoteText = (property, record, ownSignals = null) => {
     ...crisisLine(noteSignals),
     '',
     ...noteSignals.map((s) => `* ${signalLine(s)}`),
-    ...psrLine(suggestPsr(noteSignals)),
+    ...psrLine(suggestPsr(noteSignals, { texts: isText(text) ? [{ text, comment: true }] : [] })),
     '',
     NOTE_OUTRO,
   ].join('\n');
@@ -493,21 +530,47 @@ export const processComment = async (issueId, commentId, options = {}) => {
   // This comment's own signals, with their quotes (for the note).
   const ownSignals = detection ? compactSignals(detection.signals) : null;
 
-  // 5a. Nothing found: only remember the id (see the top of this file). No
-  //     settle wait and no read-back, because there is nothing to lose
-  //     beyond the id.
+  // 5a. Nothing found: remember the id (see the top of this file), and any
+  //     PSR need the comment names. When only the id changes, there is no
+  //     settle wait and no read-back, because there is nothing to lose beyond
+  //     the id. When `psr` or `pendingPsr` changes, the write is checked and
+  //     merged again like 5b (issue #28 review item 7), so a concurrent
+  //     writer cannot silently drop the suggestion.
   if (ownSignals && ownSignals.length === 0) {
     const current = await readProperty(requestJira, issueId);
     if (!current) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
     if (recordFor(current, id) || isQuiet(current, id)) {
       return { outcome: 'skipped', reason: 'already-checked', property: current, errors: [] };
     }
-    const quiet = mergeCommentIntoProperty(current, { commentId: id, signals: [], at: now().toISOString(), token, text });
-    await writeProperty(requestJira, issueId, quiet.property);
+    const mergeQuiet = (latest) => mergeCommentIntoProperty(latest, { commentId: id, signals: [], at: now().toISOString(), token, text });
+    let quietProperty = mergeQuiet(current).property;
+    const psrKey = (p) => JSON.stringify([p.psr ?? null, p.pendingPsr ?? null]);
+    if (psrKey(quietProperty) === psrKey(current)) {
+      await writeProperty(requestJira, issueId, quietProperty);
+    } else {
+      const stored = await storeChecked(requestJira, issueId, {
+        sleep,
+        settleMs,
+        mutate: (latest) => {
+          if (!latest) return { done: { outcome: 'deferred', reason: 'not-checked', errors: [] } };
+          if (recordFor(latest, id) || isQuiet(latest, id)) {
+            return { done: { outcome: 'skipped', reason: 'already-checked', property: latest, errors: [] } };
+          }
+          return { property: mergeQuiet(latest).property };
+        },
+        check: (after) => (after && (isQuiet(after, id) || recordFor(after, id)) ? 'ok' : 'lost'),
+      });
+      // The quiet id stands in for the whole write in `check`: every writer
+      // keeps `quietComments`, `psr` entries from comments and `pendingPsr`
+      // together (see processIssue), so if the id survived, so did the rest.
+      if (stored.done) return stored.done;
+      if (stored.conflict) return { outcome: 'conflict', reason: 'merge-conflict', errors: [conflictError()] };
+      quietProperty = stored.property;
+    }
     return {
       outcome: 'stored',
       reason: 'no-signals',
-      property: quiet.property,
+      property: quietProperty,
       record: null,
       changes: [],
       escalated: false,
@@ -607,7 +670,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
       try {
         patch.noteCommentId =
           (await findExistingNote(requestJira, issueId, commentNoteMarker(id))) ||
-          (await postInternalNote(requestJira, issueId, buildCommentNoteText(property, record, ownSignals)));
+          (await postInternalNote(requestJira, issueId, buildCommentNoteText(property, record, ownSignals, text)));
       } catch (error) {
         fail('comment', error);
         if (error.code === COMMENT_NOT_INTERNAL) {
