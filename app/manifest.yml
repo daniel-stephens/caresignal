@@ -1,0 +1,21 @@
+modules:
+  jira:issuePanel:
+    - key: caresignal-hello-world-issue-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: caresignal
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+  function:
+    - key: resolver
+      handler: index.handler
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  id: ari:cloud:ecosystem::app/5b9e2e81-0c6b-4cae-9900-0fa45d45343f
