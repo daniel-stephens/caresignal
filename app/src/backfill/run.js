@@ -8,7 +8,11 @@
 // the same code as the panel's "Check this ticket", so:
 //   - a ticket that already has a CareSignal result is skipped (never
 //     checked twice, never a confirmed or dismissed one);
-//   - the admin's settings apply (preset, priority, note, AI check).
+//   - the admin's settings apply (preset, priority, note, AI check);
+//   - only unresolved tickets: the search has `resolution = Unresolved`,
+//     and just before checking a ticket the worker reads its resolution
+//     again as the app, because a ticket can be resolved during a run. A
+//     resolved ticket is never changed; it is counted as `resolved`.
 //
 // Why a Forge queue (async events, `@forge/events`):
 // A resolver stops after 25 seconds. Checking one ticket takes a few Jira
@@ -32,10 +36,20 @@
 //   - Every event carries the run id and a step number. A worker acts only
 //     when both match the stored state and the run is still running, so a
 //     stopped run, a replaced run, or a late duplicate event does nothing.
-//     Resume (on the admin page) moves to a new step, so an old event that
-//     arrives later is ignored.
+//     Resume (on the admin page) moves to a new run id and step, so an old
+//     event that arrives later is ignored.
 //   - A ticket that already has a result is skipped, so even a repeated
 //     ticket is never processed twice.
+//
+// Stop (PR #63 review, item 3): KVS has no compare-and-set, so the page's
+// Stop never writes the run's state. It writes a separate key,
+// stopKey(runId), that only stopBackfill writes and the worker only reads.
+// The worker reads it before every ticket and around every save; once it
+// is there, every save the worker makes sets the status to stopped (with
+// the worker's own up-to-date counts), so no save can put a stopped run
+// back to running. Until the worker has saved that, the page shows
+// "stopping". Resume gives the run a new run id, so the old stop key no
+// longer applies and any old event is ignored.
 //
 // Privacy: the state and the logs hold counts, times, the project key and
 // Jira issue ids only. No ticket text, signal or category is stored or
@@ -62,6 +76,11 @@ export const BACKFILL_KEY = 'caresignal-backfill';
 export const QUEUE_KEY = 'caresignal-backfill';
 export const STATE_VERSION = 1;
 
+// The stop request for one run (see "Stop" above). Only stopBackfill
+// (../resolvers/getStarted.js) writes it; the worker only reads it.
+export const STOP_KEY_PREFIX = 'caresignal-backfill-stop:';
+export const stopKey = (runId) => `${STOP_KEY_PREFIX}${runId}`;
+
 // A worker starts no new ticket after this long, then queues the next step.
 // The consumer's timeout is 300 seconds (manifest.yml); one ticket takes at
 // most about 25 seconds (processIssue's own budget is 20), so this leaves a
@@ -86,33 +105,104 @@ const httpError = (what, status) => Object.assign(new Error(`${what} failed with
 
 const pad = (n) => String(n).padStart(2, '0');
 
-/**
- * A JQL date literal ("yyyy/MM/dd HH:mm") for `date`, in UTC. Jira reads it
- * in the searching user's time zone (for the app, the site default), so the
- * window can be off by a few hours at its start. For "the last 30 days" that
- * is fine, and it never misses a ticket created after the run started:
- * the window has no end.
- */
-export const jqlDate = (date) =>
-  `${date.getUTCFullYear()}/${pad(date.getUTCMonth() + 1)}/${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-/**
- * The run's search: one project, created since `since`, oldest first. The
- * window is fixed when the run starts (not `-30d`), so the result set does
- * not move under the search cursor while the run goes on. Null for a key
- * that is not a valid project key.
- */
-export const backfillJql = (projectKey, since) => {
-  if (typeof projectKey !== 'string' || !PROJECT_KEY.test(projectKey)) return null;
-  return `project = ${jqlString(projectKey)} AND created >= "${jqlDate(since)}" ORDER BY created ASC, key ASC`;
+/** `zone` if it is an IANA time zone this runtime knows, else null. */
+export const validTimeZone = (zone) => {
+  if (typeof zone !== 'string' || !zone) return null;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return zone;
+  } catch {
+    return null;
+  }
 };
 
-/** The start of the window: BACKFILL_DAYS days before `now`. */
-export const windowStart = (now) => new Date(now.getTime() - BACKFILL_DAYS * 24 * 60 * 60 * 1000);
+/**
+ * A JQL date literal ("yyyy/MM/dd HH:mm") for `date`. Jira reads a literal
+ * in the searching user's time zone, so pass that zone (for the worker, the
+ * app user's, from /rest/api/3/myself as the app). Without a valid zone the
+ * literal is in UTC; windowStart then keeps a 29-day window, so up to 14
+ * hours of skew never reach past 30 days (PR #63 review, item 4).
+ */
+export const jqlDate = (date, timeZone = null) => {
+  const zone = validTimeZone(timeZone);
+  if (!zone) {
+    return `${date.getUTCFullYear()}/${pad(date.getUTCMonth() + 1)}/${pad(date.getUTCDate())} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
+  }
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(date)
+      .map((p) => [p.type, p.value])
+  );
+  return `${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}`;
+};
+
+// Unresolved tickets only (PR #63 review, item 1): a resolved or closed
+// ticket must never get a raised priority or an internal note.
+export const UNRESOLVED_JQL = 'resolution = Unresolved';
+
+/**
+ * The tickets a run looks at, without the order: one project, unresolved,
+ * created since `since` (a JQL literal in `timeZone`, see jqlDate). The
+ * page's estimate uses the same clause. Null for a bad project key.
+ */
+export const backfillScope = (projectKey, since, timeZone = null) => {
+  if (typeof projectKey !== 'string' || !PROJECT_KEY.test(projectKey)) return null;
+  return `project = ${jqlString(projectKey)} AND ${UNRESOLVED_JQL} AND created >= "${jqlDate(since, timeZone)}"`;
+};
+
+/**
+ * The run's search: backfillScope, oldest first. The window is fixed when
+ * the run starts (not `-30d`). A ticket resolved during the run drops out
+ * of the results, which can move the cursor past an unchecked ticket; that
+ * ticket is then left for the next run, never changed twice. Null for a
+ * bad project key.
+ */
+export const backfillJql = (projectKey, since, timeZone = null) => {
+  const scope = backfillScope(projectKey, since, timeZone);
+  return scope && `${scope} ORDER BY created ASC, key ASC`;
+};
+
+/**
+ * The start of the window: BACKFILL_DAYS days before `now` when the time
+ * zone is known, one day less when it is not (the literal is then in UTC,
+ * which can be up to 14 hours off).
+ */
+export const windowStart = (now, timeZone = null) =>
+  new Date(now.getTime() - (validTimeZone(timeZone) ? BACKFILL_DAYS : BACKFILL_DAYS - 1) * DAY_MS);
+
+export const MYSELF_PATH = '/rest/api/3/myself';
+
+/**
+ * The time zone `requestJira`'s user searches in, from /rest/api/3/myself,
+ * or null when it cannot be read. As the app, this is the app user's zone.
+ * Never throws, except an error `rethrow` says to pass on (consent).
+ */
+export const readTimeZone = async (requestJira, { rethrow = () => false } = {}) => {
+  try {
+    const response = await requestJira(MYSELF_PATH, { method: 'GET', headers: { Accept: 'application/json' } });
+    if (!response || !response.ok) return null;
+    const body = await response.json().catch(() => null);
+    return validTimeZone(body && body.timeZone);
+  } catch (error) {
+    if (rethrow(error)) throw error;
+    return null;
+  }
+};
 
 /** A new run's state. */
-export const newRunState = ({ runId, projectKey, accountId, now, estimate = null }) => {
-  const since = windowStart(now);
+export const newRunState = ({ runId, projectKey, accountId, now, estimate = null, timeZone = null }) => {
+  const zone = validTimeZone(timeZone);
+  const since = windowStart(now, zone);
   return {
     version: STATE_VERSION,
     runId,
@@ -120,8 +210,10 @@ export const newRunState = ({ runId, projectKey, accountId, now, estimate = null
     status: BACKFILL_STATUS.RUNNING,
     reason: null,
     step: 1,
-    jql: backfillJql(projectKey, since),
+    jql: backfillJql(projectKey, since, zone),
     since: since.toISOString(),
+    // The zone the JQL date is written in; null means UTC, 29 days back.
+    timeZone: zone,
     cap: BACKFILL_CAP,
     // Jira's approximate count of tickets in the window without a result,
     // when the page could read it at the start; null otherwise.
@@ -133,6 +225,8 @@ export const newRunState = ({ runId, projectKey, accountId, now, estimate = null
     flagged: 0,
     escalated: 0,
     skipped: 0,
+    // Resolved by the time the worker got to them: left alone.
+    resolved: 0,
     failed: 0,
     actionErrors: 0,
     startedAt: now.toISOString(),
@@ -154,10 +248,14 @@ export const isStale = (state, now) => {
 /**
  * What the admin page may see of a run: status, counts and times only.
  * Never the search cursor, the issue ids or who started it.
+ * `stopRequested`: the run's stop key is there. A running run then shows
+ * as STOPPING until the worker saves it as stopped.
  */
-export const publicRunState = (state, now) => {
+export const publicRunState = (state, now, { stopRequested = false } = {}) => {
   if (!state || typeof state !== 'object' || typeof state.runId !== 'string') return null;
-  const status = Object.values(BACKFILL_STATUS).includes(state.status) ? state.status : BACKFILL_STATUS.FAILED;
+  const stored = [BACKFILL_STATUS.RUNNING, BACKFILL_STATUS.STOPPED, BACKFILL_STATUS.DONE, BACKFILL_STATUS.FAILED];
+  let status = stored.includes(state.status) ? state.status : BACKFILL_STATUS.FAILED;
+  if (status === BACKFILL_STATUS.RUNNING && stopRequested) status = BACKFILL_STATUS.STOPPING;
   return {
     projectKey: typeof state.projectKey === 'string' ? state.projectKey : null,
     status,
@@ -171,6 +269,7 @@ export const publicRunState = (state, now) => {
     flagged: count(state.flagged),
     escalated: count(state.escalated),
     skipped: count(state.skipped),
+    resolved: count(state.resolved),
     failed: count(state.failed),
     actionErrors: count(state.actionErrors),
     startedAt: typeof state.startedAt === 'string' ? state.startedAt : null,
@@ -243,15 +342,67 @@ export const createBackfillWorker = ({
     }
     const useLlm = effectiveLlm(llm, settings) ? llm : false;
 
+    // Has an admin pressed Stop? Read only: only stopBackfill writes it.
+    const stopRequested = async () => Boolean(await kvs.get(stopKey(runId)));
+    const STOPPED_FIELDS = { status: BACKFILL_STATUS.STOPPED, reason: BACKFILL_REASON.STOPPED };
+
     // Merge `changes` into the stored state, but only while the run is
-    // still this step's. Resolves false when the run was stopped or
-    // replaced in the meantime (then this step ends quietly).
+    // still this step's. Resolves false when the step must end: the run was
+    // stopped, finished or replaced.
+    //
+    // Once the stop key is there, a save writes the status as stopped (with
+    // these up-to-date counts) instead of running. The stop key is read
+    // before the write and again after it; if Stop came in between, the
+    // state is written again as stopped. So no save can leave a stopped run
+    // running (PR #63 review, item 3). A save that ends the run (done or
+    // failed) keeps that status.
     const save = async (changes) => {
       const latest = await kvs.get(BACKFILL_KEY);
       if (!isCurrent(latest, runId, step)) return false;
-      state = { ...latest, ...changes, updatedAt: now().toISOString() };
+      const ending = typeof changes.status === 'string' && changes.status !== BACKFILL_STATUS.RUNNING;
+      const stopped = !ending && (await stopRequested());
+      state = { ...latest, ...changes, ...(stopped ? STOPPED_FIELDS : {}), updatedAt: now().toISOString() };
       await kvs.set(BACKFILL_KEY, state);
+      if (ending || stopped) return false;
+      if (await stopRequested()) {
+        state = { ...state, ...STOPPED_FIELDS, updatedAt: now().toISOString() };
+        await kvs.set(BACKFILL_KEY, state);
+        return false;
+      }
       return true;
+    };
+
+    // Save the run as stopped when Stop was pressed. True when it was.
+    const stopIfRequested = async () => {
+      if (!(await stopRequested())) return false;
+      await save({});
+      logger.log('CareSignal backfill: run stopped by an admin');
+      return true;
+    };
+    if (await stopIfRequested()) return undefined;
+
+    // The ticket's resolution, read again as the app just before it is
+    // checked: it may have been resolved since the search. Resolves to
+    // { resolved }, { failed } (a lasting error) or { retry: error }.
+    const readResolution = async (id) => {
+      let response;
+      try {
+        response = await requestJira(`/rest/api/3/issue/${encodeURIComponent(id)}?fields=resolution`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        });
+      } catch (error) {
+        if (isTransientStatus(error && error.status)) return { retry: error };
+        logger.error(`CareSignal backfill: reading issue ${id} failed: HTTP ${(error && error.status) || 'n/a'}`);
+        return { failed: true };
+      }
+      if (!response.ok) {
+        if (isTransientStatus(response.status)) return { retry: httpError('Reading the ticket', response.status) };
+        logger.error(`CareSignal backfill: reading issue ${id} failed: HTTP ${response.status}`);
+        return { failed: true };
+      }
+      const issue = (await response.json().catch(() => null)) || {};
+      return { resolved: Boolean(issue.fields && issue.fields.resolution) };
     };
 
     const finish = async (status, reason) => {
@@ -264,7 +415,7 @@ export const createBackfillWorker = ({
         ...(status === BACKFILL_STATUS.DONE ? { cursor: null, pageDone: [] } : {}),
       });
       logger.log(
-        `CareSignal backfill: run ${status} (${reason}) checked=${count(state.checked)} skipped=${count(state.skipped)} failed=${count(state.failed)}`
+        `CareSignal backfill: run ${status} (${reason}) checked=${count(state.checked)} skipped=${count(state.skipped)} resolved=${count(state.resolved)} failed=${count(state.failed)}`
       );
       return undefined;
     };
@@ -292,7 +443,7 @@ export const createBackfillWorker = ({
 
     // A rate limit or outage: keep the place, ask Forge for this event again.
     const retry = async (error) => {
-      await save({});
+      if (!(await save({}))) return undefined;
       logger.warn(`CareSignal backfill: HTTP ${error.status}; asking Forge to retry this step`);
       return retryLater(error.retryAfter);
     };
@@ -305,7 +456,7 @@ export const createBackfillWorker = ({
         SEARCH_PATH,
         POST_JSON({
           jql: state.jql,
-          fields: ['created'],
+          fields: ['created', 'resolution'],
           properties: [PROPERTY_KEY],
           maxResults: PAGE_SIZE,
           ...(state.cursor ? { nextPageToken: state.cursor } : {}),
@@ -330,10 +481,19 @@ export const createBackfillWorker = ({
         // the first ticket that would need checking; more are left.
         if (!hasResult && attempted(state) >= count(state.cap)) return finish(BACKFILL_STATUS.DONE, BACKFILL_REASON.CAP);
         if (clock() - startedMs > STEP_BUDGET_MS) return continueLater();
+        // Stop is read before every ticket.
+        if (await stopIfRequested()) return undefined;
 
         const changes = { pageDone: [...(state.pageDone || []), id], scanned: count(state.scanned) + 1 };
+        const resolution = hasResult ? null : await readResolution(id);
+        if (resolution && resolution.retry) return retry(resolution.retry);
         if (hasResult) {
           changes.skipped = count(state.skipped) + 1;
+        } else if (resolution.failed) {
+          changes.failed = count(state.failed) + 1;
+        } else if (resolution.resolved) {
+          // Resolved since the search: never touched.
+          changes.resolved = count(state.resolved) + 1;
         } else {
           let result = null;
           try {

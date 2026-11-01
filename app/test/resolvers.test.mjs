@@ -94,6 +94,7 @@ describe('defineResolvers', () => {
       'getReport',
       'getReportBaseline',
       'getSettings',
+      'previewBackfill',
       'resumeBackfill',
       'saveSettings',
       'startBackfill',

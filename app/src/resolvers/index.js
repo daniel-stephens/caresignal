@@ -112,6 +112,8 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   // backfill itself runs on a Forge queue (see ../backfill/run.js).
   const getStarted = createGetStartedResolvers({
     requestJira: deps.requestJira || userRequester(),
+    // As the app only to read the app user's time zone (issue #56 review).
+    appRequestJira: deps.appRequestJira || appRequester(),
     kvs: deps.kvs || forgeKvs,
     queue: deps.backfillQueue || backfillQueue,
     loadSettings,
@@ -119,6 +121,7 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   });
   resolver.define('getGetStarted', getStarted.getGetStarted);
   resolver.define('getBackfill', getStarted.getBackfill);
+  resolver.define('previewBackfill', getStarted.previewBackfill);
   resolver.define('startBackfill', getStarted.startBackfill);
   resolver.define('stopBackfill', getStarted.stopBackfill);
   resolver.define('resumeBackfill', getStarted.resumeBackfill);

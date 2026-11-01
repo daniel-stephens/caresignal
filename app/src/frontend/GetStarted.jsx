@@ -26,6 +26,12 @@ import {
   List,
   ListItem,
   Lozenge,
+  Modal,
+  ModalBody,
+  ModalFooter,
+  ModalHeader,
+  ModalTitle,
+  ModalTransition,
   ProgressBar,
   SectionMessage,
   Select,
@@ -54,6 +60,10 @@ import {
   START_TEXT,
   STOP_TEXT,
   RESUME_TEXT,
+  CONFIRM_TITLE,
+  CONFIRM_START_TEXT,
+  CONFIRM_CANCEL_TEXT,
+  confirmLines,
   RESULTS_TITLE,
   REPORT_TEXT,
   GADGET_TEXT,
@@ -145,8 +155,10 @@ const BackfillStep = ({ projects, initial, unavailable }) => {
   // A text field when the project list could not be read or may be cut off
   // at Jira's 50 per page.
   const typeKey = !Array.isArray(projects) || projects.length >= 50;
+  // The confirmation (previewBackfill's result) while it is open.
+  const [preview, setPreview] = useState(null);
   const display = backfillDisplay(run);
-  const running = run && run.status === 'running' && !run.stale;
+  const running = run && (run.status === 'running' || run.status === 'stopping') && !run.stale;
 
   // While a run is going, ask for progress every POLL_MS.
   useEffect(() => {
@@ -168,6 +180,24 @@ const BackfillStep = ({ projects, initial, unavailable }) => {
   };
 
   const projectKey = typeKey ? typedKey.trim().toUpperCase() : project && project.value;
+
+  // Step one: read only. Counts the tickets and opens the confirmation;
+  // nothing is changed until the admin clicks Confirm and start.
+  const askToStart = async () => {
+    setBusy(true);
+    setNotice(null);
+    const result = await call('previewBackfill', { projectKey });
+    setBusy(false);
+    if (result.backfill !== undefined) setRun(result.backfill || null);
+    if (result.ok && result.preview) setPreview(result.preview);
+    else setNotice(getStartedErrorText(result.error));
+  };
+
+  const confirmStart = async () => {
+    const key = preview && preview.projectKey;
+    setPreview(null);
+    await act('startBackfill', { projectKey: key });
+  };
 
   return (
     <Stack space="space.150">
@@ -202,7 +232,7 @@ const BackfillStep = ({ projects, initial, unavailable }) => {
         {typeKey ? <HelperMessage>{PROJECT_KEY_HELP}</HelperMessage> : null}
       </Stack>
       <ButtonGroup label="Check recent tickets">
-        <Button appearance="primary" onClick={() => act('startBackfill', { projectKey })} isDisabled={busy || !display.canStart || !projectKey}>
+        <Button appearance="primary" onClick={askToStart} isDisabled={busy || !display.canStart || !projectKey}>
           {START_TEXT}
         </Button>
         {display.canStop ? (
@@ -216,6 +246,30 @@ const BackfillStep = ({ projects, initial, unavailable }) => {
           </Button>
         ) : null}
       </ButtonGroup>
+      <ModalTransition>
+        {preview ? (
+          <Modal onClose={() => setPreview(null)}>
+            <ModalHeader>
+              <ModalTitle>{CONFIRM_TITLE}</ModalTitle>
+            </ModalHeader>
+            <ModalBody>
+              <Stack space="space.100">
+                {confirmLines(preview).map((line) => (
+                  <Text key={line}>{line}</Text>
+                ))}
+              </Stack>
+            </ModalBody>
+            <ModalFooter>
+              <Button appearance="subtle" onClick={() => setPreview(null)}>
+                {CONFIRM_CANCEL_TEXT}
+              </Button>
+              <Button appearance="primary" onClick={confirmStart} isDisabled={busy}>
+                {CONFIRM_START_TEXT}
+              </Button>
+            </ModalFooter>
+          </Modal>
+        ) : null}
+      </ModalTransition>
     </Stack>
   );
 };

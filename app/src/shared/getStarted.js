@@ -30,6 +30,9 @@ export const BACKFILL_STATUS = Object.freeze({
   STOPPED: 'stopped',
   DONE: 'done',
   FAILED: 'failed',
+  // Only on the page, never stored: Stop was pressed and the worker has
+  // not yet saved the run as stopped (see ../backfill/run.js).
+  STOPPING: 'stopping',
 });
 
 // Why a run ended (`reason`), when it did.

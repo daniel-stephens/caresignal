@@ -14,6 +14,10 @@ import {
   publicRunState,
   backfillJql,
   jqlDate,
+  validTimeZone,
+  readTimeZone,
+  stopKey,
+  MYSELF_PATH,
   isStale,
   BACKFILL_KEY,
   STEP_BUDGET_MS,
@@ -24,6 +28,7 @@ import {
   checkLlm,
   checkIndex,
   checkLastChecked,
+  estimateUnchecked,
   GET_STARTED_ERROR,
   PROJECTS_PATH,
 } from '../src/resolvers/getStarted.js';
@@ -40,7 +45,16 @@ import {
   BACKFILL_STATUS,
   BACKFILL_REASON,
 } from '../src/shared/getStarted.js';
-import { healthRows, backfillDisplay, backfillTarget, projectOptions, getStartedErrorText, QUEUE_STEPS } from '../src/frontend/getStartedView.js';
+import {
+  healthRows,
+  backfillDisplay,
+  backfillTarget,
+  projectOptions,
+  getStartedErrorText,
+  confirmLines,
+  QUEUE_STEPS,
+  BACKFILL_INTRO,
+} from '../src/frontend/getStartedView.js';
 
 const NOW = () => new Date('2026-11-01T09:00:00.000Z');
 
@@ -88,14 +102,19 @@ const retryLater = (retryAfter) => ({ _retry: true, retryAfter });
  * tickets, oldest first: [{ id, property? }]. Search pages use the enhanced
  * search's nextPageToken; property reads answer 404 when there is none.
  */
-const fakeJira = (tickets, { searchStatus = 200 } = {}) => {
-  const props = Object.fromEntries(tickets.filter((t) => t.property).map((t) => [t.id, t.property]));
+const fakeJira = (allTickets, { searchStatus = 200, issueStatus = 200 } = {}) => {
+  const props = Object.fromEntries(allTickets.filter((t) => t.property).map((t) => [t.id, t.property]));
+  // `resolved`: resolved before the search (the JQL leaves it out).
+  // `resolvedLater`: resolved after the search, before the worker reads it.
+  const resolved = new Set(allTickets.filter((t) => t.resolved || t.resolvedLater).map((t) => t.id));
   const searches = [];
+  const issueReads = [];
   const requestJira = async (path, init = {}) => {
     if (path === SEARCH_PATH) {
       const body = JSON.parse(init.body);
       searches.push(body);
       if (searchStatus !== 200) return response(searchStatus, {});
+      const tickets = body.jql.includes('resolution = Unresolved') ? allTickets.filter((t) => !t.resolved) : allTickets;
       const offset = body.nextPageToken ? Number(body.nextPageToken.slice(1)) : 0;
       const slice = tickets.slice(offset, offset + body.maxResults);
       const more = offset + body.maxResults < tickets.length;
@@ -112,9 +131,15 @@ const fakeJira = (tickets, { searchStatus = 200 } = {}) => {
     }
     const match = path.match(/^\/rest\/api\/3\/issue\/(\d+)\/properties\/caresignal$/);
     if (match) return props[match[1]] ? response(200, { value: props[match[1]] }) : response(404, null);
+    const read = path.match(/^\/rest\/api\/3\/issue\/(\d+)\?fields=resolution$/);
+    if (read) {
+      issueReads.push(read[1]);
+      if (issueStatus !== 200) return response(issueStatus, {});
+      return response(200, { id: read[1], fields: { resolution: resolved.has(read[1]) ? { name: 'Done' } : null } });
+    }
     return response(404, null);
   };
-  return { requestJira, props, searches };
+  return { requestJira, props, searches, issueReads, resolved };
 };
 
 // A fake processIssue: stores a property and reports it. `flag` picks the
@@ -152,9 +177,8 @@ const seed = (kvs, overrides = {}) => {
   return state;
 };
 
-const setup = ({ list, settings = DEFAULT_SETTINGS, llm = true, processOptions = {}, searchStatus, queueFail } = {}) => {
-  const jira = fakeJira(list, { searchStatus });
-  const kvs = fakeKvs();
+const setup = ({ list, settings = DEFAULT_SETTINGS, llm = true, processOptions = {}, searchStatus, issueStatus, queueFail, kvs = fakeKvs() } = {}) => {
+  const jira = fakeJira(list, { searchStatus, issueStatus });
   const queue = fakeQueue({ fail: queueFail });
   const clock = { t: 0 };
   const processIssue = fakeProcess(jira, { clock, ...processOptions });
@@ -212,19 +236,64 @@ describe('checkUncheckedTicket (shared with the panel\'s Check this ticket)', ()
 });
 
 describe('backfill run helpers', () => {
-  test('the JQL is one project, a fixed start date, oldest first', () => {
+  test('the JQL is one project, unresolved only, a fixed start date, oldest first', () => {
     const since = new Date('2026-10-02T09:05:00.000Z');
     assert.equal(jqlDate(since), '2026/10/02 09:05');
-    assert.equal(backfillJql('SUP', since), 'project = "SUP" AND created >= "2026/10/02 09:05" ORDER BY created ASC, key ASC');
+    assert.equal(
+      backfillJql('SUP', since),
+      'project = "SUP" AND resolution = Unresolved AND created >= "2026/10/02 09:05" ORDER BY created ASC, key ASC'
+    );
     assert.equal(backfillJql('sup" OR x', since), null);
   });
 
-  test('a new run starts 30 days back with the cap', () => {
-    const state = newRunState({ runId: 'r', projectKey: 'SUP', accountId: 'a', now: NOW() });
-    assert.equal(state.since, '2026-10-02T09:00:00.000Z');
-    assert.equal(state.cap, BACKFILL_CAP);
-    assert.equal(state.status, BACKFILL_STATUS.RUNNING);
-    assert.equal(state.step, 1);
+  test('the JQL date is written in the given time zone', () => {
+    const since = new Date('2026-10-02T09:05:00.000Z');
+    assert.equal(jqlDate(since, 'Pacific/Honolulu'), '2026/10/01 23:05');
+    assert.equal(jqlDate(since, 'Pacific/Kiritimati'), '2026/10/02 23:05');
+    assert.equal(jqlDate(since, 'Europe/London'), '2026/10/02 10:05');
+    assert.equal(jqlDate(new Date('2026-10-02T00:30:00.000Z'), 'UTC'), '2026/10/02 00:30', 'midnight is 00, not 24');
+    // An unknown zone falls back to UTC.
+    assert.equal(jqlDate(since, 'Not/AZone'), '2026/10/02 09:05');
+    assert.equal(validTimeZone('Not/AZone'), null);
+  });
+
+  test('a new run starts 30 days back in the app user\'s zone, or 29 days in UTC when the zone is unknown', () => {
+    const known = newRunState({ runId: 'r', projectKey: 'SUP', accountId: 'a', now: NOW(), timeZone: 'Pacific/Honolulu' });
+    assert.equal(known.since, '2026-10-02T09:00:00.000Z');
+    assert.equal(known.timeZone, 'Pacific/Honolulu');
+    assert.ok(known.jql.includes('created >= "2026/10/01 23:00"'), known.jql);
+    const unknown = newRunState({ runId: 'r', projectKey: 'SUP', accountId: 'a', now: NOW() });
+    assert.equal(unknown.since, '2026-10-03T09:00:00.000Z');
+    assert.equal(unknown.timeZone, null);
+    assert.ok(unknown.jql.includes('created >= "2026/10/03 09:00"'), unknown.jql);
+    // Read as UTC-10 or UTC+14, the 29-day UTC literal still starts within 30 days.
+    for (const offsetHours of [-10, 14]) {
+      const start = Date.parse('2026-10-03T09:00:00.000Z') - offsetHours * 3600 * 1000;
+      assert.ok(NOW().getTime() - start <= 30 * 24 * 3600 * 1000);
+    }
+    assert.equal(unknown.cap, BACKFILL_CAP);
+    assert.equal(unknown.status, BACKFILL_STATUS.RUNNING);
+    assert.equal(unknown.step, 1);
+  });
+
+  test('readTimeZone reads /myself, and gives null on any failure', async () => {
+    const seen = [];
+    assert.equal(
+      await readTimeZone(async (path) => {
+        seen.push(path);
+        return response(200, { accountId: 'app', timeZone: 'Australia/Sydney' });
+      }),
+      'Australia/Sydney'
+    );
+    assert.deepEqual(seen, [MYSELF_PATH]);
+    assert.equal(await readTimeZone(async () => response(200, { timeZone: 'Bogus/Zone' })), null);
+    assert.equal(await readTimeZone(async () => response(500, {})), null);
+    assert.equal(
+      await readTimeZone(async () => {
+        throw new Error('network');
+      }),
+      null
+    );
   });
 
   test('the public state has counts and times only: no ids, cursor, JQL or account', () => {
@@ -357,13 +426,13 @@ describe('backfill worker', () => {
     assert.equal(ctx.queue.pushed.length, 0);
   });
 
-  test('Stop takes effect after the current ticket', async () => {
+  test('Stop (the stop key) takes effect after the current ticket, and keeps that ticket\'s counts', async () => {
     let kvsRef;
     const ctx = setup({
       list: tickets(10),
       processOptions: {
         onCall: async (n) => {
-          if (n === 3) kvsRef.data[BACKFILL_KEY] = { ...kvsRef.data[BACKFILL_KEY], status: BACKFILL_STATUS.STOPPED };
+          if (n === 3) kvsRef.data[stopKey('run-1')] = { at: NOW().toISOString() };
         },
       },
     });
@@ -371,8 +440,83 @@ describe('backfill worker', () => {
     seed(ctx.kvs);
     await drive(ctx);
     assert.equal(ctx.processIssue.calls.length, 3);
-    assert.equal(ctx.kvs.data[BACKFILL_KEY].status, BACKFILL_STATUS.STOPPED);
+    const state = ctx.kvs.data[BACKFILL_KEY];
+    assert.equal(state.status, BACKFILL_STATUS.STOPPED);
+    assert.equal(state.reason, BACKFILL_REASON.STOPPED);
+    assert.equal(state.checked, 3, 'the ticket in progress is counted');
     assert.equal(ctx.queue.pushed.length, 0);
+  });
+
+  test('an event that arrives after Stop saves the run as stopped and checks nothing', async () => {
+    const ctx = setup({ list: tickets(3) });
+    seed(ctx.kvs);
+    ctx.kvs.data[stopKey('run-1')] = { at: NOW().toISOString() };
+    await ctx.worker({ body: { runId: 'run-1', step: 1 } });
+    assert.equal(ctx.processIssue.calls.length, 0);
+    assert.equal(ctx.kvs.data[BACKFILL_KEY].status, BACKFILL_STATUS.STOPPED);
+  });
+
+  test('the worker never writes the stop key', async () => {
+    const ctx = setup({ list: tickets(5), processOptions: { tick: 50000 } });
+    const writes = [];
+    const set = ctx.kvs.set;
+    ctx.kvs.set = async (key, value) => {
+      writes.push(key);
+      return set(key, value);
+    };
+    seed(ctx.kvs);
+    ctx.kvs.data[stopKey('run-1')] = { at: 'x' };
+    await ctx.worker({ body: { runId: 'run-1', step: 1 } });
+    delete ctx.kvs.data[stopKey('run-1')];
+    seed(ctx.kvs, { runId: 'run-2' });
+    await drive(ctx, { body: { runId: 'run-2', step: 1 } });
+    assert.ok(writes.length > 0);
+    assert.deepEqual([...new Set(writes)], [BACKFILL_KEY]);
+  });
+
+  test('resolved tickets: left out of the search, and one resolved during the run is re-read and skipped', async () => {
+    const list = [{ id: '1' }, { id: '2', resolved: true }, { id: '3', resolvedLater: true }, { id: '4' }];
+    const ctx = setup({ list, processOptions: { flag: ['3'] } });
+    seed(ctx.kvs);
+    await drive(ctx);
+    assert.ok(ctx.jira.searches[0].jql.includes('resolution = Unresolved'));
+    assert.deepEqual(ctx.processIssue.calls.map((c) => c.issueId), ['1', '4']);
+    // Read again as the app just before checking each unchecked ticket.
+    assert.deepEqual(ctx.jira.issueReads, ['1', '3', '4']);
+    const state = ctx.kvs.data[BACKFILL_KEY];
+    assert.deepEqual([state.checked, state.resolved, state.skipped, state.escalated], [2, 1, 0, 0]);
+    assert.equal(publicRunState(state, NOW()).resolved, 1);
+  });
+
+  test('a ticket resolved while the run is going (after the search page was read) is not changed', async () => {
+    let jiraRef;
+    const ctx = setup({
+      list: tickets(4),
+      processOptions: {
+        onCall: async (n) => {
+          // While ticket 1 is checked, an agent resolves ticket 3.
+          if (n === 1) jiraRef.resolved.add('10003');
+        },
+      },
+    });
+    jiraRef = ctx.jira;
+    seed(ctx.kvs);
+    await drive(ctx);
+    assert.deepEqual(ctx.processIssue.calls.map((c) => c.issueId), ['10001', '10002', '10004']);
+    assert.equal(ctx.kvs.data[BACKFILL_KEY].resolved, 1);
+  });
+
+  test('re-reading the resolution: an outage retries the step, a lasting error counts the ticket as failed', async () => {
+    let ctx = setup({ list: tickets(2), issueStatus: 503 });
+    seed(ctx.kvs);
+    const result = await ctx.worker({ body: { runId: 'run-1', step: 1 } });
+    assert.equal(result._retry, true);
+    assert.equal(ctx.processIssue.calls.length, 0);
+    ctx = setup({ list: tickets(2), issueStatus: 404 });
+    seed(ctx.kvs);
+    await drive(ctx);
+    assert.equal(ctx.processIssue.calls.length, 0);
+    assert.equal(ctx.kvs.data[BACKFILL_KEY].failed, 2);
   });
 
   test('a rate limit asks Forge to retry the step, and the retry checks the ticket', async () => {
@@ -497,12 +641,13 @@ const adminJira = ({ admin = true, project = { key: 'SUP', projectTypeKey: 'serv
   return { requestJira, calls };
 };
 
-const resolversWith = ({ jira = adminJira(), kvs = fakeKvs(), queue = fakeQueue(), settings = DEFAULT_SETTINGS, llmClient, env = {} } = {}) => ({
+const resolversWith = ({ jira = adminJira(), kvs = fakeKvs(), queue = fakeQueue(), settings = DEFAULT_SETTINGS, llmClient, env = {}, appRequestJira } = {}) => ({
   jira,
   kvs,
   queue,
   resolvers: createGetStartedResolvers({
     requestJira: jira.requestJira,
+    ...(appRequestJira ? { appRequestJira } : {}),
     kvs,
     queue: () => queue,
     loadSettings: async () => settings,
@@ -527,7 +672,7 @@ describe('Get started resolvers: admins only', () => {
       kvsUsed = true;
     };
     const ctx = resolversWith({ jira: adminJira({ admin: false }), kvs });
-    for (const name of ['getGetStarted', 'getBackfill', 'startBackfill', 'stopBackfill', 'resumeBackfill']) {
+    for (const name of ['getGetStarted', 'getBackfill', 'previewBackfill', 'startBackfill', 'stopBackfill', 'resumeBackfill']) {
       const result = await ctx.resolvers[name](req({ projectKey: 'SUP' }));
       assert.deepEqual(result, { ok: false, error: { code: GET_STARTED_ERROR.NOT_ADMIN } }, name);
     }
@@ -591,6 +736,91 @@ describe('startBackfill, stopBackfill, resumeBackfill', () => {
     assert.equal((await ctx.resolvers.startBackfill(req({ projectKey: 'SUP' }))).ok, true);
   });
 
+  test('the estimate counts unresolved tickets only, with the same clause as the run', async () => {
+    const jira = adminJira();
+    const ctx = resolversWith({ jira });
+    await ctx.resolvers.startBackfill(req({ projectKey: 'SUP' }));
+    const counts = jira.calls.filter((c) => c.path === COUNT_PATH).map((c) => JSON.parse(c.init.body).jql);
+    assert.equal(counts.length, 2);
+    for (const jql of counts) assert.ok(jql.startsWith('project = "SUP" AND resolution = Unresolved AND created >= '), jql);
+    assert.ok(ctx.kvs.data[BACKFILL_KEY].jql.includes('resolution = Unresolved'));
+    let seen = [];
+    await estimateUnchecked(async (path, init) => {
+      seen.push(JSON.parse(init.body).jql);
+      return response(200, { count: 1 });
+    }, 'SUP', new Date('2026-10-02T09:05:00.000Z'), 'Europe/London');
+    assert.equal(seen[0], 'project = "SUP" AND resolution = Unresolved AND created >= "2026/10/02 10:05"');
+  });
+
+  test('start reads the app user\'s time zone as the app and writes the JQL date in it', async () => {
+    const appCalls = [];
+    const appRequestJira = async (path) => {
+      appCalls.push(path);
+      return response(200, { accountId: 'app', timeZone: 'America/New_York' });
+    };
+    const ctx = resolversWith({ appRequestJira });
+    await ctx.resolvers.startBackfill(req({ projectKey: 'SUP' }));
+    assert.deepEqual(appCalls, [MYSELF_PATH]);
+    const state = ctx.kvs.data[BACKFILL_KEY];
+    assert.equal(state.timeZone, 'America/New_York');
+    assert.equal(state.since, '2026-10-02T09:00:00.000Z');
+    assert.ok(state.jql.includes('created >= "2026/10/02 05:00"'), state.jql);
+    // Without it (here /myself fails): UTC, 29 days back.
+    const fallback = resolversWith({ appRequestJira: async () => response(500, {}) });
+    await fallback.resolvers.startBackfill(req({ projectKey: 'SUP' }));
+    assert.equal(fallback.kvs.data[BACKFILL_KEY].timeZone, null);
+    assert.ok(fallback.kvs.data[BACKFILL_KEY].jql.includes('created >= "2026/10/03 09:00"'));
+  });
+
+  test('previewBackfill is read only and gives what the confirmation needs', async () => {
+    const kvs = fakeKvs();
+    const writes = [];
+    const set = kvs.set;
+    kvs.set = async (key, value) => {
+      writes.push(key);
+      return set(key, value);
+    };
+    const ctx = resolversWith({
+      kvs,
+      jira: adminJira({ project: { key: 'SUP', name: 'Support', projectTypeKey: 'service_desk' } }),
+      appRequestJira: async () => response(200, { timeZone: 'Europe/London' }),
+    });
+    const result = await ctx.resolvers.previewBackfill(req({ projectKey: 'sup' }));
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.preview, {
+      projectKey: 'SUP',
+      projectName: 'Support',
+      estimate: 12,
+      atMost: 12,
+      cap: BACKFILL_CAP,
+      days: 30,
+      raisePriority: true,
+      targetPriority: 'High',
+      addNote: true,
+      aiCheck: true,
+    });
+    assert.deepEqual(writes, [], 'nothing is written');
+    assert.equal(ctx.queue.pushed.length, 0, 'nothing is queued');
+    // The AI check as the page will run it: off by setting or by variable.
+    let off = resolversWith({ settings: { ...DEFAULT_SETTINGS, aiCheck: false } });
+    assert.equal((await off.resolvers.previewBackfill(req({ projectKey: 'SUP' }))).preview.aiCheck, false);
+    off = resolversWith({ env: { CARESIGNAL_LLM: 'off' } });
+    assert.equal((await off.resolvers.previewBackfill(req({ projectKey: 'SUP' }))).preview.aiCheck, false);
+    // At most the cap, and 29 days when the zone is unknown.
+    const many = resolversWith({ jira: adminJira({ countStatus: 500 }) });
+    const p = (await many.resolvers.previewBackfill(req({ projectKey: 'SUP' }))).preview;
+    assert.deepEqual([p.estimate, p.atMost, p.days], [null, BACKFILL_CAP, 29]);
+    // The same checks as start.
+    assert.equal((await ctx.resolvers.previewBackfill(req({ projectKey: 'NOPE' }))).error.code, GET_STARTED_ERROR.PROJECT_NOT_FOUND);
+    const busyKvs = fakeKvs();
+    seed(busyKvs, { updatedAt: NOW().toISOString() });
+    const busy = resolversWith({ kvs: busyKvs });
+    assert.equal((await busy.resolvers.previewBackfill(req({ projectKey: 'SUP' }))).error.code, GET_STARTED_ERROR.ALREADY_RUNNING);
+    // Admins only.
+    const no = resolversWith({ jira: adminJira({ admin: false }) });
+    assert.equal((await no.resolvers.previewBackfill(req({ projectKey: 'SUP' }))).error.code, GET_STARTED_ERROR.NOT_ADMIN);
+  });
+
   test('an estimate that cannot be counted is left out', async () => {
     const ctx = resolversWith({ jira: adminJira({ countStatus: 500 }) });
     await ctx.resolvers.startBackfill(req({ projectKey: 'SUP' }));
@@ -605,19 +835,125 @@ describe('startBackfill, stopBackfill, resumeBackfill', () => {
     assert.equal(ctx.kvs.data[BACKFILL_KEY].status, BACKFILL_STATUS.FAILED);
   });
 
-  test('stop, then resume on a new step', async () => {
+  test('stop writes only the stop key; the page shows stopping until the worker saves it; resume gets a new run id and step', async () => {
     const kvs = fakeKvs();
-    seed(kvs, { step: 4, cursor: 't25' });
+    seed(kvs, { step: 4, cursor: 't25', checked: 6 });
+    const before = structuredClone(kvs.data[BACKFILL_KEY]);
     const ctx = resolversWith({ kvs });
     assert.equal((await ctx.resolvers.resumeBackfill(req())).error.code, GET_STARTED_ERROR.NOTHING_TO_RESUME);
-    const stopped = await ctx.resolvers.stopBackfill(req());
-    assert.equal(stopped.backfill.status, 'stopped');
+    const stopping = await ctx.resolvers.stopBackfill(req());
+    assert.equal(stopping.ok, true);
+    assert.equal(stopping.backfill.status, 'stopping');
+    assert.deepEqual(kvs.data[BACKFILL_KEY], before, 'Stop never writes the run state');
+    assert.ok(kvs.data[stopKey('run-1')]);
+    assert.equal((await ctx.resolvers.getBackfill(req())).backfill.status, 'stopping');
+    assert.equal(backfillDisplay((await ctx.resolvers.getBackfill(req())).backfill).canResume, false);
+    // Not resumable until the worker has saved the run as stopped.
+    assert.equal((await ctx.resolvers.resumeBackfill(req())).error.code, GET_STARTED_ERROR.NOTHING_TO_RESUME);
+
+    // The worker's next event sees the stop key and saves the run as stopped.
+    const worker = setup({ list: tickets(3), kvs });
+    await worker.worker({ body: { runId: 'run-1', step: 4 } });
+    assert.equal(worker.processIssue.calls.length, 0);
+    assert.equal((await ctx.resolvers.getBackfill(req())).backfill.status, 'stopped');
     assert.equal((await ctx.resolvers.stopBackfill(req())).error.code, GET_STARTED_ERROR.NOTHING_TO_STOP);
+
     const resumed = await ctx.resolvers.resumeBackfill(req());
     assert.equal(resumed.ok, true);
-    assert.equal(kvs.data[BACKFILL_KEY].step, 5);
-    assert.equal(kvs.data[BACKFILL_KEY].cursor, 't25', 'carries on from its place');
-    assert.deepEqual(ctx.queue.pushed[0].body, { runId: 'run-1', step: 5 });
+    assert.equal(resumed.backfill.status, 'running');
+    const state = kvs.data[BACKFILL_KEY];
+    assert.equal(state.runId, 'run-new', 'a new run id, so the old stop key no longer applies');
+    assert.equal(state.step, 5);
+    assert.equal(state.cursor, 't25', 'carries on from its place');
+    assert.equal(state.checked, 6);
+    assert.deepEqual(ctx.queue.pushed[0].body, { runId: 'run-new', step: 5 });
+    // An old event for the stopped run does nothing.
+    await worker.worker({ body: { runId: 'run-1', step: 4 } });
+    assert.equal(worker.processIssue.calls.length, 0);
+  });
+
+  // PR #63 review, item 3: Stop lands between the worker's read of the
+  // state and its write. Before the fix the worker wrote `running` back and
+  // carried on to the cap.
+  for (const point of ['after the worker reads the state', 'just before the worker writes the state']) {
+    test(`Stop interleaved with a worker save (${point}) is never undone`, async () => {
+      const kvs = fakeKvs();
+      const ctx = resolversWith({ kvs });
+      const worker = setup({ list: tickets(10), kvs });
+      seed(kvs);
+      let saves = 0;
+      let stopResult = null;
+      let inStop = false;
+      const stopNow = async () => {
+        inStop = true;
+        stopResult = await ctx.resolvers.stopBackfill(req());
+        inStop = false;
+      };
+      const get = kvs.get;
+      const set = kvs.set;
+      if (point.startsWith('after')) {
+        // The worker reads the state twice per ticket (event start, then each
+        // save). Stop right after the read in the save for ticket 2.
+        kvs.get = async (key) => {
+          const value = await get(key);
+          if (!inStop && key === BACKFILL_KEY && worker.processIssue.calls.length === 2 && !stopResult) await stopNow();
+          return value;
+        };
+      } else {
+        kvs.set = async (key, value) => {
+          if (!inStop && key === BACKFILL_KEY && value.status === BACKFILL_STATUS.RUNNING) {
+            saves += 1;
+            if (saves === 2) await stopNow();
+          }
+          return set(key, value);
+        };
+      }
+      await drive(worker);
+      assert.equal(stopResult.ok, true);
+      assert.equal(stopResult.backfill.status, 'stopping');
+      const state = kvs.data[BACKFILL_KEY];
+      assert.equal(state.status, BACKFILL_STATUS.STOPPED, 'the worker save did not put the run back to running');
+      assert.equal(worker.processIssue.calls.length, 2, 'no ticket after the save that raced with Stop');
+      assert.equal(state.checked, 2, 'the worker\'s counts survive');
+      assert.equal(worker.queue.pushed.length, 0);
+      assert.equal((await ctx.resolvers.getBackfill(req())).backfill.status, 'stopped');
+    });
+  }
+
+  test('Stop interleaved with the step\'s last save: the run is stopped at once and no next step is queued', async () => {
+    const kvs = fakeKvs();
+    const ctx = resolversWith({ kvs });
+    // 70 s per ticket: two tickets, then the step's time is up and the
+    // worker saves the next step number (its last save) and queues it.
+    const worker = setup({ list: tickets(10), kvs, processOptions: { tick: 70000 } });
+    seed(kvs);
+    let runningWrites = 0;
+    const set = kvs.set;
+    kvs.set = async (key, value) => {
+      if (key === BACKFILL_KEY && value.status === BACKFILL_STATUS.RUNNING) {
+        runningWrites += 1;
+        // Stop lands after the worker read the state and the stop key, just
+        // before it writes { step: 2, status: running }.
+        if (runningWrites === 3) await ctx.resolvers.stopBackfill(req());
+      }
+      return set(key, value);
+    };
+    await worker.worker({ body: { runId: 'run-1', step: 1 } });
+    assert.equal(runningWrites, 3);
+    assert.equal(worker.processIssue.calls.length, 2);
+    assert.equal(kvs.data[BACKFILL_KEY].status, BACKFILL_STATUS.STOPPED, 'not left running');
+    assert.equal(kvs.data[BACKFILL_KEY].checked, 2);
+    assert.equal(worker.queue.pushed.length, 0, 'no next step queued after Stop');
+  });
+
+  test('a stalled run that was asked to stop can be resumed', async () => {
+    const kvs = fakeKvs();
+    seed(kvs, { updatedAt: new Date(NOW().getTime() - BACKFILL_STALE_MS - 1000).toISOString() });
+    kvs.data[stopKey('run-1')] = { at: 'x' };
+    const ctx = resolversWith({ kvs });
+    const view = (await ctx.resolvers.getBackfill(req())).backfill;
+    assert.equal(backfillDisplay(view).canResume, true);
+    assert.equal((await ctx.resolvers.resumeBackfill(req())).ok, true);
   });
 
   test('getBackfill returns the public state only', async () => {
@@ -738,6 +1074,77 @@ describe('Get started page wording', () => {
     assert.equal(backfillDisplay(null).canStart, true);
     assert.equal(backfillTarget({ cap: 100, estimate: null }), 100);
     assert.equal(backfillTarget({ cap: 100, estimate: 500 }), 100);
+  });
+
+  test('the index check passes with "Jira knows the CareSignal search fields", and claims no more', () => {
+    const row = healthRows({ index: { status: HEALTH.PASS, count: 40 } })[1];
+    assert.ok(row.detail.startsWith('Jira knows the CareSignal search fields'), row.detail);
+    assert.equal(/indexed|can search/i.test(row.detail), false);
+    assert.equal(healthRows({ index: { status: HEALTH.PASS } })[1].detail, 'Jira knows the CareSignal search fields.');
+  });
+
+  test('resolved tickets: the intro says they are skipped, and the page shows how many', () => {
+    assert.ok(BACKFILL_INTRO.includes('unresolved'));
+    assert.ok(BACKFILL_INTRO.includes('Resolved tickets are skipped'));
+    const base = publicRunState(newRunState({ runId: 'r', projectKey: 'SUP', now: NOW() }), NOW());
+    const d = backfillDisplay({ ...base, status: 'done', reason: 'finished', checked: 3, resolved: 2 });
+    assert.ok(d.lines[0].includes('2 skipped because they were resolved'), d.lines[0]);
+    assert.equal(backfillDisplay({ ...base, checked: 3 }).lines[0].includes('resolved'), false);
+  });
+
+  test('stopping: no Start, Stop or Resume until the worker has stopped', () => {
+    const base = publicRunState(newRunState({ runId: 'r', projectKey: 'SUP', now: NOW() }), NOW(), { stopRequested: true });
+    assert.equal(base.status, 'stopping');
+    const d = backfillDisplay(base);
+    assert.deepEqual([d.canStart, d.canStop, d.canResume], [false, false, false]);
+    assert.ok(d.title.includes('Stopping'));
+    // Stop only matters for a running run.
+    assert.equal(publicRunState({ ...newRunState({ runId: 'r', projectKey: 'SUP', now: NOW() }), status: 'done' }, NOW(), { stopRequested: true }).status, 'done');
+  });
+
+  test('the confirmation states the project, at most N, the window, the actions and the AI check', () => {
+    const preview = {
+      projectKey: 'SUP',
+      projectName: 'Support',
+      estimate: 12,
+      atMost: 12,
+      cap: 100,
+      days: 30,
+      raisePriority: true,
+      targetPriority: 'High',
+      addNote: true,
+      aiCheck: true,
+    };
+    const lines = confirmLines(preview);
+    const text = lines.join('\n');
+    assert.ok(text.includes('Project: Support (SUP).'));
+    assert.ok(text.includes('at most 12 tickets'));
+    assert.ok(text.includes('unresolved tickets created in the last 30 days'));
+    assert.ok(text.includes('priority raised to High and get an internal note'));
+    assert.ok(text.includes('AI check'));
+    // Each action only when its setting is on.
+    let t = confirmLines({ ...preview, raisePriority: false, aiCheck: false }).join('\n');
+    assert.ok(t.includes('internal note'));
+    assert.equal(t.includes('priority raised'), false);
+    assert.equal(t.includes('AI check'), false);
+    t = confirmLines({ ...preview, addNote: false }).join('\n');
+    assert.ok(t.includes('priority raised to High.'));
+    assert.equal(t.includes('internal note'), false);
+    t = confirmLines({ ...preview, addNote: false, raisePriority: false }).join('\n');
+    assert.ok(t.includes('turned off'));
+    // min(estimate, 100), and the cap when Jira could not count.
+    assert.ok(confirmLines({ ...preview, estimate: 500, atMost: 100 }).join('\n').includes('at most 100 tickets'));
+    assert.ok(confirmLines({ ...preview, estimate: null, atMost: 100 }).join('\n').includes('at most 100 tickets (Jira could not count them'));
+    assert.ok(confirmLines({ ...preview, estimate: 1, atMost: 1 }).join('\n').includes('at most 1 ticket.'));
+  });
+
+  test('the page asks for confirmation before it starts a run', () => {
+    const jsx = readFileSync(new URL('../src/frontend/GetStarted.jsx', import.meta.url), 'utf8');
+    // The primary button only previews; only the modal's button starts.
+    assert.ok(jsx.includes("call('previewBackfill'"));
+    assert.equal((jsx.match(/'startBackfill'/g) || []).length, 1);
+    assert.ok(/confirmStart[\s\S]*act\('startBackfill'/.test(jsx));
+    assert.ok(jsx.includes('<Modal ') && jsx.includes('{CONFIRM_START_TEXT}'));
   });
 
   test('project options and error text', () => {

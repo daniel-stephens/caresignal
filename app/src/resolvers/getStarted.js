@@ -1,11 +1,13 @@
 // Backend for the "Get started" section of the CareSignal settings page
 // (jira:adminPage, issue #56; see ../frontend/admin.jsx).
 //
-// Five resolvers, all for Jira admins only (the same ADMINISTER check as
+// Six resolvers, all for Jira admins only (the same ADMINISTER check as
 // the settings resolvers, ./settings.js, made as the signed-in user):
 //   getGetStarted   health checks, the service projects for the project
 //                   picker, and the state of "Check recent tickets";
 //   getBackfill     only that state, for polling while a run is going;
+//   previewBackfill read only: what a run would do, for the confirmation
+//                   the page shows before it starts (PR #63 review, item 2);
 //   startBackfill   start "Check recent tickets" for one project;
 //   stopBackfill    stop a run (the worker stops after its current ticket);
 //   resumeBackfill  carry on with a stopped, failed or stalled run.
@@ -15,9 +17,11 @@
 //   - Forge LLM: `list()` from @forge/llm (the active models; no prompt is
 //     sent, so no ticket text and no token cost). "Off" when an admin turned
 //     the AI check off, or the CARESIGNAL_LLM variable did.
-//   - Search index: a JQL search with the `caresignalFlagged` alias. Jira
-//     answers 400 for an alias it does not know, so 200 means the
-//     `caresignal` property is indexed. Gives the number of checked tickets.
+//   - Search fields: a JQL count with the `caresignalFlagged` alias. Jira
+//     answers 400 for an alias it does not know, so 200 means Jira knows
+//     the CareSignal search fields. It does not prove that every older
+//     property is indexed, so the page claims no more than that. Gives the
+//     number of checked tickets Jira finds.
 //   - Last checked: the newest ticket CareSignal has checked, and when
 //     (its `detectedAt`). Only the time is returned.
 // The Jira calls run as the signed-in admin (`asUser()`, read:jira-work), so
@@ -38,10 +42,20 @@ import { SEARCH_PATH, jqlString } from './history.js';
 import { COUNT_PATH, countFrom } from './dashboard.js';
 import { cleanProjectKey } from '../shared/dashboard.js';
 import { errorSummary, PROPERTY_KEY } from '../processing/processIssue.js';
-import { settingsOf, DEFAULT_SETTINGS, FALLBACK_SETTINGS } from '../shared/settings.js';
+import { settingsOf, effectiveLlm, DEFAULT_SETTINGS, FALLBACK_SETTINGS } from '../shared/settings.js';
 import { llmEnabled } from '../trigger.js';
-import { CHECKED_JQL, PRIORITY_CARE_JQL, HEALTH, BACKFILL_STATUS, BACKFILL_REASON } from '../shared/getStarted.js';
-import { BACKFILL_KEY, newRunState, publicRunState, isStale, stepEvent, windowStart, jqlDate } from '../backfill/run.js';
+import { CHECKED_JQL, PRIORITY_CARE_JQL, HEALTH, BACKFILL_STATUS, BACKFILL_REASON, BACKFILL_CAP, BACKFILL_DAYS } from '../shared/getStarted.js';
+import {
+  BACKFILL_KEY,
+  newRunState,
+  publicRunState,
+  isStale,
+  stepEvent,
+  windowStart,
+  backfillScope,
+  readTimeZone,
+  stopKey,
+} from '../backfill/run.js';
 
 const GET_JSON = { method: 'GET', headers: { Accept: 'application/json' } };
 const POST_JSON = (body) => ({
@@ -174,7 +188,10 @@ const coded = (code) => Object.assign(new Error(code), { getStartedCode: code })
  *
  * @param {object} deps
  * @param {Function} deps.requestJira   (path, init) => Response, as the USER.
- * @param {object} deps.kvs             get/set like @forge/kvs.
+ * @param {Function} [deps.appRequestJira]  The same, AS THE APP: only to read
+ *        the app user's time zone (/rest/api/3/myself), which the worker's
+ *        JQL dates are read in.
+ * @param {object} deps.kvs            get/set like @forge/kvs.
  * @param {Function} deps.queue         () => { push(events) }, the backfill queue.
  * @param {Function} deps.loadSettings  The CareSignal settings.
  * @param {Function} [deps.loadLlmClient]  () => @forge/llm (lazy).
@@ -185,6 +202,7 @@ const coded = (code) => Object.assign(new Error(code), { getStartedCode: code })
  */
 export const createGetStartedResolvers = ({
   requestJira,
+  appRequestJira = null,
   kvs,
   queue,
   loadSettings = async () => DEFAULT_SETTINGS,
@@ -222,6 +240,21 @@ export const createGetStartedResolvers = ({
     }
   };
 
+  // Was Stop pressed for this run? Only stopBackfill writes the stop key.
+  const readStop = async (state) => {
+    if (!state || typeof state.runId !== 'string') return false;
+    try {
+      return Boolean(await kvs.get(stopKey(state.runId)));
+    } catch {
+      logger.error('CareSignal get started: reading the stop request failed');
+      throw coded(GET_STARTED_ERROR.UNAVAILABLE);
+    }
+  };
+
+  // What the page sees of a run: a running run whose stop key is there
+  // shows as stopping until the worker saves it as stopped.
+  const view = async (state, at) => publicRunState(state, at, { stopRequested: await readStop(state) });
+
   const push = async (runId, step) => {
     try {
       await queue().push(stepEvent(runId, step));
@@ -239,44 +272,23 @@ export const createGetStartedResolvers = ({
     return { ok: false, error: { code: GET_STARTED_ERROR.QUEUE }, backfill: publicRunState(failed, now()) };
   };
 
-  const getGetStarted = adminOnly('getGetStarted', async () => {
-    let settings;
+  const settingsOrFallback = async () => {
     try {
-      settings = await loadSettings();
+      return await loadSettings();
     } catch {
-      settings = FALLBACK_SETTINGS;
+      return FALLBACK_SETTINGS;
     }
-    const [llm, index, lastChecked, projects, state] = await Promise.all([
-      checkLlm({ env, settings, loadClient: loadLlmClient }),
-      checkIndex(requestJira),
-      checkLastChecked(requestJira),
-      readServiceProjects(requestJira),
-      readState().catch(() => undefined),
-    ]);
-    return {
-      ok: true,
-      health: { llm, index, lastChecked },
-      projects,
-      // undefined: the state could not be read (the page says so).
-      backfill: state === undefined ? undefined : publicRunState(state, now()),
-      backfillUnavailable: state === undefined,
-      queueJql: PRIORITY_CARE_JQL,
-    };
-  });
+  };
 
-  // Just the run's progress, for the page to poll while a run is going
-  // (no health checks, so polling costs one KVS read and one admin check).
-  const getBackfill = adminOnly('getBackfill', async () => {
-    const state = await readState();
-    return { ok: true, backfill: publicRunState(state, now()) };
-  });
+  // The app user's time zone (the worker searches as the app), or null:
+  // then the window is 29 days in UTC (see windowStart).
+  const appTimeZone = () => (appRequestJira ? readTimeZone(appRequestJira, { rethrow: isConsentError }) : Promise.resolve(null));
 
-  /** Payload: { projectKey }. */
-  const startBackfill = adminOnly('startBackfill', async (req) => {
+  // As the admin: the project must exist, be visible and be a service
+  // project. Resolves to { projectKey, projectName }.
+  const readProject = async (req) => {
     const projectKey = cleanProjectKey(req && req.payload && req.payload.projectKey);
     if (!projectKey) throw coded(GET_STARTED_ERROR.BAD_PROJECT);
-
-    // As the admin: the project must exist, be visible and be a service project.
     const response = await requestJira(projectPath(projectKey), GET_JSON);
     if (!response || !response.ok) {
       if (response && (response.status === 404 || response.status === 403)) throw coded(GET_STARTED_ERROR.PROJECT_NOT_FOUND);
@@ -284,67 +296,166 @@ export const createGetStartedResolvers = ({
     }
     const project = (await response.json().catch(() => null)) || {};
     if (project.projectTypeKey !== 'service_desk') throw coded(GET_STARTED_ERROR.NOT_SERVICE_DESK);
+    return { projectKey, projectName: typeof project.name === 'string' && project.name ? project.name : projectKey };
+  };
+
+  // A run that is going (or stopping) and has reported recently.
+  const isBusy = (state, at) => Boolean(state) && state.status === BACKFILL_STATUS.RUNNING && !isStale(state, at);
+
+  // The window and the estimate for a run that starts at `at`. The estimate
+  // runs as the admin, so its JQL date is in the admin's own time zone.
+  const plan = async (projectKey, at) => {
+    const [appZone, userZone] = await Promise.all([appTimeZone(), readTimeZone(requestJira, { rethrow: isConsentError })]);
+    const since = windowStart(at, appZone);
+    const estimate = await estimateUnchecked(requestJira, projectKey, since, userZone);
+    return { appZone, since, estimate };
+  };
+
+  const getGetStarted = adminOnly('getGetStarted', async () => {
+    const settings = await settingsOrFallback();
+    const at = now();
+    const [llm, index, lastChecked, projects, backfill] = await Promise.all([
+      checkLlm({ env, settings, loadClient: loadLlmClient }),
+      checkIndex(requestJira),
+      checkLastChecked(requestJira),
+      readServiceProjects(requestJira),
+      readState()
+        .then((state) => view(state, at))
+        .catch(() => undefined),
+    ]);
+    return {
+      ok: true,
+      health: { llm, index, lastChecked },
+      projects,
+      // undefined: the state could not be read (the page says so).
+      backfill,
+      backfillUnavailable: backfill === undefined,
+      queueJql: PRIORITY_CARE_JQL,
+    };
+  });
+
+  // Just the run's progress, for the page to poll while a run is going
+  // (no health checks, so polling costs a few KVS reads and one admin check).
+  const getBackfill = adminOnly('getBackfill', async () => {
+    const state = await readState();
+    return { ok: true, backfill: await view(state, now()) };
+  });
+
+  /**
+   * Payload: { projectKey }. Read only: what a run would do, for the page's
+   * confirmation before it starts (PR #63 review, item 2). The estimate is
+   * computed here, before anything is changed.
+   */
+  const previewBackfill = adminOnly('previewBackfill', async (req) => {
+    const { projectKey, projectName } = await readProject(req);
+    const current = await readState();
+    const at = now();
+    if (isBusy(current, at)) {
+      return { ok: false, error: { code: GET_STARTED_ERROR.ALREADY_RUNNING }, backfill: await view(current, at) };
+    }
+    const [settings, { since, estimate }] = await Promise.all([settingsOrFallback(), plan(projectKey, at)]);
+    const s = settingsOf(settings);
+    const days = Math.round((at.getTime() - since.getTime()) / (24 * 60 * 60 * 1000));
+    return {
+      ok: true,
+      preview: {
+        projectKey,
+        projectName,
+        estimate,
+        atMost: estimate === null ? BACKFILL_CAP : Math.min(estimate, BACKFILL_CAP),
+        cap: BACKFILL_CAP,
+        days: days || BACKFILL_DAYS,
+        raisePriority: s.raisePriority === true,
+        targetPriority: s.targetPriority && typeof s.targetPriority.name === 'string' ? s.targetPriority.name : null,
+        addNote: s.addNote === true,
+        aiCheck: effectiveLlm(llmEnabled(env), s),
+      },
+    };
+  });
+
+  /** Payload: { projectKey }. */
+  const startBackfill = adminOnly('startBackfill', async (req) => {
+    const { projectKey } = await readProject(req);
 
     const current = await readState();
     const at = now();
-    if (current && current.status === BACKFILL_STATUS.RUNNING && !isStale(current, at)) {
-      return { ok: false, error: { code: GET_STARTED_ERROR.ALREADY_RUNNING }, backfill: publicRunState(current, at) };
+    if (isBusy(current, at)) {
+      return { ok: false, error: { code: GET_STARTED_ERROR.ALREADY_RUNNING }, backfill: await view(current, at) };
     }
 
     // How many tickets in the window have no result yet (Jira's
     // approximate counts, as the admin). Only for the progress bar; a
     // failed count leaves it out.
-    const estimate = await estimateUnchecked(requestJira, projectKey, windowStart(at));
+    const { appZone, estimate } = await plan(projectKey, at);
 
-    const state = newRunState({ runId: newRunId(), projectKey, accountId: req.context.accountId, now: at, estimate });
+    const state = newRunState({ runId: newRunId(), projectKey, accountId: req.context.accountId, now: at, estimate, timeZone: appZone });
     await kvs.set(BACKFILL_KEY, state);
     if (!(await push(state.runId, state.step))) return markQueueFailed(state);
     logger.log('CareSignal get started: backfill started');
     return { ok: true, backfill: publicRunState(state, at) };
   });
 
+  // Stop writes ONLY the run's stop key, never the run's state: the worker
+  // is the only writer of a running run's state, so Stop cannot be undone
+  // by a worker save, and the worker's counts are never overwritten (PR #63
+  // review, item 3). The worker reads the key before every ticket and saves
+  // the run as stopped; until then the page shows "stopping".
   const stopBackfill = adminOnly('stopBackfill', async () => {
     const current = await readState();
     const at = now();
-    if (!current || current.status !== BACKFILL_STATUS.RUNNING) {
-      return { ok: false, error: { code: GET_STARTED_ERROR.NOTHING_TO_STOP }, backfill: publicRunState(current, at) };
+    if (!current || current.status !== BACKFILL_STATUS.RUNNING || typeof current.runId !== 'string') {
+      return { ok: false, error: { code: GET_STARTED_ERROR.NOTHING_TO_STOP }, backfill: await view(current, at) };
     }
-    // The worker reads the state before every ticket and after every
-    // ticket, so it stops after the ticket it is on.
-    const stopped = { ...current, status: BACKFILL_STATUS.STOPPED, reason: BACKFILL_REASON.STOPPED, updatedAt: at.toISOString() };
-    await kvs.set(BACKFILL_KEY, stopped);
-    return { ok: true, backfill: publicRunState(stopped, at) };
+    if (!(await readStop(current))) {
+      await kvs.set(stopKey(current.runId), { at: at.toISOString() });
+    }
+    return { ok: true, backfill: publicRunState(current, at, { stopRequested: true }) };
   });
 
   const resumeBackfill = adminOnly('resumeBackfill', async () => {
     const current = await readState();
     const at = now();
+    // A run that is still stopping (the worker has not saved it as stopped)
+    // is not resumable yet, unless it has stalled.
     const resumable =
       current &&
       typeof current.runId === 'string' &&
       (current.status === BACKFILL_STATUS.STOPPED || current.status === BACKFILL_STATUS.FAILED || isStale(current, at));
     if (!resumable) {
-      return { ok: false, error: { code: GET_STARTED_ERROR.NOTHING_TO_RESUME }, backfill: publicRunState(current, at) };
+      return { ok: false, error: { code: GET_STARTED_ERROR.NOTHING_TO_RESUME }, backfill: await view(current, at) };
     }
-    // A new step number: any event still on its way for the old step is
-    // ignored by the worker, so two steps never run side by side.
+    // A new run id and step: the old run's stop key no longer applies, and
+    // any event still on its way for the old run is ignored by the worker,
+    // so two steps never run side by side. The place (cursor, counts) is
+    // kept.
     const step = (Number.isInteger(current.step) ? current.step : 0) + 1;
-    const resumed = { ...current, status: BACKFILL_STATUS.RUNNING, reason: null, step, finishedAt: null, updatedAt: at.toISOString() };
+    const resumed = {
+      ...current,
+      runId: newRunId(),
+      status: BACKFILL_STATUS.RUNNING,
+      reason: null,
+      step,
+      finishedAt: null,
+      updatedAt: at.toISOString(),
+    };
     await kvs.set(BACKFILL_KEY, resumed);
     if (!(await push(resumed.runId, step))) return markQueueFailed(resumed);
     return { ok: true, backfill: publicRunState(resumed, at) };
   });
 
-  return { getGetStarted, getBackfill, startBackfill, stopBackfill, resumeBackfill };
+  return { getGetStarted, getBackfill, previewBackfill, startBackfill, stopBackfill, resumeBackfill };
 };
 
 /**
- * Tickets in the project created since `since` that have no CareSignal
- * result yet: two approximate counts (all, and checked). Null when either
- * count fails. Never throws, except the consent error.
+ * Unresolved tickets in the project created since `since` that have no
+ * CareSignal result yet: two approximate counts (all, and checked), over
+ * the same clause as the run's search (backfillScope). `timeZone` is the
+ * searching user's zone, for the JQL date. Null when either count fails.
+ * Never throws, except the consent error.
  */
-export const estimateUnchecked = async (requestJira, projectKey, since) => {
-  const scope = `project = ${jqlString(projectKey)} AND created >= "${jqlDate(since)}"`;
+export const estimateUnchecked = async (requestJira, projectKey, since, timeZone = null) => {
+  const scope = backfillScope(projectKey, since, timeZone);
+  if (!scope) return null;
   const countOf = async (jql) => {
     try {
       const response = await requestJira(COUNT_PATH, POST_JSON({ jql }));

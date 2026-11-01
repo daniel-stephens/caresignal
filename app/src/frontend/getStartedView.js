@@ -38,12 +38,46 @@ export const CHECK_AGAIN_TEXT = 'Check again';
 
 // 3. Check recent tickets.
 export const BACKFILL_TITLE = '3. Check recent tickets';
-export const BACKFILL_INTRO = `Tickets created before CareSignal was installed have not been checked, so the panel, the gadget and the report start empty. This checks the unchecked tickets created in the last ${BACKFILL_DAYS} days in one service project, oldest first, up to ${BACKFILL_CAP} tickets per run. It uses your settings below, so escalated tickets get the same priority change and internal note as new tickets. Tickets that already have a result, including any an agent confirmed or dismissed, are never checked again.`;
+export const BACKFILL_INTRO = `Tickets created before CareSignal was installed have not been checked, so the panel, the gadget and the report start empty. This checks the unresolved, unchecked tickets created in the last ${BACKFILL_DAYS} days in one service project, oldest first, up to ${BACKFILL_CAP} tickets per run. It uses your settings below, so escalated tickets get the same priority change and internal note as new tickets. Resolved tickets are skipped, even if they are resolved while the run is going. Tickets that already have a result, including any an agent confirmed or dismissed, are never checked again. You confirm before anything starts.`;
 export const PROJECT_LABEL = 'Service project';
 export const PROJECT_KEY_HELP = 'The project key, such as SUP.';
 export const START_TEXT = 'Check recent tickets';
 export const STOP_TEXT = 'Stop';
 export const RESUME_TEXT = 'Resume';
+
+// The confirmation before a run starts (PR #63 review, item 2).
+export const CONFIRM_TITLE = 'Check recent tickets?';
+export const CONFIRM_START_TEXT = 'Confirm and start';
+export const CONFIRM_CANCEL_TEXT = 'Cancel';
+
+/**
+ * The confirmation's lines, from previewBackfill's `preview`: the project,
+ * at most how many tickets, the window, and what each ticket may get.
+ */
+export const confirmLines = (preview) => {
+  const p = preview || {};
+  const project = p.projectName && p.projectName !== p.projectKey ? `${p.projectName} (${p.projectKey})` : p.projectKey || 'the project';
+  const cap = Number.isInteger(p.cap) && p.cap > 0 ? p.cap : BACKFILL_CAP;
+  const atMost = Number.isInteger(p.atMost) && p.atMost >= 0 ? p.atMost : cap;
+  const days = Number.isInteger(p.days) && p.days > 0 ? p.days : BACKFILL_DAYS;
+  const lines = [
+    `Project: ${project}.`,
+    `CareSignal will check at most ${plural(atMost, 'ticket', 'tickets')}${Number.isInteger(p.estimate) ? '' : ` (Jira could not count them, so this is the most one run checks)`}.`,
+    `Only unresolved tickets created in the last ${days} days that CareSignal has not checked yet. Resolved tickets are skipped.`,
+  ];
+  const target = typeof p.targetPriority === 'string' && p.targetPriority ? ` to ${p.targetPriority}` : '';
+  if (p.raisePriority && p.addNote) {
+    lines.push(`Tickets that need priority care may have their priority raised${target} and get an internal note.`);
+  } else if (p.raisePriority) {
+    lines.push(`Tickets that need priority care may have their priority raised${target}.`);
+  } else if (p.addNote) {
+    lines.push('Tickets that need priority care may get an internal note.');
+  } else {
+    lines.push('Priority changes and internal notes are turned off in the settings, so tickets only get a CareSignal result.');
+  }
+  if (p.aiCheck) lines.push('Each ticket also uses the AI check (the Atlassian-hosted Forge LLM).');
+  return lines;
+};
 
 // 4. See the results.
 export const RESULTS_TITLE = '4. See the results';
@@ -111,7 +145,7 @@ const llmRow = (llm = {}) => {
 const indexRow = (index = {}) => {
   if (index.status === HEALTH.PASS) {
     return {
-      detail: `Jira can search CareSignal results${Number.isInteger(index.count) ? ` (about ${plural(index.count, 'ticket', 'tickets')} checked)` : ''}.`,
+      detail: `Jira knows the CareSignal search fields${Number.isInteger(index.count) ? ` (it finds about ${plural(index.count, 'checked ticket', 'checked tickets')})` : ''}.`,
       action: null,
     };
   }
@@ -176,6 +210,7 @@ const countsLine = (run) => {
   const parts = [`${plural(run.checked, 'ticket', 'tickets')} checked`];
   parts.push(`${run.flagged} flagged`, `${run.escalated} escalated`);
   if (run.skipped) parts.push(`${run.skipped} already had a result`);
+  if (run.resolved) parts.push(`${run.resolved} skipped because they were resolved`);
   return `${parts.join(', ')}.`;
 };
 
@@ -200,7 +235,8 @@ export const backfillDisplay = (run, { locale } = {}) => {
   const target = backfillTarget(run);
   const progress = target > 0 ? Math.min(1, run.checked / target) : 1;
 
-  if (run.status === BACKFILL_STATUS.RUNNING && run.stale) {
+  const active = run.status === BACKFILL_STATUS.RUNNING || run.status === BACKFILL_STATUS.STOPPING;
+  if (active && run.stale) {
     return {
       appearance: 'warning',
       title: `The run for ${key} has not reported for a while. Resume it to carry on from where it stopped.`,
@@ -220,6 +256,17 @@ export const backfillDisplay = (run, { locale } = {}) => {
       progress,
       canStart: false,
       canStop: true,
+      canResume: false,
+    };
+  }
+  if (run.status === BACKFILL_STATUS.STOPPING) {
+    return {
+      appearance: 'warning',
+      title: `Stopping checking ${key} after the current ticket.`,
+      lines,
+      progress,
+      canStart: false,
+      canStop: false,
       canResume: false,
     };
   }
