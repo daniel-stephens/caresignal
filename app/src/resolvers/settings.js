@@ -35,6 +35,7 @@ import { readSettings, readAudit, saveSettings as storeSettings } from '../setti
 import { PRESETS, PRESET_KEYS, DEFAULT_TARGET_PRIORITY, cleanPriority } from '../shared/settings.js';
 import { isConsentError } from './panel.js';
 import { errorSummary } from '../processing/processIssue.js';
+import { settingsEvent, noAudit } from '../audit/events.js';
 
 const GET_JSON = { method: 'GET', headers: { Accept: 'application/json' } };
 
@@ -99,8 +100,10 @@ export const presetOptions = () => PRESET_KEYS.map((key) => ({ value: key, label
  * @param {object} [deps.kvs]          The KVS client (the real one by default).
  * @param {object} [deps.logger]
  * @param {Function} [deps.now]        Returns a Date.
+ * @param {Function} [deps.audit]      The audit log writer (issue #55,
+ *        ../audit/log.js); never throws. Logs nothing by default.
  */
-export const createSettingsResolvers = ({ requestJira, kvs, logger = console, now = () => new Date() } = {}) => {
+export const createSettingsResolvers = ({ requestJira, kvs, logger = console, now = () => new Date(), audit = noAudit } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createSettingsResolvers needs requestJira');
   const storeDeps = { ...(kvs ? { kvs } : {}), logger };
 
@@ -176,6 +179,8 @@ export const createSettingsResolvers = ({ requestJira, kvs, logger = console, no
       return { ok: false, error: { code: SETTINGS_ERROR.CONFLICT }, settings: result.settings, revision: result.revision };
     }
     if (!result.ok) return { ok: false, error: { code: SETTINGS_ERROR.INVALID, fields: result.errors } };
+    // The audit log (issue #55): the same entry the settings log got.
+    if (!result.unchanged && Array.isArray(result.audit)) await audit(settingsEvent({ entry: result.audit.at(-1), revision: result.revision }));
     // Only which fields changed is logged, never values.
     logger.log(`CareSignal settings: saved revision ${result.revision}${result.unchanged ? ' (no change)' : ''}`);
     return {

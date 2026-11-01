@@ -47,6 +47,7 @@ import {
   PRIORITIES_UNAVAILABLE_TEXT,
   settingsErrorText,
   presetSelectOptions,
+  retentionOptions,
   priorityOptions,
   formDefaults,
   settingsFromForm,
@@ -160,6 +161,15 @@ const SettingsForm = ({ data, onSaved }) => {
         <Stack space="space.150">
           <Heading size="small">Agent panel</Heading>
           <ToggleField name="showHistory" register={register} getFieldId={getFieldId} />
+        </Stack>
+
+        <Stack space="space.150">
+          <Heading size="small">Audit log</Heading>
+          <Stack space="space.050">
+            <Label labelFor={getFieldId('auditRetentionYears')}>{FIELD_TEXT.auditRetentionYears.label}</Label>
+            <Select {...register('auditRetentionYears')} inputId={getFieldId('auditRetentionYears')} options={retentionOptions()} />
+            <HelperMessage>{FIELD_TEXT.auditRetentionYears.help}</HelperMessage>
+          </Stack>
         </Stack>
 
         <Box>

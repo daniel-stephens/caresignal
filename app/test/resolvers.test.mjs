@@ -78,7 +78,7 @@ describe('userRequester and appRequester', () => {
 });
 
 describe('defineResolvers', () => {
-  test('defines getPanel, decide, check, getHistory, getDashboard, getDashboardMedian, getReport, getReportBaseline, getCustomerPreferences, getSettings, saveSettings and the Get started resolvers', () => {
+  test('defines getPanel, decide, check, getHistory, getDashboard, getDashboardMedian, getReport, getReportBaseline, saveReport, listReports, getSavedReport, getCustomerPreferences, getSettings, saveSettings and the Get started resolvers', () => {
     const resolver = fakeResolver();
     defineResolvers(resolver, { requestJira: async () => ({}), appRequestJira: async () => ({}) });
     assert.deepEqual(Object.keys(resolver.defs).sort(), [
@@ -93,9 +93,12 @@ describe('defineResolvers', () => {
       'getPanel',
       'getReport',
       'getReportBaseline',
+      'getSavedReport',
       'getSettings',
+      'listReports',
       'previewBackfill',
       'resumeBackfill',
+      'saveReport',
       'saveSettings',
       'startBackfill',
       'stopBackfill',

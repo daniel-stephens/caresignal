@@ -13,6 +13,7 @@ import { kvs } from '@forge/kvs';
 import { appRequester, llmEnabled, retryLater } from '../trigger.js';
 import { loadSettings } from '../settings/store.js';
 import { createBackfillWorker, QUEUE_KEY } from './run.js';
+import { createAuditWriter } from '../audit/log.js';
 
 /** The backfill queue (`queue` in the consumer module). */
 export const backfillQueue = () => new Queue({ key: QUEUE_KEY });
@@ -26,4 +27,6 @@ export const handler = (event) =>
     loadSettings: () => loadSettings({ kvs, logger: console }),
     retryLater,
     llm: llmEnabled(),
+    // The audit log (issue #55): tickets checked here are logged too.
+    audit: createAuditWriter({ kvs, logger: console }),
   })(event);

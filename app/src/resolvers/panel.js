@@ -47,6 +47,7 @@ import {
   DECIDED_STATUSES,
 } from '../processing/processIssue.js';
 import { fitProperty } from '../processing/propertySize.js';
+import { decisionEvent, noAudit } from '../audit/events.js';
 import { checkUncheckedTicket, ALREADY_CHECKED } from '../processing/checkTicket.js';
 
 // The panel states the frontend knows how to show.
@@ -374,6 +375,9 @@ const guarded = async (name, logger, fn) => {
  * @param {Function} [deps.loadSettings]  Returns the CareSignal settings
  *        (issue #37); called once per resolver call. DEFAULT_SETTINGS by
  *        default; ./index.js passes the Forge storage loader.
+ * @param {Function} [deps.audit]  The audit log writer (issue #55); never
+ *        throws. Every Confirm and Dismiss is logged, including a switch
+ *        from one to the other, and `check` passes it to processIssue.
  */
 export const createPanelResolvers = ({
   requestJira,
@@ -382,6 +386,7 @@ export const createPanelResolvers = ({
   now = () => new Date(),
   logger = console,
   loadSettings = async () => DEFAULT_SETTINGS,
+  audit = noAudit,
 } = {}) => {
   if (typeof requestJira !== 'function') throw new TypeError('createPanelResolvers needs requestJira');
   if (typeof appRequestJira !== 'function') throw new TypeError('createPanelResolvers needs appRequestJira');
@@ -406,10 +411,36 @@ export const createPanelResolvers = ({
     }
   };
 
+  // Make sure a stored decision has its audit event (issue #55). `decide`
+  // writes it after its read-back; if that read-back or the audit write
+  // failed, the decision is on the ticket without an event. The event id
+  // does not include the status before the decision, so it can be rebuilt
+  // from decidedBy/decidedAt (with previous "unknown"): when the original
+  // is there, this is one read and nothing is written. Never throws.
+  // A dismissal that a customer comment later re-opened is no longer at the
+  // top level: processComment moved its decidedBy/decidedAt into `history`
+  // (status 'dismissed'). Those are rebuilt the same way, with the same ids
+  // `decide` used, so a lost event is still repaired after a re-open.
+  const ensureDecisionEvent = async (issueId, property) => {
+    if (!property) return;
+    const decided = (entry) =>
+      entry && DECIDED_STATUSES.includes(entry.status) && typeof entry.decidedBy === 'string' && entry.decidedBy && typeof entry.decidedAt === 'string' && entry.decidedAt;
+    const entries = [
+      ...(Array.isArray(property.history) ? property.history.filter((h) => decided(h) && h.status === 'dismissed') : []),
+      ...(decided(property) ? [property] : []),
+    ];
+    if (entries.length === 0) return;
+    await audit(
+      entries.map((e) => decisionEvent({ issueId, decision: e.status, previous: 'unknown', by: e.decidedBy, at: e.decidedAt })),
+      { checkFirst: true }
+    );
+  };
+
   const getPanel = (req) =>
     guarded('getPanel', logger, async () => {
       const issueId = issueOf(req);
       const property = await read(requestJira, issueId);
+      await ensureDecisionEvent(issueId, property);
       if (property) return { ok: true, view: buildView(property, { settings: await settingsFor() }) };
       // No property yet. One more GET (as the user) tells us whether this is
       // a non-service-desk ticket or a brand-new one, so the panel can say so
@@ -455,6 +486,8 @@ export const createPanelResolvers = ({
         if (cleanSignals(current.signals).length === 0) throw panelError(ERROR.NOTHING_TO_DECIDE);
 
         if (attempt === 0) {
+          // An earlier decision on this ticket gets its event if it is missing.
+          await ensureDecisionEvent(issueId, current);
           if (typeof payload.revision !== 'string' || payload.revision !== revisionOf(current)) {
             return { ok: true, conflict: true, view: buildView(current, { settings }) };
           }
@@ -471,6 +504,9 @@ export const createPanelResolvers = ({
 
         const after = await read(requestJira, issueId);
         if (after && after.status === status && after.decidedBy === accountId && after.decidedAt === decidedAt) {
+          // The audit log (issue #55). `decidedAt` is the same on every
+          // attempt of this call, so the event is written once.
+          await audit(decisionEvent({ issueId, decision: status, previous: current.status, by: accountId, at: decidedAt }));
           return { ok: true, view: buildView(after, { settings }) };
         }
         if (!after) throw panelError(ERROR.NO_PROPERTY);
@@ -525,7 +561,7 @@ export const createPanelResolvers = ({
       // "Check recent tickets" on the admin page (issue #56), so both check
       // a ticket the same way. The same settings as this call's view (issue
       // #37), so the run and what the panel shows agree.
-      const result = await checkUncheckedTicket(issueId, { requestJira: appRequestJira, processIssue, logger, settings });
+      const result = await checkUncheckedTicket(issueId, { requestJira: appRequestJira, processIssue, logger, settings, audit });
       if (result.outcome === ALREADY_CHECKED) return { ok: true, view: buildView(result.property, { settings }) };
       if (result.outcome === 'skipped' && result.reason === 'not-service-desk') {
         return { ok: true, view: buildView(null, { state: STATE.NOT_SERVICE_DESK }) };

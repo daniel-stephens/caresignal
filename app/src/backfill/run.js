@@ -301,6 +301,7 @@ const attempted = (state) => count(state.checked) + count(state.failed);
  * @param {Function} deps.retryLater   (retryAfter) => InvocationError (../trigger.js).
  * @param {boolean} [deps.llm]         The CARESIGNAL_LLM kill switch (on by default).
  * @param {Function} [deps.processIssue]  Passed to checkUncheckedTicket (tests).
+ * @param {Function} [deps.audit]     The audit log writer (issue #55).
  * @param {Function} [deps.now]        Returns a Date.
  * @param {Function} [deps.clock]      Returns ms.
  * @param {object} [deps.logger]
@@ -313,6 +314,7 @@ export const createBackfillWorker = ({
   retryLater,
   llm = true,
   processIssue,
+  audit,
   now = () => new Date(),
   clock = Date.now,
   logger = console,
@@ -502,6 +504,7 @@ export const createBackfillWorker = ({
               logger,
               settings,
               ...(processIssue ? { processIssue } : {}),
+              ...(audit ? { audit } : {}),
               ...(useLlm ? { llm: useLlm } : {}),
             });
           } catch (error) {

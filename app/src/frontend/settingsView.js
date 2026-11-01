@@ -3,7 +3,17 @@
 // defaults and the form values back into settings, and the change log rows.
 // Kept out of admin.jsx so they can be unit tested without UI Kit.
 
-import { PRESETS, PRESET_KEYS, DEFAULT_SETTINGS, DEFAULT_TARGET_PRIORITY, TOGGLES, settingsOf } from '../shared/settings.js';
+import {
+  PRESETS,
+  PRESET_KEYS,
+  DEFAULT_SETTINGS,
+  DEFAULT_TARGET_PRIORITY,
+  TOGGLES,
+  MIN_RETENTION_YEARS,
+  MAX_RETENTION_YEARS,
+  isRetentionYears,
+  settingsOf,
+} from '../shared/settings.js';
 import { formatDateTime } from './view.js';
 
 export const PAGE_TITLE = 'CareSignal settings';
@@ -40,7 +50,18 @@ export const FIELD_TEXT = {
     label: 'Show earlier flagged tickets from the same reporter',
     help: 'Shown in the CareSignal panel on each ticket, for portal customers only.',
   },
+  auditRetentionYears: {
+    label: 'Keep the audit log and saved reports for',
+    help: 'Whole years. CareSignal deletes audit events and saved reports older than this every day. Set it to meet your own record-keeping obligations and UK GDPR storage limitation: keep them as long as you need them, and no longer. Making it shorter deletes older entries at the next daily run.',
+  },
 };
+
+/** The retention options for the Select: [{ label, value }], 1 to 30 years. */
+export const retentionOptions = () =>
+  Array.from({ length: MAX_RETENTION_YEARS - MIN_RETENTION_YEARS + 1 }, (_, i) => {
+    const years = MIN_RETENTION_YEARS + i;
+    return { label: years === 1 ? '1 year' : `${years} years`, value: years };
+  });
 
 // What the register section is for each preset, under the preset field.
 export const PRESET_REGISTER_TEXT = {
@@ -117,6 +138,7 @@ export const formDefaults = (settings, priorities) => {
     preset: presetSelectOptions().find((o) => o.value === s.preset),
     targetPriority: savedPriorityOption(options, s.targetPriority, priorities),
     ...Object.fromEntries(TOGGLES.map((t) => [t, s[t]])),
+    auditRetentionYears: retentionOptions().find((o) => o.value === s.auditRetentionYears),
   };
 };
 
@@ -145,6 +167,7 @@ export const settingsFromForm = (data, base, priorities) => {
     preset: PRESET_KEYS.includes(presetKey) ? presetKey : s.preset,
     targetPriority,
     ...Object.fromEntries(TOGGLES.map((t) => [t, typeof values[t] === 'boolean' ? values[t] : s[t]])),
+    auditRetentionYears: isRetentionYears(optionValue(values.auditRetentionYears)) ? optionValue(values.auditRetentionYears) : s.auditRetentionYears,
   };
 };
 
@@ -152,6 +175,7 @@ export const settingsFromForm = (data, base, priorities) => {
 const valueText = (field, value) => {
   if (field === 'preset') return (PRESETS[value] && PRESETS[value].label) || 'unknown';
   if (typeof value === 'boolean') return value ? 'on' : 'off';
+  if (field === 'auditRetentionYears' && Number.isInteger(value)) return value === 1 ? '1 year' : `${value} years`;
   return 'changed';
 };
 
@@ -164,6 +188,7 @@ const FIELD_SHORT = {
   aiCheck: 'AI check',
   monitorComments: 'Customer comments',
   showHistory: 'Customer history',
+  auditRetentionYears: 'Audit log retention',
 };
 
 /** One change as text, such as "AI check: on → off" or "Target priority changed". */
