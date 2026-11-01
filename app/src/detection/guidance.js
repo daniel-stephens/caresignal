@@ -12,6 +12,7 @@
 // and we signpost organisations by name so nothing here can go out of date.
 
 import { CATEGORIES, hasCrisis } from './rules.js';
+import { isModerated, isModerationOnly } from '../shared/status.js';
 
 // Reply priority, most urgent first. When a ticket has several signals, the
 // reply comes from the first category here, and next steps are listed in this
@@ -38,6 +39,14 @@ const STEP_VERIFY_HELD_ABUSE =
 // rules.js (a possible risk to life, such as suicidal thoughts or self-harm).
 export const CRISIS_STEP =
   'Urgent: follow your company\'s crisis and escalation procedure now. If there is an immediate risk to life, contact the emergency services. Otherwise signpost Samaritans, who are available 24/7.';
+
+// Used instead of CRISIS_STEP when the only crisis flag comes from a blocked
+// AI check (a signal with reason "moderated", see MODERATION_SIGNAL in
+// ./index.js). Nothing in the ticket was found, so we do not assume a crisis:
+// the agent reads the ticket first and follows the crisis procedure only if
+// the ticket needs it.
+export const MODERATED_STEP =
+  'Read the ticket carefully before you reply: the AI check was blocked, which can happen when a ticket mentions self-harm. If the ticket suggests a risk to life, follow your company\'s crisis and escalation procedure.';
 
 // Used instead of the category reply when there is a crisis signal, unless
 // abuse was found (the abuse reply stays, because it is the only one that is
@@ -153,9 +162,13 @@ const isConfident = (s) => s.confidence !== 'low';
 /**
  * Build guidance for a set of detected signals (the output of detectSignals).
  *
- * Returns { category, crisis, nextSteps, reply }:
+ * Returns { category, crisis, moderatedOnly, crisisStep, nextSteps, reply }:
  *   - category: the category the reply was chosen from (null if none);
  *   - crisis: true when any signal has the crisis flag;
+ *   - moderatedOnly: true when the crisis flag comes only from a blocked AI
+ *     check (signals with reason "moderated"), not from the ticket text;
+ *   - crisisStep: CRISIS_STEP, or MODERATED_STEP when moderatedOnly, or null
+ *     when there is no crisis;
  *   - nextSteps: steps from every category found (low confidence included),
  *     in priority order, no duplicates, with the crisis step first when it
  *     applies;
@@ -163,18 +176,32 @@ const isConfident = (s) => s.confidence !== 'low';
  *     comes from the highest priority medium or high confidence signal, or
  *     from a low one only if there is nothing else. With a crisis signal it is
  *     CRISIS_REPLY, unless the chosen category is abuse.
+ *
+ * Blocked AI check: the moderation signal on its own (reason "moderated" and
+ * no evidence) is not a finding, so its category adds no next steps and no
+ * reply, and CRISIS_REPLY is never used for it. The agent gets MODERATED_STEP
+ * and writes the reply after reading the ticket. When the moderation flag was
+ * merged into a signal the rules really found (it has evidence), that
+ * category's steps and reply stay, but the crisis step is still
+ * MODERATED_STEP and there is still no CRISIS_REPLY.
  */
 export const buildGuidance = (signals, { customerName } = {}) => {
   // Accept signal objects or plain category keys; ignore unknown categories
   // and anything that is not a list.
-  const list = (Array.isArray(signals) ? signals : [])
+  const all = (Array.isArray(signals) ? signals : [])
     .map((s) => (typeof s === 'string' ? { category: s } : s))
     .filter((s) => s && typeof s === 'object' && Object.hasOwn(CATEGORIES, s.category));
+  // A real crisis is one that does not come from a blocked AI check.
+  const realCrisis = all.some((s) => s.crisis === true && !isModerated(s));
+  const crisis = hasCrisis(all);
+  const moderatedOnly = crisis && !realCrisis;
+  // The moderation signal on its own says nothing about a category.
+  const list = all.filter((s) => !isModerationOnly(s));
   const found = PRIORITY.filter((category) => list.some((s) => s.category === category));
   const confident = PRIORITY.filter((category) => list.some((s) => s.category === category && isConfident(s)));
-  const crisis = hasCrisis(list);
 
-  const nextSteps = crisis ? [CRISIS_STEP] : [];
+  const crisisStep = realCrisis ? CRISIS_STEP : moderatedOnly ? MODERATED_STEP : null;
+  const nextSteps = crisisStep ? [crisisStep] : [];
   for (const category of found) {
     for (let step of GUIDANCE[category].nextSteps) {
       if (step === STEP_VERIFY_HELD && found.includes('abuse')) step = STEP_VERIFY_HELD_ABUSE;
@@ -183,7 +210,7 @@ export const buildGuidance = (signals, { customerName } = {}) => {
   }
 
   const category = confident[0] || found[0] || null;
-  const body = crisis && category !== 'abuse' ? CRISIS_REPLY : category && GUIDANCE[category].reply;
+  const body = realCrisis && category !== 'abuse' ? CRISIS_REPLY : category && GUIDANCE[category].reply;
   const reply = category ? `${greeting(customerName)}\n\n${body}` : '';
-  return { category, crisis, nextSteps, reply };
+  return { category, crisis, moderatedOnly, crisisStep, nextSteps, reply };
 };

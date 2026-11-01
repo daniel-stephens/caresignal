@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { CATEGORIES, detectSignals } from '../src/detection/rules.js';
-import { GUIDANCE, PRIORITY, CRISIS_STEP, CRISIS_REPLY, buildGuidance } from '../src/detection/guidance.js';
+import { GUIDANCE, PRIORITY, CRISIS_STEP, CRISIS_REPLY, MODERATED_STEP, buildGuidance } from '../src/detection/guidance.js';
 
 const signal = (category, evidence = [], extra = {}) => ({ category, label: CATEGORIES[category], confidence: 'high', crisis: false, evidence, ...extra });
 
@@ -51,7 +51,14 @@ test('missing or blank customer name falls back to "Hi there,"', () => {
 
 test('no signals, or only unknown categories, give empty guidance', () => {
   for (const signals of [[], undefined, null, [{ category: 'nonsense' }]]) {
-    assert.deepEqual(buildGuidance(signals), { category: null, crisis: false, nextSteps: [], reply: '' });
+    assert.deepEqual(buildGuidance(signals), {
+      category: null,
+      crisis: false,
+      moderatedOnly: false,
+      crisisStep: null,
+      nextSteps: [],
+      reply: '',
+    });
   }
 });
 
@@ -222,4 +229,54 @@ test('no phone numbers anywhere in guidance', () => {
   // Any run of 3+ digits (allowing spaces/dashes) would look like a number.
   assert.doesNotMatch(text, /\d[\d\s-]{2,}\d/);
   assert.doesNotMatch(text, /\b(0800|0808|116 ?123|999|111)\b/);
+});
+
+// ---------------------------------------------------------------------------
+// Blocked AI check (issue #19, PR #21 review): the moderation signal
+// ---------------------------------------------------------------------------
+
+const MODERATED = { category: 'medical', label: CATEGORIES.medical, confidence: 'high', crisis: true, evidence: [], reason: 'moderated' };
+
+test('a blocked AI check on its own gives the read-the-ticket step, no crisis reply and no medical steps', () => {
+  const result = buildGuidance([MODERATED]);
+  assert.equal(result.crisis, true);
+  assert.equal(result.moderatedOnly, true);
+  assert.equal(result.crisisStep, MODERATED_STEP);
+  assert.deepEqual(result.nextSteps, [MODERATED_STEP]);
+  assert.equal(result.category, null);
+  assert.equal(result.reply, '');
+  assert.ok(!result.nextSteps.includes(CRISIS_STEP));
+  for (const step of GUIDANCE.medical.nextSteps) assert.ok(!result.nextSteps.includes(step), step);
+  assert.match(MODERATED_STEP, /Read the ticket carefully/);
+  assert.match(MODERATED_STEP, /crisis and escalation procedure/);
+});
+
+test('a blocked AI check with another real signal keeps that signal but never the crisis reply', () => {
+  const result = buildGuidance([MODERATED, signal('financial', ['I cannot pay'])]);
+  assert.equal(result.moderatedOnly, true);
+  assert.equal(result.nextSteps[0], MODERATED_STEP);
+  assert.equal(result.category, 'financial');
+  assert.ok(result.reply.includes(GUIDANCE.financial.reply));
+  assert.ok(!result.reply.includes(CRISIS_REPLY));
+  for (const step of GUIDANCE.medical.nextSteps) {
+    if (!GUIDANCE.financial.nextSteps.includes(step)) assert.ok(!result.nextSteps.includes(step), step);
+  }
+});
+
+test('a blocked AI check merged into a medical signal the rules found keeps the medical steps, without the crisis reply', () => {
+  const result = buildGuidance([{ ...MODERATED, evidence: ['my inhaler ran out'] }]);
+  assert.equal(result.moderatedOnly, true);
+  assert.equal(result.nextSteps[0], MODERATED_STEP);
+  assert.equal(result.category, 'medical');
+  assert.ok(result.reply.includes(GUIDANCE.medical.reply));
+  assert.ok(!result.reply.includes(CRISIS_REPLY));
+});
+
+test('a real crisis next to a blocked AI check still gets the full crisis guidance', () => {
+  const result = buildGuidance([MODERATED, signal('financial', ['I want to end it'], { crisis: true })]);
+  assert.equal(result.moderatedOnly, false);
+  assert.equal(result.crisisStep, CRISIS_STEP);
+  assert.equal(result.nextSteps[0], CRISIS_STEP);
+  assert.ok(!result.nextSteps.includes(MODERATED_STEP));
+  assert.ok(result.reply.includes(CRISIS_REPLY));
 });

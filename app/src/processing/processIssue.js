@@ -22,6 +22,7 @@ import { shouldEscalate, hasCrisis } from '../detection/rules.js';
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { adfToText } from './adf.js';
+import { MODERATED_TEXT, isModerated, isModerationOnly } from '../shared/status.js';
 
 // Issue property key. The `jira:entityProperty` module in manifest.yml indexes
 // this property so JQL can query it.
@@ -30,6 +31,8 @@ export const PROPERTY_KEY = 'caresignal';
 // Bump when the stored shape changes so readers can migrate old values.
 // v2 added `crisis`, `priorityChecked` and `noteError`.
 // v3 added `llmStatus`, `llmError` and a `source` on each signal.
+// A v3 signal may also carry `reason: "moderated"` (a blocked AI check, issue
+// #19). Older readers ignore unknown fields, so this did not need a new version.
 export const PROPERTY_VERSION = 3;
 
 // Statuses that mean a person has already made a decision. Re-processing must
@@ -236,6 +239,8 @@ const raisePriority = async (requestJira, issueId, current) => {
 const NOTE_INTRO = 'possible vulnerability signals in this ticket. This note is internal and not visible to the customer.';
 const NOTE_CRISIS =
   'One or more signals suggest a possible risk to life. Please follow your crisis procedure first.';
+const NOTE_MODERATED_CRISIS =
+  'The AI check was blocked, which can happen when a ticket mentions self-harm. Please read the ticket carefully and follow your crisis procedure if it is needed.';
 const NOTE_OUTRO =
   'Please review the CareSignal panel on this ticket and confirm or dismiss. Signals support, never replace, the judgement of a trained person.';
 
@@ -245,10 +250,24 @@ const NOTE_OUTRO =
 // those characters to show them as typed.
 export const escapeWiki = (text) => String(text).replace(/[{}[\]|!\\]/g, (ch) => `\\${ch}`);
 
+// A blocked AI check on its own (see MODERATION_SIGNAL) is not a finding, so
+// its line is MODERATED_TEXT, never "Serious illness or medical dependency".
+// When the block was merged into a signal the rules found, MODERATED_TEXT is
+// added after that signal's quotes.
 const signalLine = (signal) => {
+  if (isModerationOnly(signal)) return MODERATED_TEXT;
   const evidence =
     signal.evidence && signal.evidence.length ? `: ${signal.evidence.map((e) => `"${escapeWiki(e)}"`).join('; ')}` : '';
-  return `${signal.label || signal.category} (${signal.confidence} confidence)${evidence}`;
+  const moderated = isModerated(signal) ? ` ${MODERATED_TEXT}` : '';
+  return `${signal.label || signal.category} (${signal.confidence} confidence)${evidence}${moderated}`;
+};
+
+// The crisis line. When every crisis flag comes from a blocked AI check, the
+// note does not claim a risk was found in the ticket.
+const crisisLine = (signals) => {
+  if (!hasCrisis(signals)) return [];
+  const realCrisis = signals.some((s) => s && s.crisis === true && !isModerated(s));
+  return ['', realCrisis ? NOTE_CRISIS : NOTE_MODERATED_CRISIS];
 };
 
 /**
@@ -260,7 +279,7 @@ const signalLine = (signal) => {
 export const buildNoteText = (signals) =>
   [
     `${NOTE_MARKER}: ${NOTE_INTRO}`,
-    ...(hasCrisis(signals) ? ['', NOTE_CRISIS] : []),
+    ...crisisLine(signals),
     '',
     ...signals.map((s) => `* ${signalLine(s)}`),
     '',
