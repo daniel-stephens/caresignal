@@ -24,7 +24,8 @@ import {
 } from '../src/privacy/reporter.js';
 import { KEY_PREFIX, preferencesKey } from '../src/shared/preferences.js';
 import { isStorableAccountId } from '../src/shared/accountId.js';
-import { SETTINGS_KEY, AUDIT_KEY } from '../src/settings/store.js';
+import { SETTINGS_KEY, AUDIT_KEY, saveSettings } from '../src/settings/store.js';
+import { DEFAULT_SETTINGS } from '../src/shared/settings.js';
 
 const NOW = new Date('2026-11-01T09:30:00.000Z');
 const DAY = 24 * 60 * 60 * 1000;
@@ -53,7 +54,9 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 // Deleting a key while paging does not move the cursor (it points at the
 // last key seen). With `slow`, every call yields before it acts, so two
 // concurrent callers interleave between a get and a set.
-const fakeKvs = (initial = {}, { failDelete = () => false, failQuery = () => false, slow = false } = {}) => {
+// `onGet(key)` runs after a get has read its value and before it returns,
+// so a test can make something else happen between two of our reads.
+const fakeKvs = (initial = {}, { failDelete = () => false, failQuery = () => false, slow = false, onGet = null } = {}) => {
   const data = new Map(Object.entries(initial));
   const calls = [];
   const pause = async () => {
@@ -65,7 +68,9 @@ const fakeKvs = (initial = {}, { failDelete = () => false, failQuery = () => fal
     get: async (key) => {
       calls.push(['get', key]);
       await pause();
-      return data.has(key) ? structuredClone(data.get(key)) : undefined;
+      const value = data.has(key) ? structuredClone(data.get(key)) : undefined;
+      if (onGet) await onGet(key);
+      return value;
     },
     set: async (key, value, options) => {
       calls.push(['set', key]);
@@ -338,6 +343,7 @@ describe('reporting cycle', () => {
       closed: 1,
       erased: 1,
       cleared: 0,
+      clearSkipped: 0,
       updated: 1,
       skipped: 0,
       pagesSkipped: 0,
@@ -447,6 +453,55 @@ describe('settings and settings log accountIds', () => {
     assert.equal(result.counts.erased, 1);
     assert.equal(result.counts.reported, 4);
     assertNoPersonalData(logger);
+  });
+
+  test('an admin save between our read and the write is kept: the clear is skipped and done next cycle', async () => {
+    const stored = { ...DEFAULT_SETTINGS, revision: 3, updatedAt: '2026-10-20T10:00:00.000Z', updatedBy: 'admin-1' };
+    const log = [{ at: '2026-10-20T10:00:00.000Z', by: 'admin-1', fields: ['preset'], changes: [] }];
+    let reads = 0;
+    let saved = null;
+    // Admin 3 saves right after the reporter has read the log to build the
+    // cleared copy (its 2nd read of the log), before it writes.
+    const kvs = fakeKvs(records(1, { settings: stored, audit: log }), {
+      onGet: async (key) => {
+        if (key !== AUDIT_KEY || saved) return;
+        reads += 1;
+        if (reads === 2) {
+          saved = await saveSettings({
+            kvs,
+            logger: fakeLogger(),
+            input: { ...DEFAULT_SETTINGS, aiCheck: false },
+            revision: 3,
+            accountId: 'admin-3',
+            now: () => new Date('2026-11-01T09:30:01.000Z'),
+          });
+        }
+      },
+    });
+    const report = fakeReport({ 'admin-1': 'closed' });
+    const { reporter, logger } = build({ kvs, report });
+
+    const result = await reporter.startCycle();
+
+    assert.equal(saved.ok, true);
+    // The admin's save and its log entry survive; admin-1 is not cleared yet.
+    const settings = kvs.data.get(SETTINGS_KEY);
+    assert.equal(settings.revision, 4);
+    assert.equal(settings.aiCheck, false);
+    assert.equal(settings.updatedBy, 'admin-3');
+    assert.deepEqual(kvs.data.get(AUDIT_KEY).map((e) => e.by), ['admin-1', 'admin-3']);
+    assert.equal(result.counts.clearSkipped, 1);
+    assert.equal(result.counts.cleared, 0);
+    assert.match(logger.text(), /1 settings clears skipped/);
+    assertNoPersonalData(logger);
+
+    // Next cycle: admin-1 is still closed and is cleared; admin-3's save stays.
+    const later = new Date(NOW.getTime() + 7 * DAY);
+    const next = await build({ kvs, report, now: () => later }).reporter.startCycle();
+    assert.equal(next.counts.cleared, 1);
+    assert.equal(kvs.data.get(SETTINGS_KEY).aiCheck, false);
+    assert.equal(kvs.data.get(SETTINGS_KEY).updatedBy, 'admin-3');
+    assert.deepEqual(kvs.data.get(AUDIT_KEY).map((e) => e.by), [null, 'admin-3']);
   });
 
   test('a failed settings report changes nothing there and the preferences are still reported', async () => {
@@ -612,7 +667,12 @@ describe('failures', () => {
     assert.equal(first.failed, false);
     // Not rolled back: the cycle continues in the queue.
     assert.equal(kvs.data.get(CYCLE_KEY).startedAt, NOW.toISOString());
-    assert.deepEqual(enqueued, [{ body: { cursor: null, cycle: NOW.toISOString(), attempt: 1 }, delayInSeconds: 42 }]);
+    assert.deepEqual(enqueued, [
+      {
+        body: { cursor: null, cycle: NOW.toISOString(), attempt: 1, reported: 0, previousMarker: null },
+        delayInSeconds: 42,
+      },
+    ]);
     assert.equal(kvs.calls.filter((c) => c[0] === 'delete').length, 0);
 
     const last = await drain(reporter, enqueued);
@@ -654,6 +714,56 @@ describe('failures', () => {
     assert.equal(last.counts.pagesSkipped, 1);
     assert.match(logger.text(), /page skipped, nothing on it deleted/);
     assertNoPersonalData(logger);
+  });
+
+  test('every retry fails and nothing was reported: the consumer puts the old marker back, and the next day tries again', async () => {
+    const previous = { version: 1, startedAt: new Date(NOW - 8 * DAY).toISOString() };
+    const kvs = fakeKvs({ ...records(3), [CYCLE_KEY]: previous });
+    const report = fakeReport({}, { fail: () => true });
+    const { reporter, enqueued, logger } = build({ kvs, report });
+
+    const first = await reporter.startCycle();
+    assert.equal(first.done, false);
+    // Not rolled back yet: the retries are in the queue.
+    assert.equal(kvs.data.get(CYCLE_KEY).startedAt, NOW.toISOString());
+    assert.deepEqual(enqueued[0].body.previousMarker, previous);
+
+    const last = await drain(reporter, enqueued);
+    assert.equal(report.calls.length, MAX_RETRIES + 1);
+    assert.equal(last.done, true);
+    assert.equal(last.counts.pagesSkipped, 1);
+    assert.equal(last.rolledBack, true);
+    assert.deepEqual(kvs.data.get(CYCLE_KEY), previous);
+    assert.equal(kvs.calls.filter((c) => c[0] === 'delete').length, 0);
+
+    // The next daily run starts a new cycle instead of waiting a week.
+    const tomorrow = new Date(NOW.getTime() + DAY);
+    const working = fakeReport();
+    const next = await build({ kvs, report: working, now: () => tomorrow }).reporter.startCycle();
+    assert.equal(next.done, true);
+    assert.equal(working.calls.length, 1);
+    assert.equal(kvs.data.get(CYCLE_KEY).startedAt, tomorrow.toISOString());
+    assertNoPersonalData(logger);
+  });
+
+  test('every retry fails with no earlier cycle: the marker is removed', async () => {
+    const kvs = fakeKvs(records(1));
+    const report = fakeReport({}, { fail: () => true });
+    const { reporter, enqueued } = build({ kvs, report });
+    await reporter.startCycle();
+    await drain(reporter, enqueued);
+    assert.equal(kvs.data.has(CYCLE_KEY), false);
+  });
+
+  test('retries run out on a later page after earlier pages were reported: the cycle stands', async () => {
+    const kvs = fakeKvs(records(PAGE_SIZE + 3));
+    const report = fakeReport({}, { fail: (_, batch) => batch.some((a) => a.accountId === accountId(PAGE_SIZE)) });
+    const { reporter, enqueued } = build({ kvs, report });
+    await reporter.startCycle();
+    assert.equal(enqueued[0].body.reported, PAGE_SIZE);
+    const last = await drain(reporter, enqueued);
+    assert.equal(last.rolledBack, undefined);
+    assert.equal(kvs.data.get(CYCLE_KEY).startedAt, NOW.toISOString());
   });
 
   test('a failed KVS query deletes nothing and logs only the error name', async () => {
@@ -717,8 +827,10 @@ describe('time limit and queue', () => {
     assert.equal(reported.length, n);
     assert.equal(new Set(reported).size, n);
     for (const id of Object.keys(statuses)) assert.equal(kvs.data.has(preferencesKey(id)), false);
-    // The queue body has a cursor, a time and an attempt count, never an accountId.
-    assert.ok(bodies.every((body) => Object.keys(body).sort().join() === 'attempt,cursor,cycle'));
+    // The queue body has a cursor, times and counts, never an accountId.
+    assert.ok(bodies.every((body) => Object.keys(body).sort().join() === 'attempt,cursor,cycle,previousMarker,reported'));
+    // `reported` is the running total of the cycle so far.
+    assert.deepEqual(bodies.map((body) => body.reported), [PAGE_SIZE, PAGE_SIZE * 2, PAGE_SIZE * 3]);
     assertNoPersonalData(logger);
   });
 
@@ -736,6 +848,65 @@ describe('time limit and queue', () => {
     assert.equal(result.stale, true);
     assert.equal(report.calls.length, before);
     assert.match(logger.text(), /earlier report cycle; dropped/);
+  });
+
+  test("a duplicate run at a different time briefly writing its own marker does not make the winner's events stale", async () => {
+    const old = { version: 1, startedAt: new Date(NOW - 8 * DAY).toISOString() };
+    const kvs = fakeKvs({ ...records(PAGE_SIZE * 2 + 1), [CYCLE_KEY]: old });
+    const report = fakeReport();
+    // Run A at NOW claims the cycle and hands its cursor to the queue.
+    const a = build({ kvs, report, clock: ticking(1000), timeBudgetMs: 500 });
+    await a.reporter.startCycle();
+    assert.equal(a.enqueued.length, 1);
+
+    // Run B, 30 seconds later, had read the old marker before A's claim. Its
+    // swap writes B's marker; its restore of A's marker then fails.
+    const later = new Date(NOW.getTime() + 30 * 1000);
+    let cycleReads = 0;
+    let cycleSets = 0;
+    const kvsB = {
+      ...kvs,
+      get: async (key) => (key === CYCLE_KEY && (cycleReads += 1) === 1 ? structuredClone(old) : kvs.get(key)),
+      set: async (key, value, options) => {
+        if (key === CYCLE_KEY && (cycleSets += 1) === 2) throw Object.assign(new Error('x'), { name: 'KvsError' });
+        return kvs.set(key, value, options);
+      },
+    };
+    const b = build({ kvs: kvsB, report, now: () => later });
+    assert.deepEqual(await b.reporter.startCycle(), { skipped: true });
+    assert.equal(kvs.data.get(CYCLE_KEY).startedAt, later.toISOString());
+
+    // A's events are still delivered and the cycle reaches the end.
+    const last = await drain(a.reporter, a.enqueued);
+    assert.equal(last.done, true);
+    assert.equal(last.stale, undefined);
+    assert.equal(new Set(reportedIds(report)).size, PAGE_SIZE * 2 + 1);
+  });
+
+  test('an event is stale only if the marker is gone or more than an hour away from its cycle', async () => {
+    const kvs = fakeKvs(records(PAGE_SIZE + 1));
+    const report = fakeReport();
+    const { reporter, enqueued } = build({ kvs, report, clock: ticking(1000), timeBudgetMs: 500 });
+    await reporter.startCycle();
+    const { body } = enqueued.shift();
+    const at = (ms) => ({ version: 1, startedAt: new Date(NOW.getTime() + ms).toISOString() });
+    const cases = [
+      [at(59 * 60 * 1000), false],
+      [at(-59 * 60 * 1000), false],
+      [at(61 * 60 * 1000), true],
+      [at(7 * DAY), true],
+      [at(-8 * DAY), true],
+      [undefined, true],
+    ];
+    for (const [marker, stale] of cases) {
+      if (marker) kvs.data.set(CYCLE_KEY, marker);
+      else kvs.data.delete(CYCLE_KEY);
+      const before = report.calls.length;
+      const result = await reporter.continueCycle(body);
+      assert.equal(result.stale === true, stale, JSON.stringify(marker));
+      assert.equal(report.calls.length > before, !stale);
+      enqueued.length = 0;
+    }
   });
 
   test('a consumer event without a cursor or cycle does nothing', async () => {

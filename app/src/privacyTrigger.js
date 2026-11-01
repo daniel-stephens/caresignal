@@ -41,7 +41,8 @@ export const privacyReportHandler = async () => {
 };
 
 /**
- * Queue consumer: the event's `body` is { cursor, cycle, attempt }. Delivery
+ * Queue consumer: the event's `body` is { cursor, cycle, attempt,
+ * reported, previousMarker }. Delivery
  * is at least once and an invocation that times out or throws is retried, so
  * continueCycle drops events from an earlier cycle; see ./privacy/reporter.js.
  */

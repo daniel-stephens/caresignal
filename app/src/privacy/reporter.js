@@ -56,24 +56,34 @@
 //   - A skipped page deletes nothing and is counted in the logs ("pages
 //     skipped"), and the cycle carries on with the next page. So one bad page
 //     never stops the records after it from being reported and erased.
-//   - If the first invocation of a cycle ends without reporting anything at
-//     all, the marker is put back, so the next daily run tries again instead
-//     of waiting a week.
+//   - If a cycle ends without reporting anything at all because reports
+//     failed (in the first invocation, or in the queue after its retries ran
+//     out), the marker from before the cycle is put back, so the next daily
+//     run tries again instead of waiting a week. Each queue event carries the
+//     count reported so far (`reported`) and that earlier marker
+//     (`previousMarker`, a time only) for this.
 //   - A failed KVS query ends the cycle (there is no cursor for the page
 //     after it); the next cycle starts again from the first page.
 //   - A failed delete is counted and the record stays; the account is still
 //     closed next cycle, so it is erased then.
 //   - If the settings report fails, the settings are left as they are and
 //     reported again next cycle.
+//   - Clearing a closed admin from the settings is skipped for this cycle
+//     ("settings clears skipped") if an admin saved in the meantime; see
+//     reportSettings. The account stays closed, so the next cycle clears it.
 //
 // Queue delivery: Forge async events are delivered "at least once", and an
 // event whose invocation times out or hits a runtime error is retried within
 // the retention window (with backoff of up to about 15 minutes). So a
 // redelivered event can report a page twice in one cycle; that cannot be
 // ruled out, only made rare. Every event carries the cycle's `startedAt`,
-// and continueCycle drops an event whose cycle is no longer the one in the
-// marker (a later cycle has started, or this one was rolled back). A stale
-// cursor fails safe: the KVS query errors and nothing is deleted.
+// and continueCycle drops an event as stale only if the marker is gone or
+// started more than STALE_MS (an hour) away from it: a later cycle starts at
+// least 7 days later, and a rollback restores a marker at least 7 days
+// older, while a duplicate run that briefly writes its own marker (before
+// putting the winner's back) is only seconds away, and must not make the
+// winner's events look stale. A stale cursor fails safe: the KVS query
+// errors and nothing is deleted.
 //
 // Logs: counts and error names only. Never an accountId, a key or anything a
 // customer wrote (the same rule as ../resolvers/preferences.js).
@@ -95,6 +105,10 @@ export const CYCLE_VERSION = 1;
 // one; see the README ("Storage and privacy").
 export const CYCLE_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+// A queue event belongs to the current cycle if the marker's start time is
+// within this of the event's `cycle` (see "Queue delivery" above).
+export const STALE_MS = 60 * 60 * 1000;
 
 // Records per KVS query page. privacy.reportPersonalData POSTs in batches of
 // 90 (LIMIT in @forge/api/out/privacy) and rejects if any batch fails, even
@@ -176,6 +190,19 @@ export const cycleIsDue = (marker, now) => {
   return now.getTime() - started >= CYCLE_DAYS * DAY_MS;
 };
 
+/** Whether a queue event's `cycle` still belongs to the marker's cycle. */
+export const sameCycle = (marker, cycle) => {
+  const started = marker && typeof marker === 'object' ? Date.parse(marker.startedAt) : NaN;
+  const event = typeof cycle === 'string' ? Date.parse(cycle) : NaN;
+  return Number.isFinite(started) && Number.isFinite(event) && Math.abs(started - event) <= STALE_MS;
+};
+
+/** A marker reduced to { version, startedAt } for a queue event, or null. */
+export const markerForEvent = (marker) =>
+  marker && typeof marker === 'object' && typeof marker.startedAt === 'string' && marker.startedAt.length <= 40
+    ? { version: CYCLE_VERSION, startedAt: marker.startedAt }
+    : null;
+
 /**
  * The accountIds in the settings (`updatedBy`) and the settings log (`by`),
  * each with the latest time it was stored, ready to report. Never "unknown"
@@ -201,6 +228,7 @@ const emptyCounts = () => ({
   closed: 0,
   erased: 0,
   cleared: 0,
+  clearSkipped: 0,
   updated: 0,
   skipped: 0,
   pagesSkipped: 0,
@@ -209,8 +237,18 @@ const emptyCounts = () => ({
 
 const summary = (counts) =>
   `${counts.pages} pages, ${counts.reported} accounts reported, ${counts.closed} closed, ${counts.erased} erased, ` +
-  `${counts.cleared} cleared from settings, ${counts.updated} updated, ${counts.skipped} skipped, ` +
+  `${counts.cleared} cleared from settings, ${counts.clearSkipped} settings clears skipped, ` +
+  `${counts.updated} updated, ${counts.skipped} skipped, ` +
   `${counts.pagesSkipped} pages skipped, ${counts.deleteFailed} deletes failed`;
+
+// What identifies a version of the settings and their log: the settings
+// `revision` (every save bumps it), the log's length and its newest entry's
+// time (the log is capped at 20, so its length alone stops changing).
+const settingsVersion = (settings, audit) => {
+  const log = Array.isArray(audit) ? audit : [];
+  const newest = log.length > 0 && log[log.length - 1] && typeof log[log.length - 1] === 'object' ? log[log.length - 1].at : null;
+  return JSON.stringify([settings && typeof settings === 'object' ? (settings.revision ?? null) : null, log.length, newest ?? null]);
+};
 
 // The closed accounts among the answers, counting the updated ones. Only
 // answers for accounts we sent count.
@@ -234,7 +272,8 @@ const readAnswers = (answers, accounts, counts) => {
  * @param {Function} deps.beginsWith  WhereConditions.beginsWith from @forge/kvs.
  * @param {Function} deps.reportPersonalData  privacy.reportPersonalData.
  * @param {Function} deps.enqueue  (body, { delayInSeconds }) => Promise;
- *   pushes { cursor, cycle, attempt } onto the continuation queue.
+ *   pushes { cursor, cycle, attempt, reported, previousMarker } onto the
+ *   continuation queue. None of it is personal data.
  * @param {Function} [deps.now]  () => Date, for tests.
  * @param {Function} [deps.clock]  () => milliseconds, for the time budget.
  * @param {number} [deps.timeBudgetMs]
@@ -329,12 +368,19 @@ export const createPrivacyReporter = ({
     const closed = readAnswers(answers, accounts, counts);
     if (closed.size === 0) return;
 
-    // Read again just before writing, so an admin's save since the first read
-    // is kept. KVS has no compare-and-set on a plain key, so a save in the
-    // same instant could still be overwritten; it is in the log either way.
+    // Concurrency with an admin saving the settings (../settings/store.js):
+    // we read both keys, build the cleared copies, then read `revision` and
+    // the log once more just before execute(). If an admin saved in between,
+    // the clear is skipped for this cycle and counted; the account stays
+    // closed, so the next cycle clears it. A very small window remains: a
+    // save that commits after that last read and before execute() is
+    // overwritten, together with its log entry. It cannot be closed here,
+    // because @forge/kvs 2.1.1 only supports transaction conditions
+    // (check(), or conditions on set) for custom entities, not plain keys.
     try {
       const settings = await kvs.get(SETTINGS_KEY);
       const audit = await kvs.get(AUDIT_KEY);
+      const readVersion = settingsVersion(settings, audit);
       const transaction = kvs.transact();
       let changed = false;
       if (settings && typeof settings === 'object' && closed.has(settings.updatedBy)) {
@@ -348,7 +394,15 @@ export const createPrivacyReporter = ({
         );
         changed = true;
       }
-      if (changed) await transaction.execute();
+      if (changed) {
+        const nowVersion = settingsVersion(await kvs.get(SETTINGS_KEY), await kvs.get(AUDIT_KEY));
+        if (nowVersion !== readVersion) {
+          counts.clearSkipped += closed.size;
+          logger.warn('CareSignal privacy: the settings were saved during the clear; clearing again next cycle');
+          return;
+        }
+        await transaction.execute();
+      }
       counts.cleared += closed.size;
     } catch (error) {
       counts.deleteFailed += closed.size;
@@ -359,12 +413,17 @@ export const createPrivacyReporter = ({
   /**
    * Page through the records from `cursor` until done, out of time, or a
    * page needs a retry later. `attempt` is how many times the page at
-   * `cursor` has been tried before. Resolves to { counts, done, failed }.
+   * `cursor` has been tried before. `reportedBefore` is how many accounts
+   * earlier invocations of this cycle reported, and `previousMarker` the
+   * marker from before the cycle; both travel in every queue event, so the
+   * invocation that ends the cycle can roll it back (see endCycle).
+   * Resolves to { counts, done, failed }.
    */
-  const run = async ({ cursor = null, cycle, attempt = 0, counts = emptyCounts() }) => {
+  const run = async ({ cursor = null, cycle, attempt = 0, counts = emptyCounts(), reportedBefore = 0, previousMarker = null }) => {
     const started = clock();
     let next = cursor;
     let tries = attempt;
+    const body = (fields) => ({ ...fields, cycle, reported: reportedBefore + counts.reported, previousMarker });
     for (;;) {
       let page;
       try {
@@ -379,7 +438,7 @@ export const createPrivacyReporter = ({
         if (isRetryable(outcome.error) && tries < MAX_RETRIES) {
           const delayInSeconds = retryDelaySeconds(outcome.error, tries + 1);
           try {
-            await enqueue({ cursor: next, cycle, attempt: tries + 1 }, { delayInSeconds });
+            await enqueue(body({ cursor: next, attempt: tries + 1 }), { delayInSeconds });
             logger.warn(
               `CareSignal privacy: report failed: ${errorName(outcome.error)}; retry ${tries + 1} of ${MAX_RETRIES} in ${delayInSeconds} s; ${summary(counts)}`
             );
@@ -399,7 +458,7 @@ export const createPrivacyReporter = ({
       next = page.nextCursor;
       if (clock() - started >= timeBudgetMs) {
         try {
-          await enqueue({ cursor: next, cycle, attempt: 0 }, { delayInSeconds: 0 });
+          await enqueue(body({ cursor: next, attempt: 0 }), { delayInSeconds: 0 });
           logger.info(`CareSignal privacy: report cycle continues in the queue: ${summary(counts)}`);
           return { counts, done: false, failed: false };
         } catch (error) {
@@ -407,6 +466,30 @@ export const createPrivacyReporter = ({
           return { counts, done: false, failed: true };
         }
       }
+    }
+  };
+
+  /**
+   * After an invocation of a cycle: if it ended the cycle (did not hand over
+   * to the queue), reports failed, and nothing in the whole cycle reached
+   * Atlassian, put back the marker from before the cycle (or remove the
+   * marker if there was none), so the next daily run tries again instead of
+   * waiting a week. Only if the marker is still exactly this cycle's.
+   */
+  const endCycle = async ({ result, cycle, reportedBefore, previousMarker }) => {
+    const ended = result.done || result.failed;
+    const reported = reportedBefore + result.counts.reported;
+    if (!ended || reported > 0 || !(result.failed || result.counts.pagesSkipped > 0)) return result;
+    try {
+      const marker = await kvs.get(CYCLE_KEY);
+      if (!marker || typeof marker !== 'object' || marker.startedAt !== cycle) return result;
+      if (previousMarker) await kvs.set(CYCLE_KEY, previousMarker);
+      else await kvs.delete(CYCLE_KEY);
+      logger.warn('CareSignal privacy: nothing was reported this cycle; the next daily run tries again');
+      return { ...result, rolledBack: true };
+    } catch (error) {
+      logger.error(`CareSignal privacy: resetting the report cycle failed: ${errorName(error)}`);
+      return result;
     }
   };
 
@@ -453,35 +536,27 @@ export const createPrivacyReporter = ({
       return { skipped: true };
     }
 
+    const previousMarker = markerForEvent(previous);
     const counts = emptyCounts();
     await reportSettings(counts);
-    const result = await run({ cursor: null, cycle, counts });
-    // This invocation ended the cycle (it did not hand over to the queue) and
-    // nothing reached Atlassian: let the next daily run try again.
-    const ended = result.done || result.failed;
-    if (ended && result.counts.reported === 0 && (result.failed || result.counts.pagesSkipped > 0)) {
-      try {
-        if (previous === undefined) await kvs.delete(CYCLE_KEY);
-        else await kvs.set(CYCLE_KEY, previous);
-      } catch (error) {
-        logger.error(`CareSignal privacy: resetting the report cycle failed: ${errorName(error)}`);
-      }
-    }
-    return result;
+    const result = await run({ cursor: null, cycle, counts, previousMarker });
+    return endCycle({ result, cycle, reportedBefore: 0, previousMarker });
   };
 
   /**
    * The queue consumer: carry on a cycle from the event body
-   * { cursor, cycle, attempt }. Delivery is at least once, and an invocation
-   * that times out or throws is redelivered (see the top of this file), so
-   * an event can arrive twice or late. One whose `cycle` is not the cycle in
-   * the marker is stale and dropped. Never throws itself.
+   * { cursor, cycle, attempt, reported, previousMarker }. Delivery is at
+   * least once, and an invocation that times out or throws is redelivered
+   * (see the top of this file), so an event can arrive twice or late. One
+   * from another cycle (sameCycle) is stale and dropped. Never throws itself.
    */
   const continueCycle = async (body) => {
     const done = { counts: emptyCounts(), done: true, failed: false };
     const cursor = body && typeof body.cursor === 'string' && body.cursor ? body.cursor : null;
     const cycle = body && typeof body.cycle === 'string' ? body.cycle : null;
     const attempt = body && Number.isInteger(body.attempt) && body.attempt >= 0 && body.attempt <= MAX_RETRIES ? body.attempt : 0;
+    const reportedBefore = body && Number.isInteger(body.reported) && body.reported >= 0 ? body.reported : 0;
+    const previousMarker = markerForEvent(body && body.previousMarker);
     // A null cursor is only valid for a retry of the first page.
     if (!cycle || (!cursor && attempt === 0)) {
       logger.warn('CareSignal privacy: queue event without a cursor or cycle; ignored');
@@ -494,11 +569,12 @@ export const createPrivacyReporter = ({
       logger.error(`CareSignal privacy: reading the report cycle failed: ${errorName(error)}; queue event dropped`);
       return { ...done, done: false, failed: true };
     }
-    if (!marker || typeof marker !== 'object' || marker.startedAt !== cycle) {
+    if (!sameCycle(marker, cycle)) {
       logger.warn('CareSignal privacy: queue event from an earlier report cycle; dropped');
       return { ...done, stale: true };
     }
-    return run({ cursor, cycle, attempt });
+    const result = await run({ cursor, cycle, attempt, reportedBefore, previousMarker });
+    return endCycle({ result, cycle, reportedBefore, previousMarker });
   };
 
   return { startCycle, continueCycle };
