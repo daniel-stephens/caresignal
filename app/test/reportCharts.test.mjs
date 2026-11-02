@@ -4,15 +4,15 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { reportDisplay, baselineDisplay, summaryRows, MISSING } from '../src/frontend/reportView.js';
+import { reportDisplay, baselineDisplay, summaryRows, countText, MISSING } from '../src/frontend/reportView.js';
 import {
   overviewTiles,
   categoryChartData,
   responseChartData,
   reviewChartData,
   weeklyFlaggedData,
-  localDate,
   TILE_LABELS,
+  CATEGORY_PALETTE,
 } from '../src/frontend/reportCharts.js';
 
 const figures = (tickets, responded, median, p90) => ({
@@ -132,20 +132,28 @@ describe('overview tiles', () => {
     assert.ok(overviewTiles(reportDisplay(calm), baselineDisplay(baselineResult), calm).every((t) => !t.crisis));
   });
 
-  test('tiles are read by label: an extra tile (PR #52) shifts nothing, and support is "of which"', () => {
-    const result = makeResult();
+  // The display as it looks after PR #52: reportDisplay adds the support
+  // tile itself once #52 is merged; before that, this adds it the same
+  // way (after "Escalated", from identified.support), never twice.
+  const displayWithSupport = (result) => {
     const display = reportDisplay(result);
     const tiles = display.identified.tiles;
+    if (tiles.some((t) => t.label === TILE_LABELS.support)) return display;
     const at = tiles.findIndex((t) => t.label === 'Escalated');
-    const withSupport = {
-      ...display,
-      identified: {
-        ...display.identified,
-        tiles: [...tiles.slice(0, at + 1), { label: TILE_LABELS.support, value: '2' }, ...tiles.slice(at + 1), { label: 'Something new', value: '9' }],
-      },
-    };
-    const before = overviewTiles(display, baselineDisplay(baselineResult), result);
-    const after = overviewTiles(withSupport, baselineDisplay(baselineResult), result);
+    const support = { label: TILE_LABELS.support, value: countText(result.identified.support) };
+    return { ...display, identified: { ...display.identified, tiles: [...tiles.slice(0, at + 1), support, ...tiles.slice(at + 1)] } };
+  };
+  const withoutSupport = (display) => ({
+    ...display,
+    identified: { ...display.identified, tiles: display.identified.tiles.filter((t) => t.label !== TILE_LABELS.support) },
+  });
+
+  test('tiles are read by label: the support tile (PR #52) shifts nothing, and is "of which"', () => {
+    const base = makeResult();
+    const result = makeResult({ identified: { ...base.identified, support: 2 } });
+    const baseline = baselineDisplay(baselineResult);
+    const after = overviewTiles(displayWithSupport(result), baseline, result);
+    const before = overviewTiles(withoutSupport(reportDisplay(result)), baseline, result);
     assert.deepEqual(
       after.map((t) => t.value),
       before.map((t) => t.value)
@@ -154,14 +162,28 @@ describe('overview tiles', () => {
     assert.equal(tileBy(after, 'escalated').value, '5');
     assert.equal(tileBy(after, 'escalated').compare, 'of 12 flagged · of which 2 marked as support need');
     assert.equal(tileBy(before, 'escalated').compare, 'of 12 flagged');
-    assert.ok(after.every((t) => t.value !== '9'));
+    // An unknown extra tile is ignored.
+    const display = displayWithSupport(result);
+    const extra = { ...display, identified: { ...display.identified, tiles: [{ label: 'Something new', value: '9' }, ...display.identified.tiles] } };
+    assert.deepEqual(overviewTiles(extra, baseline, result), after);
   });
 
-  test('baseline loading and failed', () => {
+  test('a support count that could not be worked out (null) adds no "of which" line', () => {
+    const base = makeResult();
+    const result = makeResult({ identified: { ...base.identified, support: null } });
+    const display = displayWithSupport(result);
+    assert.equal(display.identified.tiles.find((t) => t.label === TILE_LABELS.support).value, MISSING);
+    assert.equal(tileBy(overviewTiles(display, baselineDisplay(baselineResult), result), 'escalated').compare, 'of 12 flagged');
+  });
+
+  test('baseline loading, failed, or missing', () => {
     const result = makeResult();
     const display = reportDisplay(result);
     assert.equal(tileBy(overviewTiles(display, baselineDisplay(undefined), result), 'median').compare, 'baseline loading…');
-    assert.equal(tileBy(overviewTiles(display, baselineDisplay(null), result), 'median').compare, `unflagged baseline ${MISSING}`);
+    assert.equal(tileBy(overviewTiles(display, baselineDisplay(null), result), 'median').compare, "baseline couldn't load");
+    assert.equal(tileBy(overviewTiles(display, baselineDisplay({ ok: false }), result), 'median').compare, "baseline couldn't load");
+    // No baseline display at all never reads "loading" for ever.
+    assert.equal(tileBy(overviewTiles(display, null, result), 'median').compare, "baseline couldn't load");
   });
 
   test('flagged tickets not read: sample tiles show —', () => {
@@ -184,6 +206,11 @@ describe('chart data', () => {
       { category: 'Health', series: 'Escalated', count: 2 },
       { category: 'Health', series: 'Crisis', count: 1 },
     ]);
+    // The palette names every series.
+    assert.deepEqual(
+      CATEGORY_PALETTE.map((c) => c.key),
+      ['Flagged', 'Escalated', 'Crisis']
+    );
   });
 
   test('categories: zero tickets or failed counts give null', () => {
@@ -202,24 +229,45 @@ describe('chart data', () => {
 
   test('response: the same whole minutes as the table, baseline when ready', () => {
     const result = makeResult();
-    assert.deepEqual(responseChartData(result, baselineDisplay(baselineResult)), [
-      { measure: 'Median', group: 'Escalated (flagged)', minutes: 190 },
-      { measure: 'Median', group: 'Unflagged baseline', minutes: 95 },
-      { measure: '90th percentile', group: 'Escalated (flagged)', minutes: 600 },
-      { measure: '90th percentile', group: 'Unflagged baseline', minutes: 300 },
-    ]);
+    assert.deepEqual(responseChartData(result, baselineDisplay(baselineResult)), {
+      rows: [
+        { measure: 'Median', group: 'Escalated (flagged)', minutes: 190 },
+        { measure: 'Median', group: 'Unflagged baseline', minutes: 95 },
+        { measure: '90th percentile', group: 'Escalated (flagged)', minutes: 600 },
+        { measure: '90th percentile', group: 'Unflagged baseline', minutes: 300 },
+      ],
+      left: [],
+    });
     // Loading or failed baseline: escalated only.
-    assert.equal(responseChartData(result, baselineDisplay(undefined)).length, 2);
-    assert.equal(responseChartData(result, baselineDisplay(null)).length, 2);
+    assert.equal(responseChartData(result, baselineDisplay(undefined)).rows.length, 2);
+    assert.equal(responseChartData(result, baselineDisplay(null)).rows.length, 2);
     // No replies at all: null.
     const none = makeResult({ response: { ...result.response, all: figures(2, 0, null, null) } });
     assert.equal(responseChartData(none, baselineDisplay(null)), null);
     assert.equal(responseChartData(makeResult({ response: null }), baselineDisplay(undefined)), null);
   });
 
-  test('review: the three counts, or null', () => {
+  test('response: 48 hours or more is named with the table words, not charted', () => {
+    const base = makeResult();
+    const long = 48 * 60 + 30; // the table shows "2 days 0 h"
+    const result = makeResult({ response: { ...base.response, all: figures(5, 4, 2879, long) } });
+    const data = responseChartData(result, baselineDisplay(null));
+    assert.deepEqual(data.rows, [{ measure: 'Median', group: 'Escalated (flagged)', minutes: 2879 }]);
+    const display = reportDisplay(result);
+    const all = display.response.rows.find((r) => r.key === 'all');
+    assert.equal(all.p90, '2 days 0 h');
+    assert.deepEqual(data.left, [`Escalated (flagged), 90th percentile: ${all.p90}`]);
+    // Below the limit the table shows exact minutes, so the chart agrees.
+    assert.equal(all.median, '47 h 59 min');
+    // All too long: no chart rows, only the note.
+    const allLong = makeResult({ response: { ...base.response, all: figures(5, 4, long, long) } });
+    assert.equal(responseChartData(allLong, baselineDisplay(null)).rows, null);
+    assert.equal(responseChartData(allLong, baselineDisplay(null)).left.length, 2);
+  });
+
+  test('review: the three counts with the Review tab labels, or null', () => {
     assert.deepEqual(reviewChartData(makeResult()), [
-      { label: 'Pending', count: 6 },
+      { label: 'Pending review', count: 6 },
       { label: 'Confirmed', count: 4 },
       { label: 'Dismissed', count: 2 },
     ]);
@@ -228,34 +276,73 @@ describe('chart data', () => {
     assert.equal(reviewChartData(makeResult({ review: { ...rv, dismissed: null } })), null);
   });
 
-  test('per week: weeks from Monday in the report time zone, zeros included', () => {
-    assert.equal(localDate('2026-10-11T23:30:00.000Z', 'Europe/London'), '2026-10-12');
-    assert.equal(localDate('2026-10-11T23:30:00.000Z', 'Not/AZone'), '2026-10-11');
-    assert.deepEqual(weeklyFlaggedData(makeResult()), [
-      { week: 'w/c 28 Sep', count: 0 },
-      { week: 'w/c 5 Oct', count: 2 },
-      { week: 'w/c 12 Oct', count: 1 },
-      { week: 'w/c 19 Oct', count: 0 },
-      { week: 'w/c 26 Oct', count: 1 },
-    ]);
+  test('per week: weeks from Monday in the report time zone, zeros and part weeks marked', () => {
+    // 23:30 UTC on Sun 11 Oct is Mon 12 Oct in London (BST).
+    assert.deepEqual(weeklyFlaggedData(makeResult()), {
+      rows: [
+        { week: 'w/c 28 Sep (part)', count: 0 },
+        { week: 'w/c 5 Oct', count: 2 },
+        { week: 'w/c 12 Oct', count: 1 },
+        { week: 'w/c 19 Oct', count: 0 },
+        { week: 'w/c 26 Oct (part)', count: 1 },
+      ],
+      shown: 4,
+      total: 4,
+    });
   });
 
-  test('per week: null without rows, without dates, or for a single week', () => {
+  test('per week: rows at the edges of the period are never dropped (null time zone)', () => {
+    const base = makeResult();
+    // The period is 1 to 31 Oct in the viewer's zone; with no zone the
+    // dates are read in UTC, so these fall on 30 Sep and 1 Nov.
+    const rows = [row('ES-1', '2026-09-30T23:30:00.000Z'), row('ES-2', '2026-10-14T09:00:00.000Z'), row('ES-3', '2026-11-01T00:30:00.000Z')];
+    const data = weeklyFlaggedData(makeResult({ scope: { ...base.scope, timeZone: null }, rows }));
+    assert.equal(data.rows[0].count, 1);
+    assert.equal(data.rows[data.rows.length - 1].count, 1);
+    assert.equal(data.shown, 3);
+  });
+
+  test('per week: the weeks add up to the rows read', () => {
+    for (const zone of ['Europe/London', 'Pacific/Kiritimati', 'Pacific/Pago_Pago', null]) {
+      const result = makeResult({ scope: { ...makeResult().scope, timeZone: zone } });
+      const data = weeklyFlaggedData(result);
+      assert.equal(
+        data.rows.reduce((sum, w) => sum + w.count, 0),
+        result.rows.length,
+        String(zone)
+      );
+      assert.equal(data.shown, data.total);
+    }
+    // A row without a creation time is counted out, and the page says so.
+    const data = weeklyFlaggedData(makeResult({ rows: [...makeResult().rows, { key: 'ES-9', created: null }] }));
+    assert.deepEqual([data.shown, data.total], [4, 5]);
+  });
+
+  test('per week: null without rows, without dates, or when the period is within one Monday-to-Sunday week', () => {
     assert.equal(weeklyFlaggedData(makeResult({ rows: null })), null);
     assert.equal(weeklyFlaggedData(makeResult({ rows: [] })), null);
     assert.equal(weeklyFlaggedData(makeResult({ rows: [{ key: 'ES-1' }] })), null);
     const oneWeek = makeResult({ scope: { ...makeResult().scope, period: { from: '2026-10-05', to: '2026-10-11' } } });
     assert.equal(weeklyFlaggedData(oneWeek), null);
+    // Two days across a Sunday/Monday boundary are two weeks: drawn.
+    const twoDays = makeResult({ scope: { ...makeResult().scope, period: { from: '2026-10-11', to: '2026-10-12' } } });
+    assert.equal(weeklyFlaggedData(twoDays).rows.length, 2);
   });
 
-  test('chart data carries counts, durations and fixed words only', () => {
-    const result = makeResult();
+  test('tiles and chart data carry counts, durations and fixed words only', () => {
+    const base = makeResult();
+    // Fields the report never returns, planted to show nothing passes them through.
+    const leaky = (r) => ({ ...r, reporter: 'Jane Customer', accountId: '5b10ac8d82e05b22cc7d4ef5', summary: 'SECRET text' });
+    const result = makeResult({ rows: base.rows.map(leaky) });
     const all = JSON.stringify([
+      overviewTiles(reportDisplay(result), baselineDisplay(baselineResult), result),
       categoryChartData(result),
       responseChartData(result, baselineDisplay(baselineResult)),
       reviewChartData(result),
       weeklyFlaggedData(result),
     ]);
-    assert.ok(!/ES-\d/.test(all));
+    assert.ok(!/ES-\d/.test(all), 'ticket key');
+    assert.ok(!/[0-9a-f]{24}|\d{6}:[0-9a-f-]{36}/i.test(all), 'account id');
+    for (const secret of ['Jane', 'Customer', 'SECRET']) assert.ok(!all.includes(secret), secret);
   });
 });
