@@ -17,7 +17,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   Box,
   Button,
-  ButtonGroup,
   Heading,
   HelperMessage,
   Inline,
@@ -42,7 +41,6 @@ import {
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import {
-  GET_STARTED_TITLE,
   GET_STARTED_INTRO,
   QUEUE_TITLE,
   QUEUE_INTRO,
@@ -76,6 +74,7 @@ import {
   projectOptions,
   backfillDisplay,
 } from './getStartedView.js';
+import { Card } from './Card.jsx';
 
 // Call a resolver and always get { ok, ... } back, even if invoke rejects.
 const call = async (name, payload) => {
@@ -231,7 +230,9 @@ const BackfillStep = ({ projects, initial, unavailable }) => {
         )}
         {typeKey ? <HelperMessage>{PROJECT_KEY_HELP}</HelperMessage> : null}
       </Stack>
-      <ButtonGroup label="Check recent tickets">
+      {/* An Inline, not a ButtonGroup: inside a Stack a ButtonGroup
+          stretched the buttons across the page. These stay normal width. */}
+      <Inline space="space.100" alignBlock="center" shouldWrap>
         <Button appearance="primary" onClick={askToStart} isDisabled={busy || !display.canStart || !projectKey}>
           {START_TEXT}
         </Button>
@@ -245,7 +246,7 @@ const BackfillStep = ({ projects, initial, unavailable }) => {
             {RESUME_TEXT}
           </Button>
         ) : null}
-      </ButtonGroup>
+      </Inline>
       <ModalTransition>
         {preview ? (
           <Modal onClose={() => setPreview(null)}>
@@ -290,7 +291,13 @@ const ResultsStep = ({ projectKey }) => {
   );
 };
 
-export const GetStarted = () => {
+/**
+ * Load what the Get started tab shows (getGetStarted). The settings page
+ * (./admin.jsx) calls this once, because it also uses the result to pick
+ * the tab it opens on (defaultSettingsTab in ./settingsView.js), and passes
+ * it to <GetStarted>. Returns { data, error, refreshing, load }.
+ */
+export const useGetStarted = () => {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -305,12 +312,19 @@ export const GetStarted = () => {
     } else {
       setError(result.error);
     }
+    return result;
   }, []);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  return { data, error, refreshing, load };
+};
+
+// The Get started tab. The tab itself is named "Get started", so there is no
+// second heading here, only the intro.
+export const GetStarted = ({ data, error, refreshing, onRefresh }) => {
   let body;
   if (error) {
     body = (
@@ -324,18 +338,26 @@ export const GetStarted = () => {
     const firstProject = Array.isArray(data.projects) && data.projects.length ? data.projects[0].key : null;
     body = (
       <Stack space="space.300">
-        <HealthStep health={data.health} onRefresh={load} refreshing={refreshing} />
-        <BackfillStep projects={data.projects} initial={data.backfill} unavailable={data.backfillUnavailable === true} />
-        <ResultsStep projectKey={(data.backfill && data.backfill.projectKey) || firstProject} />
+        <Card>
+          <HealthStep health={data.health} onRefresh={onRefresh} refreshing={refreshing} />
+        </Card>
+        <Card>
+          <BackfillStep projects={data.projects} initial={data.backfill} unavailable={data.backfillUnavailable === true} />
+        </Card>
+        <Card>
+          <ResultsStep projectKey={(data.backfill && data.backfill.projectKey) || firstProject} />
+        </Card>
       </Stack>
     );
   }
 
+  // Each step sits in its own Card, so the four steps read as four groups.
   return (
     <Stack space="space.300">
-      <Heading size="medium">{GET_STARTED_TITLE}</Heading>
       <Text>{GET_STARTED_INTRO}</Text>
-      <QueueStep />
+      <Card>
+        <QueueStep />
+      </Card>
       {body}
     </Stack>
   );

@@ -38,7 +38,7 @@ export const CHECK_AGAIN_TEXT = 'Check again';
 
 // 3. Check recent tickets.
 export const BACKFILL_TITLE = '3. Check recent tickets';
-export const BACKFILL_INTRO = `Tickets created before CareSignal was installed have not been checked, so the panel, the gadget and the report start empty. This checks the unresolved, unchecked tickets created in the last ${BACKFILL_DAYS} days in one service project, oldest first, up to ${BACKFILL_CAP} tickets per run. It uses your settings below, so escalated tickets get the same priority change and internal note as new tickets. Resolved tickets are skipped, even if they are resolved while the run is going. Tickets that already have a result, including any an agent confirmed or dismissed, are never checked again. You confirm before anything starts.`;
+export const BACKFILL_INTRO = `Tickets created before CareSignal was installed have not been checked, so the panel, the gadget and the report start empty. This checks the unresolved, unchecked tickets created in the last ${BACKFILL_DAYS} days in one service project, oldest first, up to ${BACKFILL_CAP} tickets per run. It uses your settings on the Settings tab, so escalated tickets get the same priority change and internal note as new tickets. Resolved tickets are skipped, even if they are resolved while the run is going. Tickets that already have a result, including any an agent confirmed or dismissed, are never checked again. You confirm before anything starts.`;
 export const PROJECT_LABEL = 'Service project';
 export const PROJECT_KEY_HELP = 'The project key, such as SUP.';
 export const START_TEXT = 'Check recent tickets';
@@ -130,7 +130,7 @@ const llmRow = (llm = {}) => {
     return { detail: 'The AI check can reach the Atlassian-hosted model.', action: null };
   }
   if (llm.status === HEALTH.OFF && llm.code === 'setting') {
-    return { detail: 'The AI check is turned off in the settings below. Tickets are checked with the phrase rules only.', action: 'Turn on Use the AI check below to catch subtler wording.' };
+    return { detail: 'The AI check is turned off on the Settings tab. Tickets are checked with the phrase rules only.', action: 'Turn on Use the AI check on the Settings tab to catch subtler wording.' };
   }
   if (llm.status === HEALTH.OFF) {
     return {
