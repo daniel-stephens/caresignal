@@ -14,6 +14,9 @@ const STATUS = {
   dismissed: { text: 'Dismissed', appearance: 'default' },
 };
 export const statusLozenge = (status) => STATUS[status] || STATUS.pending;
+// A ticket an agent marked as a support need (issue #39): blue, never green,
+// so it never reads as "resolved".
+export const SUPPORT_LOZENGE = { text: 'Support need', appearance: 'new' };
 
 // The wording the agent panel uses for a crisis. The status banner uses the
 // same words, so the two never disagree.

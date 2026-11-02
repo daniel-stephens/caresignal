@@ -420,12 +420,61 @@ describe('history view helpers', () => {
 
   test('the wording says "this reporter", never asserts the same customer', () => {
     assert.equal(HISTORY_TITLE, 'Earlier flagged tickets from this reporter');
-    assert.equal(HISTORY_SEEN_BEFORE_HELP, 'An agent confirmed signals on an earlier ticket from this reporter.');
+    assert.equal(HISTORY_SEEN_BEFORE_HELP, 'An agent confirmed signals, or marked a support need, on an earlier ticket from this reporter.');
     assert.match(HISTORY_INTRO_TEXT, /this reporter/);
     for (const text of [HISTORY_TITLE, HISTORY_INTRO_TEXT, HISTORY_SEEN_BEFORE_HELP]) assert.doesNotMatch(text, /this customer|same customer/);
     assert.equal(
       HISTORY_SHARED_TEXT,
       'This reporter has raised several flagged tickets. If this is a shared or organisation account, these may be about different people.'
     );
+  });
+});
+
+// Issue #39 (PR #72 review): a ticket an agent marked as a support need shows
+// as a blue "Support need" in the history, never a green "Confirmed".
+describe('history: tickets marked as a support need', () => {
+  const marked = () =>
+    property([signal('disability', 'Disability or accessibility need')], {
+      status: 'confirmed',
+      outcome: 'support',
+      supportMarked: 'true',
+      decidedAt: '2026-10-02T09:00:00.000Z',
+    });
+
+  test('historyItem carries outcome "support" only for a marked ticket', () => {
+    const item = historyItem(searchIssue('1', 'SUP-1', null, marked()));
+    assert.equal(item.outcome, 'support');
+    assert.equal(item.status, 'confirmed');
+    const confirmed = historyItem(searchIssue('2', 'SUP-2', null, property([signal('medical', 'Serious illness')], { status: 'confirmed' })));
+    assert.equal('outcome' in confirmed, false);
+  });
+
+  test('a crisis is never shown as a support need, even with a stale mark', () => {
+    const prop = { ...marked(), crisis: 'true', signals: [signal('mental_health', 'Mental health', { crisis: true })] };
+    const item = historyItem(searchIssue('1', 'SUP-1', null, prop));
+    assert.equal('outcome' in item, false);
+    assert.equal(item.crisis, true);
+  });
+
+  test('a marked support need still counts as seen before', () => {
+    assert.equal(historyFrom({ issues: [searchIssue('1', 'SUP-1', null, marked())], isLast: true }, ISSUE_ID).seenBefore, true);
+  });
+
+  test('historyDisplay shows a blue "Support need", never "Confirmed", for it', () => {
+    const shown = historyDisplay({
+      ok: true,
+      history: {
+        items: [
+          { key: 'SUP-1', created: null, labels: ['Disability'], status: 'confirmed', outcome: 'support', crisis: false },
+          { key: 'SUP-2', created: null, labels: ['Medical'], status: 'confirmed', crisis: false },
+          { key: 'SUP-3', created: null, labels: ['Mental health'], status: 'confirmed', outcome: 'support', crisis: true },
+        ],
+        seenBefore: true,
+        more: false,
+      },
+    });
+    assert.deepEqual(shown.items[0].status, { text: 'Support need', appearance: 'new' });
+    assert.deepEqual(shown.items[1].status, { text: 'Confirmed', appearance: 'success' });
+    assert.equal(shown.items[2].status.text, 'Confirmed');
   });
 });
