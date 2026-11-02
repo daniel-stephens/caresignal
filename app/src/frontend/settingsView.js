@@ -15,6 +15,7 @@ import {
   settingsOf,
 } from '../shared/settings.js';
 import { HEALTH, BACKFILL_STATUS } from '../shared/getStarted.js';
+import { GET_STARTED_TITLE } from './getStartedView.js';
 import { formatDateTime } from './view.js';
 
 export const PAGE_TITLE = 'CareSignal settings';
@@ -221,7 +222,7 @@ export const auditRows = (audit, locale) =>
 
 // The three tabs, in order. The index of each is what UI Kit Tabs use.
 export const SETTINGS_TABS = Object.freeze([
-  { key: 'start', label: 'Get started' },
+  { key: 'start', label: GET_STARTED_TITLE },
   { key: 'settings', label: 'Settings' },
   { key: 'changes', label: AUDIT_TITLE },
 ]);
@@ -236,13 +237,23 @@ export const settingsTabIndex = (key) => Math.max(0, SETTINGS_TABS.findIndex((t)
  *               ticket has been checked) and no "Check recent tickets" run
  *               is going;
  *   'start'     otherwise: something still needs doing, the checks could
- *               not be read, or a run is going, so its progress is in view.
+ *               not be read, or a run needs to be seen. That is a run that
+ *               is going (its progress), has stopped reporting (stale), has
+ *               failed, has tickets that could not be checked or whose
+ *               priority change or note failed, or whose state could not be
+ *               read (backfillUnavailable).
  */
 export const defaultSettingsTab = (getStarted) => {
   if (!getStarted || getStarted.ok !== true) return 'start';
+  if (getStarted.backfillUnavailable === true) return 'start';
   const run = getStarted.backfill;
-  const running = Boolean(run) && (run.status === BACKFILL_STATUS.RUNNING || run.status === BACKFILL_STATUS.STOPPING) && !run.stale;
-  if (running) return 'start';
+  if (run) {
+    const active = run.status === BACKFILL_STATUS.RUNNING || run.status === BACKFILL_STATUS.STOPPING;
+    const count = (n) => (Number.isFinite(n) ? n : 0);
+    if (active || run.stale || run.status === BACKFILL_STATUS.FAILED || count(run.failed) > 0 || count(run.actionErrors) > 0) {
+      return 'start';
+    }
+  }
   const health = getStarted.health || {};
   const working = ['llm', 'index', 'lastChecked'].every((key) => health[key] && health[key].status === HEALTH.PASS);
   return working ? 'settings' : 'start';

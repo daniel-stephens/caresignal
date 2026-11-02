@@ -53,11 +53,28 @@ test('opens on Get started when any check is not Working', () => {
 test('opens on Get started while a run is going, so its progress is in view', () => {
   assert.equal(defaultSettingsTab(result(allWorking, { status: 'running', checked: 3 })), 'start');
   assert.equal(defaultSettingsTab(result(allWorking, { status: 'stopping', checked: 3 })), 'start');
-  // A run that stopped reporting is not "going"; finished runs do not count.
-  assert.equal(defaultSettingsTab(result(allWorking, { status: 'running', stale: true })), 'settings');
-  for (const status of ['done', 'stopped', 'failed']) {
-    assert.equal(defaultSettingsTab(result(allWorking, { status })), 'settings', status);
+});
+
+test('opens on Get started when a run needs attention', () => {
+  // Stopped reporting (stale), while running or stopping.
+  assert.equal(defaultSettingsTab(result(allWorking, { status: 'running', stale: true })), 'start');
+  assert.equal(defaultSettingsTab(result(allWorking, { status: 'stopping', stale: true })), 'start');
+  // Failed.
+  assert.equal(defaultSettingsTab(result(allWorking, { status: 'failed', checked: 4 })), 'start');
+  // Finished, but some tickets could not be checked.
+  assert.equal(defaultSettingsTab(result(allWorking, { status: 'done', failed: 2 })), 'start');
+  // Finished, but a priority change or a note failed.
+  assert.equal(defaultSettingsTab(result(allWorking, { status: 'done', actionErrors: 1 })), 'start');
+  assert.equal(defaultSettingsTab(result(allWorking, { status: 'stopped', actionErrors: 1 })), 'start');
+  // The run's state could not be read.
+  assert.equal(defaultSettingsTab({ ...result(allWorking), backfillUnavailable: true }), 'start');
+});
+
+test('a finished or stopped run with nothing wrong does not hold the page on Get started', () => {
+  for (const status of ['done', 'stopped']) {
+    assert.equal(defaultSettingsTab(result(allWorking, { status, checked: 10, failed: 0, actionErrors: 0 })), 'settings', status);
   }
+  assert.equal(defaultSettingsTab({ ...result(allWorking), backfillUnavailable: false }), 'settings');
 });
 
 test('opens on Get started when the checks could not be read', () => {

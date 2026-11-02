@@ -243,18 +243,32 @@ const App = () => {
   const [notice, setNotice] = useState(null);
   // Changes on every load, so the form starts again from the saved values.
   const [formKey, setFormKey] = useState(0);
-  // "Get started" (issue #56) loads on its own, so the settings form never
-  // waits for the health checks to run.
+  // The Get started checks (issue #56). They load in parallel with the
+  // settings and can take a few seconds (the AI check has a 5 second
+  // timeout), so nothing on the page waits for them.
   const getStarted = useGetStarted();
-  // The selected tab's key (see SETTINGS_TABS), or null until the Get
-  // started checks have loaded and picked the first one (issue #71).
-  const [tab, setTab] = useState(null);
+  // The selected tab's key (see SETTINGS_TABS). The tabs show at once, on
+  // Settings, with each tab showing its own spinner until its data is in.
+  const [tab, setTab] = useState('settings');
+  // True once the admin clicks a tab. Until then, the tab is chosen again
+  // when the checks arrive (defaultSettingsTab, issue #71); after that the
+  // page never moves them away from the tab they chose.
+  const [chosen, setChosen] = useState(false);
+  // True once the checks have picked the tab, so it is only picked once.
+  const [picked, setPicked] = useState(false);
 
   useEffect(() => {
-    if (tab !== null) return;
-    if (getStarted.data) setTab(defaultSettingsTab(getStarted.data));
-    else if (getStarted.error) setTab(defaultSettingsTab(null));
-  }, [tab, getStarted.data, getStarted.error]);
+    if (chosen || picked) return;
+    if (getStarted.data || getStarted.error) {
+      setPicked(true);
+      setTab(defaultSettingsTab(getStarted.data || null));
+    }
+  }, [chosen, picked, getStarted.data, getStarted.error]);
+
+  const chooseTab = (index) => {
+    setChosen(true);
+    setTab(SETTINGS_TABS[index] ? SETTINGS_TABS[index].key : 'start');
+  };
 
   const load = useCallback(async () => {
     const result = await call('getSettings');
@@ -340,12 +354,12 @@ const App = () => {
 
   // No page heading: Jira already shows the module title ("CareSignal
   // settings", PAGE_TITLE) at the top of an admin page. Each tab names its
-  // part of the page. The tabs wait for the Get started checks, because
-  // those pick the tab the page opens on; the settings load at the same
-  // time, so nothing waits longer than it did before.
-  if (tab === null) return <Spinner size="medium" label="Loading CareSignal settings" />;
+  // part of the page. The tabs show straight away on Settings, so the form
+  // appears as soon as getSettings returns. When the Get started checks
+  // arrive they may move the page to Get started, but only if the admin has
+  // not clicked a tab yet.
   return (
-    <Tabs id={TABS_ID} selected={settingsTabIndex(tab)} onChange={(index) => setTab(SETTINGS_TABS[index] ? SETTINGS_TABS[index].key : 'start')}>
+    <Tabs id={TABS_ID} selected={settingsTabIndex(tab)} onChange={chooseTab}>
       <TabList>
         {SETTINGS_TABS.map((t) => (
           <Tab key={t.key}>{t.label}</Tab>
