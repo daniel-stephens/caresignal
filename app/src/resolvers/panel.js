@@ -35,7 +35,7 @@
 // signals every time the panel loads. It is never stored, so a change to the
 // guidance wording shows on old tickets too.
 
-import { buildGuidance, CRISIS_STEP } from '../detection/guidance.js';
+import { buildGuidance, groupNextSteps, CRISIS_STEP } from '../detection/guidance.js';
 import { suggestPsr, cleanPsr, psrSummaryText, psrNeedsFor } from '../detection/psr.js';
 import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, settingsOf, presetInfo } from '../shared/settings.js';
 import {
@@ -395,6 +395,9 @@ export const buildView = (property, { state, settings } = {}) => {
     ...(suggested ? { suggestion: { title: SUGGESTION_TITLE, text: SUGGESTION_TEXT } } : {}),
     signals,
     nextSteps: guidance.nextSteps,
+    // The same steps grouped by category, for the panel's Next steps tab
+    // (issue #71). Display only: the wording is exactly `nextSteps`.
+    nextStepGroups: groupNextSteps(signals, guidance.nextSteps, { preset }),
     reply: guidance.reply,
     // [{ need, why, summary? }] and the text for "Copy PSR summary" ('' when
     // there are no suggestions, and both empty once the ticket is dismissed).

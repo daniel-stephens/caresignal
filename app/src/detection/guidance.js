@@ -400,3 +400,64 @@ export const buildGuidance = (signals, { customerName, psr, crisis: crisisFlag =
   const reply = category ? `${greeting(customerName)}\n\n${body}${offerPsr ? `\n\n${psrReply}` : ''}` : '';
   return { category, crisis, moderatedOnly, crisisStep, nextSteps, reply };
 };
+
+/**
+ * The next steps from buildGuidance, grouped by category for display in the
+ * agent panel (issue #71). It never changes what a step says: every string in
+ * `nextSteps` appears exactly once across the groups, and nothing else does.
+ * The flat `nextSteps` stays the source of truth for the internal note, Rovo
+ * and everything else.
+ *
+ * Returns [{ key, category, steps }] in this order:
+ *   - key 'first' (category null): the crisis step or the blocked AI check
+ *     step, when there is one;
+ *   - one group per category, in the order of `signals` (most confident
+ *     first), except that abuse always comes first: the scams step for an
+ *     abuse case says "see the abuse steps above". A step that two categories
+ *     share (for example "Pause collections") is listed once, under the first
+ *     of them;
+ *   - key 'other' (category null): any step left over, such as the register
+ *     step added for Priority Services Register suggestions.
+ * Groups with no steps are left out.
+ */
+export const groupNextSteps = (signals, nextSteps, { preset } = {}) => {
+  const wording = GUIDANCE_BY_PRESET[presetOf(preset)];
+  const steps = (Array.isArray(nextSteps) ? nextSteps : []).filter((s) => typeof s === 'string' && s);
+  // The same signal clean-up as buildGuidance: known categories only, and the
+  // blocked AI check on its own adds no category steps.
+  const list = (Array.isArray(signals) ? signals : [])
+    .map((s) => (typeof s === 'string' ? { category: s } : s))
+    .filter((s) => s && typeof s === 'object' && Object.hasOwn(CATEGORIES, s.category))
+    .filter((s) => !isModerationOnly(s));
+  const order = [];
+  for (const s of list) if (!order.includes(s.category)) order.push(s.category);
+  const hasAbuse = order.includes('abuse');
+  if (hasAbuse) order.sort((a, b) => (a === 'abuse' ? -1 : b === 'abuse' ? 1 : 0));
+
+  // Take the candidates that are in `steps` and not yet in a group.
+  const used = new Set();
+  const take = (candidates) => {
+    const picked = [];
+    for (const step of candidates) {
+      if (steps.includes(step) && !used.has(step)) {
+        used.add(step);
+        picked.push(step);
+      }
+    }
+    return picked;
+  };
+
+  const groups = [];
+  const first = take([CRISIS_STEP, MODERATED_STEP]);
+  if (first.length) groups.push({ key: 'first', category: null, steps: first });
+  for (const category of order) {
+    const own = wording[category].nextSteps.map((step) => (step === STEP_VERIFY_HELD && hasAbuse ? STEP_VERIFY_HELD_ABUSE : step));
+    const picked = take(own);
+    if (picked.length) groups.push({ key: category, category, steps: picked });
+  }
+  // Whatever is left, in its original order: the register step, or a step
+  // from a category that is not in `signals`.
+  const rest = take(steps);
+  if (rest.length) groups.push({ key: 'other', category: null, steps: rest });
+  return groups;
+};
