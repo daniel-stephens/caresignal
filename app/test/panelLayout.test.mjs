@@ -115,7 +115,7 @@ describe('summary header', () => {
     assert.deepEqual(headerStatusLozenge({ status: 'pending' }), { text: 'Pending review', appearance: 'inprogress' });
     assert.deepEqual(headerStatusLozenge({ status: 'confirmed' }), { text: 'Confirmed', appearance: 'success' });
     const support = headerStatusLozenge({ status: 'confirmed', outcome: 'support' });
-    assert.deepEqual(support, { text: 'Support needs', appearance: 'inprogress' });
+    assert.deepEqual(support, { text: 'Support need', appearance: 'new' });
     assert.notEqual(support.appearance, 'success');
     assert.deepEqual(headerStatusLozenge({ status: 'dismissed', outcome: 'support' }), { text: 'Dismissed', appearance: 'default' });
     assert.deepEqual(headerStatusLozenge(null), { text: 'Pending review', appearance: 'inprogress' });

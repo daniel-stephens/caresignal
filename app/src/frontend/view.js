@@ -40,7 +40,7 @@ import {
   isRealCrisis,
   signalTitle,
   statusLozenge as reviewLozenge,
-  SUPPORT_TITLE,
+  SUPPORT_LOZENGE,
 } from '../shared/status.js';
 
 export { COMMENT_PREFIX, FROM_COMMENT_TEXT, RAISED_BY_COMMENT_TEXT };
@@ -261,7 +261,7 @@ export const HISTORY_TITLE = 'Earlier flagged tickets from this reporter';
 export const HISTORY_INTRO_TEXT =
   'CareSignal flagged these earlier tickets from this reporter. Open one to see what has already been shared, so the customer does not have to explain again.';
 export const HISTORY_SEEN_BEFORE_TEXT = 'Seen before';
-export const HISTORY_SEEN_BEFORE_HELP = 'An agent confirmed signals on an earlier ticket from this reporter.';
+export const HISTORY_SEEN_BEFORE_HELP = 'An agent confirmed signals, or marked a support need, on an earlier ticket from this reporter.';
 export const HISTORY_SHARED_TEXT =
   'This reporter has raised several flagged tickets. If this is a shared or organisation account, these may be about different people.';
 export const HISTORY_MORE_TEXT = 'Only the newest 5 are shown.';
@@ -310,7 +310,9 @@ export const historyDisplay = (result, locale) => {
       href: `/browse/${item.key}`,
       date: formatDate(item.created, locale),
       labels: (Array.isArray(item.labels) ? item.labels : []).filter((l) => typeof l === 'string' && l),
-      status: reviewLozenge(item.status),
+      // A marked support need (issue #39) is blue "Support need", never a
+      // green "Confirmed".
+      status: item.outcome === 'support' && !item.crisis ? SUPPORT_LOZENGE : reviewLozenge(item.status),
       crisis: item.crisis === true,
     }));
   if (items.length === 0) return null;
@@ -327,12 +329,12 @@ const signalsOf = (view) => (Array.isArray(view && view.signals) ? view.signals 
 /**
  * The status lozenge in the summary header. A ticket an agent marked as a
  * support need is stored as "confirmed", but it is not resolved: the header
- * says "Support needs" in the calm blue review colour, never the green of
- * "Confirmed" (issue #39). A dismissed ticket always says "Dismissed".
+ * says "Support need" in blue (SUPPORT_LOZENGE, the same as in the earlier
+ * flagged tickets list), never the green of "Confirmed" (issue #39). A dismissed ticket always says "Dismissed".
  */
 export const headerStatusLozenge = (view) => {
   if (view && view.outcome === 'support' && view.status !== 'dismissed') {
-    return { text: SUPPORT_TITLE, appearance: 'inprogress' };
+    return SUPPORT_LOZENGE;
   }
   return reviewLozenge(view && view.status);
 };
