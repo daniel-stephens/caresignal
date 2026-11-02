@@ -236,8 +236,10 @@ const Overview = ({ result, display, baseline }) => {
           title="Categories"
           subtitle="Flagged, escalated and crisis tickets per category"
           data={categories}
-          xAccessor="count"
-          yAccessor="category"
+          // Forge's HorizontalBarChart takes the category label as x and
+          // the number as y (its docs' examples; checked live 2 Nov 2026).
+          xAccessor="category"
+          yAccessor="count"
           colorAccessor="series"
           colorPalette={CATEGORY_PALETTE}
           height={320}
