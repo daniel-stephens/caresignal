@@ -4,8 +4,12 @@
 // A team lead or compliance lead opens it from the service project's
 // sidebar, chooses a period (a calendar month, by default the last full
 // one, or a custom range of up to 12 months) and a project (by default the
-// current one), and gets six sections: Identified, Response, Review,
-// Actions taken, How this supports the Consumer Duty, and About this data.
+// current one), and gets a dashboard (issue #67) under the period form, in
+// five tabs: Overview (headline tiles, charts and the Identified table),
+// Response, Review & actions, Consumer Duty (with About this data), and
+// Export & saved reports. The tiles and the chart data come from
+// ./reportCharts.js; every tile shows a figure the other tabs and the CSV
+// already show.
 // The figures come from the getReport resolver, then the unflagged baseline
 // from getReportBaseline (../resolvers/report.js), both as the viewer.
 //
@@ -27,17 +31,21 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import ForgeReconciler, {
+  BarChart,
   Box,
   Button,
   DatePicker,
+  DonutChart,
   DynamicTable,
   ErrorMessage,
   FileCard,
   Form,
   Heading,
   HelperMessage,
+  HorizontalBarChart,
   Inline,
   Label,
+  LineChart,
   List,
   ListItem,
   RadioGroup,
@@ -46,6 +54,10 @@ import ForgeReconciler, {
   Spinner,
   Stack,
   Strong,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   TextArea,
   Textfield,
@@ -78,6 +90,14 @@ import {
   hashText,
 } from './reportView.js';
 import { summaryCsv, ticketsCsv, csvFileName } from './reportCsv.js';
+import {
+  CATEGORY_PALETTE,
+  overviewTiles,
+  categoryChartData,
+  responseChartData,
+  reviewChartData,
+  weeklyFlaggedData,
+} from './reportCharts.js';
 
 // RadioGroup takes no `id`; the Label points at it with aria-labelledby
 // (the same approach as the gadget).
@@ -158,6 +178,130 @@ const Tile = ({ tile }) => (
     </Stack>
   </Box>
 );
+
+// The Overview's headline tile (issue #67): label, big value, and a small
+// comparison line. Neutral, except crisis above 0.
+const KpiTile = ({ tile }) => (
+  <Box padding="space.150" backgroundColor={tile.crisis ? 'color.background.danger' : 'color.background.neutral'}>
+    <Stack space="space.050">
+      <Text size="small" color="color.text.subtle">
+        {tile.label}
+      </Text>
+      {/* as="span": a figure, not a page heading. */}
+      <Heading size="large" as="span">
+        {tile.value}
+      </Heading>
+      <Text size="small" color="color.text.subtle">
+        {tile.compare}
+      </Text>
+    </Stack>
+  </Box>
+);
+
+// The space above and between a tab's sections.
+const Panel = ({ children }) => (
+  <Box paddingBlockStart="space.200">
+    <Stack space="space.300">{children}</Stack>
+  </Box>
+);
+
+// One chart, or a short sentence when there is nothing to draw.
+const ChartOr = ({ data, empty, children }) => (data ? children : <Covers>{empty}</Covers>);
+
+const responseSubtitle = (baseline) => {
+  if (baseline.state === 'loading') return 'Minutes. The unflagged baseline is still loading.';
+  if (baseline.state === 'failed') return 'Minutes. The unflagged baseline could not be loaded.';
+  return 'Minutes, escalated tickets against the unflagged baseline';
+};
+
+// Overview tab (issue #67): headline tiles, then up to four charts. Every
+// tile value is a figure from the other tabs and the summary CSV
+// (reportCharts.js).
+const Overview = ({ result, display, baseline }) => {
+  const tiles = overviewTiles(display, baseline, result);
+  const categories = categoryChartData(result);
+  const response = responseChartData(result, baseline);
+  const review = reviewChartData(result);
+  const weekly = weeklyFlaggedData(result);
+  return (
+    <Stack space="space.300">
+      <Inline space="space.100" shouldWrap>
+        {tiles.map((tile) => (
+          <KpiTile key={tile.key} tile={tile} />
+        ))}
+      </Inline>
+
+      <ChartOr data={categories} empty="No flagged tickets in this period, so there is no category chart.">
+        <HorizontalBarChart
+          title="Categories"
+          subtitle="Flagged, escalated and crisis tickets per category"
+          data={categories}
+          xAccessor="count"
+          yAccessor="category"
+          colorAccessor="series"
+          colorPalette={CATEGORY_PALETTE}
+          height={320}
+        />
+      </ChartOr>
+
+      {/* Time to first reply: the chart, the times too long for it (named
+          with the table's words), or a sentence when there is none. */}
+      <Stack space="space.050">
+        <ChartOr
+          data={response && response.rows}
+          empty={
+            response
+              ? 'Every time to first reply is 48 hours or more, so they are listed below instead of charted.'
+              : 'No reply times to compare, so there is no time-to-first-reply chart.'
+          }
+        >
+          <BarChart
+            title="Time to first reply"
+            subtitle={responseSubtitle(baseline)}
+            data={response && response.rows}
+            xAccessor="measure"
+            yAccessor="minutes"
+            colorAccessor="group"
+            height={320}
+          />
+        </ChartOr>
+        {response && response.left.length ? (
+          <Covers>{`Not charted, because the Response tab shows them in days and hours: ${response.left.join('; ')}.`}</Covers>
+        ) : null}
+      </Stack>
+
+      <ChartOr data={review} empty="No review decisions to show for this period.">
+        <DonutChart
+          title="Review decisions"
+          subtitle="Flagged tickets created in the period"
+          data={review}
+          labelAccessor="label"
+          valueAccessor="count"
+          colorAccessor="label"
+          height={320}
+        />
+      </ChartOr>
+
+      <ChartOr data={weekly} empty="No per-week chart: no flagged tickets were read, or the period falls within one week.">
+        <Stack space="space.050">
+          <LineChart
+            title="Flagged per week"
+            subtitle="Flagged tickets read, by the week they were created. (part) marks a week the period only partly covers."
+            data={weekly && weekly.rows}
+            xAccessor="week"
+            yAccessor="count"
+            height={280}
+          />
+          <Covers>
+            {weekly && weekly.shown !== weekly.total
+              ? `${weekly.shown} of ${weekly.total} flagged tickets read are shown; the others have no creation time.`
+              : `Covers ${display.actions.covers.charAt(0).toLowerCase()}${display.actions.covers.slice(1)}`}
+          </Covers>
+        </Stack>
+      </ChartOr>
+    </Stack>
+  );
+};
 
 const table = (columns, rows) => ({
   head: { cells: columns.map(([key, content]) => ({ key, content })) },
@@ -300,7 +444,7 @@ const Export = ({ result, display, baseline, onSaved }) => {
   );
 };
 
-const Report = ({ request, onSaved }) => {
+const Report = ({ request, onSaved, savedReports }) => {
   const [result, setResult] = useState(null);
   const [baselineResult, setBaselineResult] = useState(undefined);
 
@@ -333,122 +477,185 @@ const Report = ({ request, onSaved }) => {
     };
   }, [request]);
 
-  if (result === null) return <Spinner label="Running the report" />;
-  const display = reportDisplay(result);
-  if (display.state !== 'ready') {
-    return (
+  // The tabs are always on screen, while the report runs too, so the saved
+  // reports list (last in the Export tab) keeps its place in the tree and
+  // is not loaded again on every Run. Until the figures are ready, each tab
+  // shows the spinner or the error instead.
+  const display = result === null ? null : reportDisplay(result);
+  const ready = Boolean(display && display.state === 'ready');
+  const status =
+    result === null ? (
+      <Spinner label="Running the report" />
+    ) : ready ? null : (
       <SectionMessage appearance={display.state === 'error' ? 'error' : 'warning'} title={PAGE_TITLE}>
         <Text>{display.text}</Text>
       </SectionMessage>
     );
-  }
   const baseline = baselineDisplay(baselineResult);
-  const responseRows = [...display.response.rows, ...(baseline.row ? [baseline.row] : [])];
+  const responseRows = ready ? [...display.response.rows, ...(baseline.row ? [baseline.row] : [])] : [];
 
   return (
-    <Stack space="space.300">
-      <Text color="color.text.subtle">{display.scope}</Text>
+    <Stack space="space.200">
+      {ready ? <Text color="color.text.subtle">{display.scope}</Text> : null}
+      <Tabs id="caresignal-report-tabs">
+        <TabList>
+          <Tab>Overview</Tab>
+          <Tab>Response</Tab>
+          <Tab>Review & actions</Tab>
+          <Tab>Consumer Duty</Tab>
+          <Tab>Export & saved reports</Tab>
+        </TabList>
 
-      <Stack space="space.100">
-        <Heading size="small">1. Identified</Heading>
-        <Covers>{display.identified.covers}</Covers>
-        <Inline space="space.100" shouldWrap>
-          {display.identified.tiles.map((tile) => (
-            <Tile key={tile.label} tile={tile} />
-          ))}
-        </Inline>
-        <DynamicTable
-          {...table(
-            [
-              ['label', 'Category'],
-              ['flagged', 'Flagged'],
-              ['escalated', 'Escalated'],
-              ['crisis', 'Crisis'],
-            ],
-            display.identified.categories
-          )}
-        />
-      </Stack>
+        <TabPanel>
+          <Panel>
+            {ready ? (
+              <Stack space="space.300">
+                <Overview result={result} display={display} baseline={baseline} />
+                <Stack space="space.100">
+                  <Heading size="small">Identified</Heading>
+                  <Covers>{display.identified.covers}</Covers>
+                  <Inline space="space.100" shouldWrap>
+                    {display.identified.tiles.map((tile) => (
+                      <Tile key={tile.label} tile={tile} />
+                    ))}
+                  </Inline>
+                  <DynamicTable
+                    {...table(
+                      [
+                        ['label', 'Category'],
+                        ['flagged', 'Flagged'],
+                        ['escalated', 'Escalated'],
+                        ['crisis', 'Crisis'],
+                      ],
+                      display.identified.categories
+                    )}
+                  />
+                </Stack>
+              </Stack>
+            ) : (
+              status
+            )}
+          </Panel>
+        </TabPanel>
 
-      <Stack space="space.100">
-        <Heading size="small">2. Response</Heading>
-        <Covers>{display.response.covers}</Covers>
-        <DynamicTable {...table(RESPONSE_COLUMNS, responseRows)} />
-        {baseline.state === 'loading' ? <Covers>Working out the unflagged baseline…</Covers> : null}
-        {baseline.state === 'failed' ? <Covers>The baseline could not be loaded, so its row shows —.</Covers> : null}
-        {baseline.state === 'ready' ? <Covers>{`Baseline: ${baseline.covers}`}</Covers> : null}
-        {baseline.state === 'ready' && baseline.timedOutText ? <Text>{baseline.timedOutText}</Text> : null}
-      </Stack>
+        <TabPanel>
+          <Panel>
+            {ready ? (
+              <Stack space="space.300">
+                <Stack space="space.100">
+                  <Heading size="small">Response</Heading>
+                  <Covers>{display.response.covers}</Covers>
+                  <DynamicTable {...table(RESPONSE_COLUMNS, responseRows)} />
+                  {baseline.state === 'loading' ? <Covers>Working out the unflagged baseline…</Covers> : null}
+                  {baseline.state === 'failed' ? <Covers>The baseline could not be loaded, so its row shows —.</Covers> : null}
+                  {baseline.state === 'ready' ? <Covers>{`Baseline: ${baseline.covers}`}</Covers> : null}
+                  {baseline.state === 'ready' && baseline.timedOutText ? <Text>{baseline.timedOutText}</Text> : null}
+                </Stack>
+              </Stack>
+            ) : (
+              status
+            )}
+          </Panel>
+        </TabPanel>
 
-      <Stack space="space.100">
-        <Heading size="small">3. Review</Heading>
-        <Covers>{display.review.covers}</Covers>
-        {display.review.items.map((item) => (
-          <Inline key={item.label} space="space.100" alignBlock="center" shouldWrap>
-            <Text>{`${item.label}:`}</Text>
-            <Strong>{item.value}</Strong>
-            {item.note ? <Text color="color.text.subtle">{`(${item.note})`}</Text> : null}
-          </Inline>
-        ))}
-      </Stack>
+        <TabPanel>
+          <Panel>
+            {ready ? (
+              <Stack space="space.300">
+                <Stack space="space.100">
+                  <Heading size="small">Review</Heading>
+                  <Covers>{display.review.covers}</Covers>
+                  {display.review.items.map((item) => (
+                    <Inline key={item.label} space="space.100" alignBlock="center" shouldWrap>
+                      <Text>{`${item.label}:`}</Text>
+                      <Strong>{item.value}</Strong>
+                      {item.note ? <Text color="color.text.subtle">{`(${item.note})`}</Text> : null}
+                    </Inline>
+                  ))}
+                </Stack>
+    
+                <Stack space="space.100">
+                  <Heading size="small">Actions taken</Heading>
+                  <Covers>{display.actions.covers}</Covers>
+                  {display.actions.items.map((item) => (
+                    <Inline key={item.label} space="space.100" alignBlock="center" shouldWrap>
+                      <Text>{`${item.label}:`}</Text>
+                      <Strong>{item.value}</Strong>
+                    </Inline>
+                  ))}
+                  {display.actions.psr ? (
+                    <Stack space="space.050">
+                      <Text>
+                        {'Priority Services Register needs suggested: '}
+                        <Strong>{`${display.actions.psr.tickets} tickets`}</Strong>
+                      </Text>
+                      {display.actions.psr.needs.length ? (
+                        <List type="unordered">
+                          {display.actions.psr.needs.map((n) => (
+                            <ListItem key={n.need}>{`${n.need}: ${n.count}`}</ListItem>
+                          ))}
+                        </List>
+                      ) : null}
+                    </Stack>
+                  ) : null}
+                  {display.actions.psrMissing ? <Text>Priority Services Register needs suggested: —</Text> : null}
+                  {display.actions.settingsNotes.map((note) => (
+                    <Covers key={note}>{note}</Covers>
+                  ))}
+                </Stack>
+              </Stack>
+            ) : (
+              status
+            )}
+          </Panel>
+        </TabPanel>
 
-      <Stack space="space.100">
-        <Heading size="small">4. Actions taken</Heading>
-        <Covers>{display.actions.covers}</Covers>
-        {display.actions.items.map((item) => (
-          <Inline key={item.label} space="space.100" alignBlock="center" shouldWrap>
-            <Text>{`${item.label}:`}</Text>
-            <Strong>{item.value}</Strong>
-          </Inline>
-        ))}
-        {display.actions.psr ? (
-          <Stack space="space.050">
-            <Text>
-              {'Priority Services Register needs suggested: '}
-              <Strong>{`${display.actions.psr.tickets} tickets`}</Strong>
-            </Text>
-            {display.actions.psr.needs.length ? (
-              <List type="unordered">
-                {display.actions.psr.needs.map((n) => (
-                  <ListItem key={n.need}>{`${n.need}: ${n.count}`}</ListItem>
-                ))}
-              </List>
-            ) : null}
-          </Stack>
-        ) : null}
-        {display.actions.psrMissing ? <Text>Priority Services Register needs suggested: —</Text> : null}
-        {display.actions.settingsNotes.map((note) => (
-          <Covers key={note}>{note}</Covers>
-        ))}
-      </Stack>
+        <TabPanel>
+          <Panel>
+            {ready ? (
+              <Stack space="space.300">
+                <Stack space="space.100">
+                  <Heading size="small">How this supports the Consumer Duty</Heading>
+                  <SectionMessage appearance="information">
+                    <Text>{NOT_COMPLIANCE_TEXT}</Text>
+                  </SectionMessage>
+                  {display.duty.map((p) => (
+                    <Stack key={p.title} space="space.050">
+                      <Strong>{p.title}</Strong>
+                      <Text>{p.text}</Text>
+                    </Stack>
+                  ))}
+                </Stack>
+    
+                <Stack space="space.100">
+                  <Heading size="small">About this data</Heading>
+                  <List type="unordered">
+                    {display.about.map((line) => (
+                      <ListItem key={line}>{line}</ListItem>
+                    ))}
+                  </List>
+                </Stack>
+              </Stack>
+            ) : (
+              status
+            )}
+          </Panel>
+        </TabPanel>
 
-      <Stack space="space.100">
-        <Heading size="small">5. How this supports the Consumer Duty</Heading>
-        <SectionMessage appearance="information">
-          <Text>{NOT_COMPLIANCE_TEXT}</Text>
-        </SectionMessage>
-        {display.duty.map((p) => (
-          <Stack key={p.title} space="space.050">
-            <Strong>{p.title}</Strong>
-            <Text>{p.text}</Text>
-          </Stack>
-        ))}
-      </Stack>
-
-      <Stack space="space.100">
-        <Heading size="small">6. About this data</Heading>
-        <List type="unordered">
-          {display.about.map((line) => (
-            <ListItem key={line}>{line}</ListItem>
-          ))}
-        </List>
-      </Stack>
-
-      {baseline.state === 'loading' ? (
-        <Spinner label="Preparing the export" />
-      ) : (
-        <Export result={result} display={display} baseline={baseline} onSaved={onSaved} />
-      )}
+        <TabPanel>
+          <Panel>
+            {!ready ? (
+              status
+            ) : baseline.state === 'loading' ? (
+              <Spinner label="Preparing the export" />
+            ) : (
+              <Export result={result} display={display} baseline={baseline} onSaved={onSaved} />
+            )}
+            {/* Always in this place, so a Run does not reload the list. */}
+            {savedReports}
+          </Panel>
+        </TabPanel>
+      </Tabs>
     </Stack>
   );
 };
@@ -482,11 +689,14 @@ const App = () => {
       <Heading size="large">{PAGE_TITLE}</Heading>
       <Controls defaults={defaults} months={monthOptions(today)} onRun={(r) => setRequest({ ...r, timeZone })} />
       {shown ? (
-        <Report request={shown} onSaved={() => setSavedVersion(savedVersion + 1)} />
+        <Report
+          request={shown}
+          onSaved={() => setSavedVersion(savedVersion + 1)}
+          savedReports={shown.projectKey ? <SavedReports projectKey={shown.projectKey} version={savedVersion} /> : null}
+        />
       ) : (
         <Text color="color.text.subtle">Choose a project and a period, then run the report.</Text>
       )}
-      {shown && shown.projectKey ? <SavedReports projectKey={shown.projectKey} version={savedVersion} /> : null}
     </Stack>
   );
 };
