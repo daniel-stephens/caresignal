@@ -283,7 +283,14 @@ export const createGetStartedResolvers = ({
 
   // The app user's time zone (the worker searches as the app), or null:
   // then the window is 29 days in UTC (see windowStart).
-  const appTimeZone = () => (appRequestJira ? readTimeZone(appRequestJira, { rethrow: isConsentError }) : Promise.resolve(null));
+  //
+  // Neither time zone read passes on a NEEDS_AUTHENTICATION_ERR. GET
+  // /rest/api/3/myself needs read:jira-user, which the manifest does not ask
+  // for, so "Allow access" can never fix it: passing it on showed "Allow
+  // access" again after every Accept (seen live on caresignal-dev, 2 Nov
+  // 2026). Each read falls back to null (UTC) instead. A real missing consent
+  // is still passed on, by isJiraAdmin before either read runs.
+  const appTimeZone = () => (appRequestJira ? readTimeZone(appRequestJira) : Promise.resolve(null));
 
   // As the admin: the project must exist, be visible and be a service
   // project. Resolves to { projectKey, projectName }.
@@ -306,7 +313,7 @@ export const createGetStartedResolvers = ({
   // The window and the estimate for a run that starts at `at`. The estimate
   // runs as the admin, so its JQL date is in the admin's own time zone.
   const plan = async (projectKey, at) => {
-    const [appZone, userZone] = await Promise.all([appTimeZone(), readTimeZone(requestJira, { rethrow: isConsentError })]);
+    const [appZone, userZone] = await Promise.all([appTimeZone(), readTimeZone(requestJira)]);
     const since = windowStart(at, appZone);
     const estimate = await estimateUnchecked(requestJira, projectKey, since, userZone);
     return { appZone, since, estimate };

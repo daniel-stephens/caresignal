@@ -798,6 +798,30 @@ describe('startBackfill, stopBackfill, resumeBackfill', () => {
     assert.ok(fallback.kvs.data[BACKFILL_KEY].jql.includes('created >= "2026/10/03 09:00"'));
   });
 
+  test('an auth error on either /myself read never asks the admin to allow access again', async () => {
+    const consent = Object.assign(new Error('auth'), { name: 'NEEDS_AUTHENTICATION_ERR' });
+    const admin = adminJira();
+    const ctx = resolversWith({
+      jira: {
+        ...admin,
+        requestJira: async (path, init) => {
+          if (path === MYSELF_PATH) throw consent;
+          return admin.requestJira(path, init);
+        },
+      },
+      appRequestJira: async () => {
+        throw consent;
+      },
+    });
+    const preview = await ctx.resolvers.previewBackfill(req({ projectKey: 'SUP' }));
+    assert.equal(preview.ok, true);
+    const started = await ctx.resolvers.startBackfill(req({ projectKey: 'SUP' }));
+    assert.equal(started.ok, true);
+    // UTC, 29 days back, as when /myself fails.
+    assert.equal(ctx.kvs.data[BACKFILL_KEY].timeZone, null);
+    assert.ok(ctx.kvs.data[BACKFILL_KEY].jql.includes('created >= "2026/10/03 09:00"'));
+  });
+
   test('previewBackfill is read only and gives what the confirmation needs', async () => {
     const kvs = fakeKvs();
     const writes = [];
