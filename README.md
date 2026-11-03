@@ -53,7 +53,7 @@ CareSignal has two possible mistakes. A **miss** means a vulnerable customer get
 | `test/fixtures/tickets.json` (157) | 95/95 | none in the file | 0/62 |
 | `test/fixtures/heldout.json` (51) | 18/36 (50%, [35–66%]) | 3/3 | 1/15 |
 
-`tickets.json` was used to write the rules, so its 100% only shows the rules do what they were written to do. It is not an independent test. `heldout.json` was kept back at first but was later used in tuning too. That is why the blind sets below exist.
+`tickets.json` was used to write the rules, so its 100% only shows the rules do what they were written to do. It is not an independent test. `heldout.json` was kept back from the rules, but an early version of the LLM prompt was tuned on it. That is why the blind sets below exist.
 
 **Blind test sets, live rules + LLM.** Measured on 2026-11-03 on the development site with the shipped detection logic (main at 84d5baf) and Claude Haiku 4.5 through the Forge LLM.
 
@@ -90,7 +90,7 @@ With the LLM, all 13 tickets that only needed an adjustment, not urgent help, we
 - If the LLM is unavailable, times out or is rate limited, the phrase rules still run, and the rules-only column applies.
 - These results are for English-language UK energy tickets only.
 
-**Method.** The blind sets are kept outside this repo, and only aggregate figures are published: no ticket text, ids or per-ticket results. Each set was sent through the real detection code inside Forge, on the development site, and scored with `scripts/eval.mjs`. To measure CareSignal on your own tickets, follow [Live evaluation (dev only)](#live-evaluation-dev-only).
+**Method.** The blind sets are kept outside this repo, and only aggregate figures are published: no ticket text, ids or per-ticket results. Each set was sent through the real detection code inside Forge, on the development site (`scripts/run-live-eval.mjs`), and scored with the same `shouldEscalate` and `hasCrisis` functions that production uses to route tickets. To measure CareSignal on your own tickets, follow [Live evaluation (dev only)](#live-evaluation-dev-only).
 
 ## Getting started
 
