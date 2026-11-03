@@ -38,7 +38,59 @@ Everything runs on Atlassian: Forge functions, the Forge LLM (Atlassian-hosted C
 
 **Getting started.** After installing, a Jira admin opens **Jira settings > Apps > CareSignal settings** and follows **Get started**; see [Getting started](#getting-started) below.
 
+**Accuracy.** On 190 blind test tickets it never saw during development, rules + LLM sent every crisis ticket to a person urgently and escalated every ticket that needed priority care, with no false crisis flags. It also escalated some ordinary tickets. Figures, confidence intervals and caveats are in [How accurate is it?](#how-accurate-is-it)
+
 Built for [Codegeist 2026](https://codegeist2026.devpost.com/), Specialized industries track. The Forge app is in `app/`; `CareSignal-Plan.md` is the build plan and `CareSignal — App Description.pdf` the app description.
+
+## How accurate is it?
+
+CareSignal has two possible mistakes. A **miss** means a vulnerable customer gets an ordinary reply. A **false alarm** means an agent spends a minute on an ordinary ticket. CareSignal is built to make the second kind, not the first. "Escalated" means the ticket goes to the Priority Care queue for a person to review, and "crisis" means a possible risk to life. The figures below are counts of tickets, with 95% confidence intervals (Wilson score) in brackets.
+
+**In-repo test tickets, phrase rules only.** These run on a laptop with `node scripts/eval.mjs` (from `app/`). The LLM part only runs inside Forge.
+
+| Ticket file | Escalation recall | Crisis recall | False alarms on ordinary tickets |
+|---|---|---|---|
+| `test/fixtures/tickets.json` (157) | 95/95 | none in the file | 0/62 |
+| `test/fixtures/heldout.json` (51) | 18/36 (50%, [35–66%]) | 3/3 | 1/15 |
+
+`tickets.json` was used to write the rules, so its 100% only shows the rules do what they were written to do. It is not an independent test. `heldout.json` was kept back at first but was later used in tuning too. That is why the blind sets below exist.
+
+**Blind test sets, live rules + LLM.** Measured on 2026-11-03 on the development site with the shipped detection logic (main at 84d5baf) and Claude Haiku 4.5 through the Forge LLM.
+
+- **Blind v1:** 90 synthetic tickets. They were written on 2026-11-01 by an AI agent that had no access to the rules or the prompt.
+- **Blind v2:** 100 synthetic tickets, labelled crisis 8, priority 30, support 30, none 32. They were written by a separate AI agent that had never seen the repo or v1.
+- Both sets are AI-written UK energy tickets, not real customer data. Both are kept outside the repo, so the rules and the prompt were never tuned on them.
+
+| Blind v1 (90 tickets) | Rules only | Rules + LLM |
+|---|---|---|
+| Escalation recall | 28/48 (58%, [44–71%]) | **48/48** (100%, [93–100%]) |
+| Crisis recall | 4/6 (67%, [30–90%]) | **6/6** (100%, [61–100%]) |
+| False crisis flags | 0 | 0 |
+| Ordinary tickets escalated | 0/29 ([0–12%]) | 1/29 (3%, [1–17%]) |
+
+With the LLM, all 13 tickets that only needed an adjustment, not urgent help, were escalated too. That is why an agent can **[Mark as support need](#outcomes-crisis-priority-and-support-needs-marked-by-an-agent)**: a person, not CareSignal, takes a ticket out of Priority Care.
+
+| Blind v2 (100 tickets) | Rules only | Rules + LLM |
+|---|---|---|
+| Crisis tickets flagged as crisis | 4/8 (50%, [22–79%]) | **7/8** (88%, [53–98%]); the 8th still went to Priority Care, so **8/8** reached a person urgently ([68–100%]) |
+| Priority tickets escalated | 20/30 (67%, [49–81%]) | **30/30** (100%, [89–100%]) |
+| Support-need tickets escalated | | 30/30, by design: only an agent can lower urgency |
+| "None" tickets escalated (false alarms) | 5/32 (16%, [7–32%]) | 5/32 (16%, [7–32%]) |
+| False crisis flags | | 0 |
+| Outcome correct | 51/100 (51%, [41–61%]) | |
+
+**Both blind sets together, rules + LLM:** 14/14 crisis tickets reached a person urgently (100%, [79–100%]), and 13/14 were flagged as crisis ([69–99%]). 6/61 ordinary tickets were escalated (10%, [5–20%]). With only 14 crisis tickets, 14/14 is **not** a guarantee: the data are consistent with CareSignal missing up to about 1 crisis in 5. The LLM answered 190/190 checks, with 0 content-filter refusals. End to end, rules + LLM took about 0.87 s per ticket at p50 and about 1.65 s at p95 (measured inside the evaluation web trigger).
+
+**Caveats**
+
+- All test tickets are synthetic and written by AI. Real customers write differently, and none of these figures come from real tickets.
+- The samples are small: 6 and 8 crisis tickets, so one ticket moves a percentage a lot. The intervals show how much.
+- The support/priority distinction was thought up after reading the v1 misses. That is why v2 was written afterwards by an agent that had never seen v1.
+- False alarms (5/32 ordinary tickets on v2) cost agent time. That trade-off is deliberate: missing a vulnerable customer is worse.
+- If the LLM is unavailable, times out or is rate limited, the phrase rules still run, and the rules-only column applies.
+- These results are for English-language UK energy tickets only.
+
+**Method.** The blind sets are kept outside this repo, and only aggregate figures are published: no ticket text, ids or per-ticket results. Each set was sent through the real detection code inside Forge, on the development site, and scored with `scripts/eval.mjs`. To measure CareSignal on your own tickets, follow [Live evaluation (dev only)](#live-evaluation-dev-only).
 
 ## Getting started
 
