@@ -42,8 +42,6 @@ import {
   MODERATED_REASON,
   isModerated,
   SUPPORT_TITLE,
-  SUGGESTION_TITLE,
-  SUGGESTION_TEXT,
   LOWER_PRIORITY_HINT,
   supportText,
   markSupportConfirmText,
@@ -245,8 +243,11 @@ export const cleanSignals = (signals) =>
 
 /**
  * Can an agent mark this ticket as a support need (issue #39)? Only a ticket
- * in Priority Care (escalated, not a crisis, no abuse signal, not dismissed)
- * that is not marked already. It does not need CareSignal's suggestion.
+ * in Priority Care (escalated), with no crisis (neither the stored flag nor
+ * any crisis signal), no abuse signal, not dismissed, and not marked
+ * already. This is the whole safety check: the panel shows the button only
+ * when it is true, and markSupport refuses with NOT_ALLOWED when it is not.
+ * CareSignal never suggests or makes the mark itself.
  */
 export const canMarkSupport = (property) =>
   Boolean(property) &&
@@ -285,20 +286,19 @@ export const revisionOf = (property) =>
 // concurrent re-processing wrote the property again.
 const signalsKey = (property) => JSON.stringify(cleanSignals(property && property.signals));
 
-// Every comment CareSignal has seen on the ticket, quiet ones too, and
-// whether a comment blocked the suggestion (PR #52 review round 4, B2).
+// Every comment CareSignal has seen on the ticket, quiet ones too (PR #52
+// review round 4, B2).
 const commentsKey = (property) =>
   JSON.stringify([
     (Array.isArray(property && property.comments) ? property.comments : []).map((c) => (c && c.id != null ? String(c.id) : '')),
     (Array.isArray(property && property.quietComments) ? property.quietComments : []).map(String),
-    Boolean(property && property.supportBlockedByComment === true),
   ]);
 
 /**
  * The revision "Mark as support need" checks (PR #52 review round 4, B2):
  * revisionOf plus the id of EVERY customer comment CareSignal has seen,
  * including quiet ones (`quietComments`, which revisionOf leaves out so a
- * "thanks" never fails a Confirm), and `supportBlockedByComment`. A mark
+ * "thanks" never fails a Confirm). A mark
  * takes the ticket out of Priority Care, so it must not go through when a
  * comment arrived that the agent has not seen, even one with no signal
  * ("Is anyone there? My mum is 90 and on her own."): the panel gets a
@@ -353,11 +353,9 @@ export const buildView = (property, { state, settings } = {}) => {
   // stored `outcome` that disagrees (PR #52 review, item S5). Only present
   // when it applies, so every other view is exactly what it was before #39.
   const support = !crisis && !isTrue(property.escalated) && isMarkedSupport(property);
-  // CareSignal's calm suggestion (never a decision): only on a ticket that
-  // can be marked (see canMarkSupport) and whose suggestion no comment has
-  // blocked.
+  // "Mark as support need": on any ticket that can be marked (see
+  // canMarkSupport), and never next to a crisis banner.
   const markable = !crisis && canMarkSupport(property);
-  const suggested = markable && property.suggestedOutcome === 'support' && property.supportBlockedByComment !== true;
   // Once an agent dismisses the signals, every PSR suggestion built from them
   // is unsupported, and "Copy PSR summary" would hand them a health or
   // disability label to paste into the CRM. So a dismissed ticket shows no
@@ -388,11 +386,9 @@ export const buildView = (property, { state, settings } = {}) => {
         }
       : {}),
     // "Mark as support need" (issue #39), with the text of its inline
-    // confirm, and CareSignal's suggestion when it has one. The mark sends
-    // back `supportRevision` (see supportRevisionOf).
+    // confirm. The mark sends back `supportRevision` (see supportRevisionOf).
     ...(markable ? { canMarkSupport: true, markSupportConfirm: markSupportConfirmText(monitorComments) } : {}),
     ...(support || markable ? { supportRevision: supportRevisionOf(property) } : {}),
-    ...(suggested ? { suggestion: { title: SUGGESTION_TITLE, text: SUGGESTION_TEXT } } : {}),
     signals,
     nextSteps: guidance.nextSteps,
     reply: guidance.reply,

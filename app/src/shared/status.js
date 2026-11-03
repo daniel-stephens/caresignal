@@ -29,19 +29,16 @@ export const CRISIS_TITLE = 'Possible risk to life';
 // lozenge says "Support needs" in the review colour, never red or yellow.
 export const SUPPORT_TITLE = 'Support needs';
 export const SUPPORT_TEXT =
-  'An agent marked this ticket as a support need: a request for an adjustment, not an emergency. It is not in the Priority Care queue. If the customer writes again with anything more than an adjustment request or a thank-you, CareSignal puts it back in Priority Care.';
+  'An agent marked this ticket as a support need: a request for an adjustment, not an emergency. It is not in the Priority Care queue. If the customer writes again with anything more than a short thank-you, CareSignal puts it back in Priority Care.';
 // The same with "Check later customer comments" turned off (PR #52 review
 // round 4, S1): then only a possible risk to life in a later comment puts the
 // ticket back (see processComment), so the text must not promise more.
 export const SUPPORT_TEXT_COMMENTS_OFF =
   'An agent marked this ticket as a support need: a request for an adjustment, not an emergency. It is not in the Priority Care queue. Later customer comments are not checked on this site, so a later comment will not put it back in Priority Care unless it suggests a possible risk to life.';
-// CareSignal's calm suggestion, before any agent has decided.
-export const SUGGESTION_TITLE = 'Possible support need';
-export const SUGGESTION_TEXT = 'This looks like a request for an adjustment, not an emergency.';
 // The inline confirm of "Mark as support need" (round 4, N2): who records
 // it, what stays, what changes. It says nothing about lowering the priority.
 export const MARK_SUPPORT_CONFIRM_TEXT =
-  'This records your decision, under your name, that this is a support need. The ticket leaves Priority Care. The earlier internal note and any priority CareSignal raised stay as they are. If the customer writes again with anything more than an adjustment request or a thank-you, CareSignal puts it back in Priority Care.';
+  'This records your decision, under your name, that this is a support need. The ticket leaves Priority Care. The earlier internal note and any priority CareSignal raised stay as they are. If the customer writes again with anything more than a short thank-you, CareSignal puts it back in Priority Care.';
 export const MARK_SUPPORT_CONFIRM_TEXT_COMMENTS_OFF =
   'This records your decision, under your name, that this is a support need. The ticket leaves Priority Care. The earlier internal note and any priority CareSignal raised stay as they are. Later customer comments are not checked on this site, so a later comment will not put it back in Priority Care unless it suggests a possible risk to life.';
 // Shown on a marked ticket only (never in the confirm): the priority is the

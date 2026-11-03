@@ -650,7 +650,6 @@ describe('support events from the panel (issue #39)', () => {
     status: 'pending',
     detectedAt: '2026-11-01T08:00:00.000Z',
     outcome: 'priority',
-    suggestedOutcome: 'support',
   };
   const panelJira = (start = property) => {
     const state = { property: structuredClone(start) };
