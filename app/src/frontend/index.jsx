@@ -330,12 +330,15 @@ const RegisterNote = ({ view }) => {
 //     the priority is theirs to lower, and "Move back to Priority Care";
 //   - a Priority Care ticket that may be marked (`view.canMarkSupport`,
 //     never a crisis or abuse) shows "Mark as support need" as a quiet
-//     secondary action under Confirm and Dismiss. It first asks for an
-//     inline confirm that says it removes the ticket from Priority Care.
-// "Mark as support need" with its inline confirm.
-const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
+//     secondary action on the same row as Confirm and Dismiss, after a
+//     gap (issue #75). It first asks for an inline confirm, under the row,
+//     that says it removes the ticket from Priority Care.
+//
+// Confirm, Dismiss and "Mark as support need" (with its inline confirm), in
+// the summary header.
+const DecisionControls = ({ view, deciding, onDecide, onMarkSupport, showMark }) => {
   const [confirming, setConfirming] = useState(false);
-  // A successful mark swaps the view, and this control unmounts while the
+  // A successful mark swaps the view, and this control may unmount while the
   // call is still awaited (round 4, N5): only reset it while mounted.
   const mounted = useRef(true);
   useEffect(() => {
@@ -344,35 +347,68 @@ const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
       mounted.current = false;
     };
   }, []);
+  // When Mark is no longer offered (for example after a mark or a crisis),
+  // close the inline confirm, so it never reopens by itself if Mark comes
+  // back later.
+  useEffect(() => {
+    if (!showMark) setConfirming(false);
+  }, [showMark]);
   const busy = Boolean(deciding);
-  if (!confirming) {
-    return (
-      <Box>
-        <Button appearance="subtle" isDisabled={busy} onClick={() => setConfirming(true)}>
-          Mark as support need
-        </Button>
-      </Box>
-    );
-  }
   return (
-    <Stack space="space.100">
-      <Text>{view.markSupportConfirm}</Text>
-      <Inline space="space.100" alignBlock="center">
+    <Stack space="space.075">
+      {/* An Inline keeps Confirm and Dismiss side by side. A ButtonGroup
+          inside a Stack spread the two buttons across the panel. */}
+      <Inline space="space.100" alignBlock="center" shouldWrap>
         <LoadingButton
           appearance="primary"
-          isLoading={deciding === 'markSupport'}
-          isDisabled={busy}
-          onClick={async () => {
-            await onMarkSupport(false);
-            if (mounted.current) setConfirming(false);
-          }}
+          isLoading={deciding === 'confirm'}
+          isDisabled={busy || view.status === 'confirmed'}
+          onClick={() => onDecide('confirm')}
         >
-          Yes, mark as support need
+          Confirm
         </LoadingButton>
-        <Button appearance="subtle" isDisabled={busy} onClick={() => setConfirming(false)}>
-          Cancel
-        </Button>
+        <LoadingButton
+          appearance="default"
+          isLoading={deciding === 'dismiss'}
+          isDisabled={busy || view.status === 'dismissed'}
+          onClick={() => onDecide('dismiss')}
+        >
+          Dismiss
+        </LoadingButton>
+        {/* A quiet secondary action: mark a Priority Care ticket as a
+            support need (issue #39). Never on crisis or abuse. */}
+        {showMark && !confirming ? (
+          <Box paddingInlineStart="space.200">
+            <Button appearance="subtle" isDisabled={busy} onClick={() => setConfirming(true)}>
+              Mark as support need
+            </Button>
+          </Box>
+        ) : null}
       </Inline>
+      <Text size="small" color="color.text.subtle">
+        {DECISION_HELP}
+      </Text>
+      {showMark && confirming ? (
+        <Stack space="space.100">
+          <Text>{view.markSupportConfirm}</Text>
+          <Inline space="space.100" alignBlock="center">
+            <LoadingButton
+              appearance="primary"
+              isLoading={deciding === 'markSupport'}
+              isDisabled={busy}
+              onClick={async () => {
+                await onMarkSupport(false);
+                if (mounted.current) setConfirming(false);
+              }}
+            >
+              Yes, mark as support need
+            </LoadingButton>
+            <Button appearance="subtle" isDisabled={busy} onClick={() => setConfirming(false)}>
+              Cancel
+            </Button>
+          </Inline>
+        </Stack>
+      ) : null}
     </Stack>
   );
 };
@@ -605,12 +641,13 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
           and the decision, so the agent does not scroll to decide. */}
       <Box padding="space.200" xcss={HEADER_STYLE}>
         <Stack space="space.150">
-          <Inline space="space.100" alignBlock="center" shouldWrap>
-            <Strong>Status</Strong>
-            <Lozenge appearance={status.appearance}>{status.text}</Lozenge>
-          </Inline>
-
+          {/* Status and the categories on one row, wrapping when the panel
+              is narrow (issue #75). */}
           <Inline space="space.200" rowSpace="space.100" alignBlock="center" shouldWrap>
+            <Inline space="space.100" alignBlock="center">
+              <Strong>Status</Strong>
+              <Lozenge appearance={status.appearance}>{status.text}</Lozenge>
+            </Inline>
             {glance.map((item) => (
               <SignalChip key={item.key} item={item} />
             ))}
@@ -618,57 +655,38 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
 
           {/* On a marked ticket the decision is the mark: Confirm and Dismiss
               are hidden, and "Move back to Priority Care" above undoes it
-              (round 4, N3). */}
+              (round 4, N3). "Mark as support need" never shows under the
+              crisis banner. */}
           {view.canDecide !== false ? (
-            <Stack space="space.075">
-              {/* An Inline keeps Confirm and Dismiss side by side. A
-                  ButtonGroup inside a Stack spread the two buttons across the
-                  panel. */}
-              <Inline space="space.100" alignBlock="center" shouldWrap>
-                <LoadingButton
-                  appearance="primary"
-                  isLoading={deciding === 'confirm'}
-                  isDisabled={Boolean(deciding) || view.status === 'confirmed'}
-                  onClick={() => onDecide('confirm')}
-                >
-                  Confirm
-                </LoadingButton>
-                <LoadingButton
-                  appearance="default"
-                  isLoading={deciding === 'dismiss'}
-                  isDisabled={Boolean(deciding) || view.status === 'dismissed'}
-                  onClick={() => onDecide('dismiss')}
-                >
-                  Dismiss
-                </LoadingButton>
-              </Inline>
-              <Text size="small" color="color.text.subtle">
-                {DECISION_HELP}
-              </Text>
-              {/* A quiet secondary action: mark a Priority Care ticket as a
-                  support need (issue #39). Never on crisis or abuse. */}
-              {view.canMarkSupport && !banner ? (
-                <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
-              ) : null}
-            </Stack>
+            <DecisionControls
+              view={view}
+              deciding={deciding}
+              onDecide={onDecide}
+              onMarkSupport={onMarkSupport}
+              showMark={Boolean(view.canMarkSupport) && !banner}
+            />
           ) : null}
 
-          {decidedLine ? (
-            <Inline space="space.050" alignBlock="center" shouldWrap>
-              <Text size="small" color="color.text.subtle">
-                {decidedLine}
-              </Text>
-              {view.decidedBy ? (
-                <User accountId={view.decidedBy} />
-              ) : (
-                <Text size="small">{view.decidedByFormer ? 'a former user' : 'an unknown user'}</Text>
-              )}
-            </Inline>
-          ) : null}
-          {checked ? (
-            <Text size="small" color="color.text.subtle">
-              {checked}
-            </Text>
+          {decidedLine || checked ? (
+            <Stack space="space.025">
+              {decidedLine ? (
+                <Inline space="space.050" alignBlock="center" shouldWrap>
+                  <Text size="small" color="color.text.subtle">
+                    {decidedLine}
+                  </Text>
+                  {view.decidedBy ? (
+                    <User accountId={view.decidedBy} />
+                  ) : (
+                    <Text size="small">{view.decidedByFormer ? 'a former user' : 'an unknown user'}</Text>
+                  )}
+                </Inline>
+              ) : null}
+              {checked ? (
+                <Text size="small" color="color.text.subtle">
+                  {checked}
+                </Text>
+              ) : null}
+            </Stack>
           ) : null}
         </Stack>
       </Box>

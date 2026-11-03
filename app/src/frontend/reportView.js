@@ -93,6 +93,13 @@ export const fieldValue = (value) => {
 };
 
 /**
+ * The chosen period type, 'month' or 'range', from a form value or the
+ * RadioGroup's change event. The form shows only the fields for that type
+ * (issue #75); requestFromForm reads the same field the same way.
+ */
+export const periodTypeOf = (value) => (fieldValue(value) === 'range' ? 'range' : 'month');
+
+/**
  * What the page sends to the resolvers, from the submitted form, or
  * { error } with the text to show. The resolver checks everything again.
  */

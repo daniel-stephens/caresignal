@@ -17,7 +17,7 @@
 //   - Only counts, durations, dates and fixed words: no ticket text, names
 //     or account ids.
 
-import { MISSING, countText, minutesText } from './reportView.js';
+import { MISSING, FAILED_REASON, countText, minutesText } from './reportView.js';
 import { todayIn } from '../shared/report.js';
 
 const isCount = (value) => Number.isInteger(value) && value >= 0;
@@ -35,18 +35,40 @@ export const TILE_LABELS = {
 
 const findBy = (list, field, value) => (Array.isArray(list) ? list.find((x) => x && x[field] === value) : undefined) || null;
 
+// Said when a median is MISSING because no ticket in its group has a reply
+// yet (the words of the time-to-first-reply chart's empty sentence).
+export const NO_REPLY_TIMES_TEXT = 'No reply times to compare';
+
+/**
+ * Why a response row's median is MISSING (issue #75), so an empty tile
+ * reads clearly: no reply times when no ticket had a reply ("0" in the
+ * "With a reply" column), otherwise the figure could not be loaded. null
+ * when the median is a real figure.
+ */
+export const medianNote = (row) => {
+  if (row && row.median !== MISSING) return null;
+  if (row && row.responded === '0') return NO_REPLY_TIMES_TEXT;
+  return FAILED_REASON;
+};
+
 /** The median tile's comparison line for each baseline state. */
 const baselineCompare = (baseline) => {
   if (baseline && baseline.state === 'loading') return 'baseline loading…';
-  if (baseline && baseline.state === 'ready' && baseline.row) return `unflagged baseline ${baseline.row.median}`;
+  if (baseline && baseline.state === 'ready' && baseline.row) {
+    // An empty baseline median says why, instead of "unflagged baseline —".
+    return baseline.row.median === MISSING && baseline.row.responded === '0'
+      ? 'unflagged baseline: no reply times to compare'
+      : `unflagged baseline ${baseline.row.median}`;
+  }
   return "baseline couldn't load";
 };
 
 /**
  * The Overview's headline tiles, as
- *   { key, label, value, compare, crisis }
+ *   { key, label, value, compare, crisis, note }
  * `value` and every figure in `compare` are strings already shown in the
- * tabs and the summary CSV. `crisis` is true only when the crisis count is
+ * tabs and the summary CSV. `note` says why a MISSING median is empty
+ * (medianNote), and is null on every other tile. `crisis` is true only when the crisis count is
  * above 0 (the only tile drawn in red).
  */
 export const overviewTiles = (display, baseline, result) => {
@@ -78,7 +100,13 @@ export const overviewTiles = (display, baseline, result) => {
       compare: `of ${flaggedCount} flagged`,
       crisis: Boolean(crisis && crisis.crisis),
     },
-    { key: 'median', label: 'Median first reply (escalated)', value: all ? all.median : MISSING, compare: baselineCompare(baseline) },
+    {
+      key: 'median',
+      label: 'Median first reply (escalated)',
+      value: all ? all.median : MISSING,
+      compare: baselineCompare(baseline),
+      note: medianNote(all),
+    },
     {
       key: 'review',
       label: 'Pending review',
@@ -92,7 +120,7 @@ export const overviewTiles = (display, baseline, result) => {
       compare: `internal notes ${valueOf(actionItem('Internal notes added'))}`,
     },
   ];
-  return out.map((t) => ({ crisis: false, ...t }));
+  return out.map((t) => ({ crisis: false, note: null, ...t }));
 };
 
 // --- Chart data ------------------------------------------------------------------
