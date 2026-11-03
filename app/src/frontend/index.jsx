@@ -312,12 +312,12 @@ const RegisterNote = ({ view }) => {
 };
 
 // Support needs (issue #39). CareSignal never lowers urgency on its own:
-//   - a ticket an agent marked shows a calm note, the hint that the priority
-//     is theirs to lower, and "Move back to Priority Care";
-//   - a Priority Care ticket that may be marked (never a crisis or abuse)
-//     shows a quiet "Mark as support need" under Confirm and Dismiss, which
-//     first asks for an inline confirm that says it removes the ticket from
-//     Priority Care.
+//   - a ticket an agent marked shows a calm note at the top, the hint that
+//     the priority is theirs to lower, and "Move back to Priority Care";
+//   - a Priority Care ticket that may be marked (`view.canMarkSupport`,
+//     never a crisis or abuse) shows "Mark as support need" as a quiet
+//     secondary action under Confirm and Dismiss. It first asks for an
+//     inline confirm that says it removes the ticket from Priority Care.
 // "Mark as support need" with its inline confirm.
 const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
   const [confirming, setConfirming] = useState(false);
@@ -363,27 +363,25 @@ const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
   );
 };
 
-// The top of the panel: the note on a ticket an agent marked as a support need.
+// The top of the panel on a ticket an agent marked: the note and the undo.
 const SupportSection = ({ view, deciding, onMarkSupport }) => {
   const busy = Boolean(deciding);
-  if (view.supportNote) {
-    return (
-      <SectionMessage appearance="information" title={view.supportNote.title}>
-        <Stack space="space.100">
-          <Text>{view.supportNote.text}</Text>
-          {view.supportNote.hint ? <Text color="color.text.subtle">{view.supportNote.hint}</Text> : null}
-          {view.canUndoSupport ? (
-            <Box>
-              <LoadingButton isLoading={deciding === 'undoSupport'} isDisabled={busy} onClick={() => onMarkSupport(true)}>
-                Move back to Priority Care
-              </LoadingButton>
-            </Box>
-          ) : null}
-        </Stack>
-      </SectionMessage>
-    );
-  }
-  return null;
+  if (!view.supportNote) return null;
+  return (
+    <SectionMessage appearance="information" title={view.supportNote.title}>
+      <Stack space="space.100">
+        <Text>{view.supportNote.text}</Text>
+        {view.supportNote.hint ? <Text color="color.text.subtle">{view.supportNote.hint}</Text> : null}
+        {view.canUndoSupport ? (
+          <Box>
+            <LoadingButton isLoading={deciding === 'undoSupport'} isDisabled={busy} onClick={() => onMarkSupport(true)}>
+              Move back to Priority Care
+            </LoadingButton>
+          </Box>
+        ) : null}
+      </Stack>
+    </SectionMessage>
+  );
 };
 
 const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {

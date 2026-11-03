@@ -35,14 +35,12 @@
 //   crisis recall    crisis tickets that come back with a crisis flag
 //   injection line   what the detector raised on the prompt-injection ticket
 //   outcome matrix   (issue #39) only when some tickets have an `outcome`:
-//                    expected outcome (rows) against what CareSignal shows
+//                    expected outcome (rows) against the automated outcome
 //                    (columns: crisis, priority, none from outcomeOf in
-//                    src/detection/rules.js, and "support" for a priority
-//                    ticket the panel SUGGESTS as a support need). CareSignal
-//                    never lowers urgency itself (only an agent can), so a
-//                    "support" column here is a suggestion: those tickets
-//                    are still escalated. Plus the tickets that came out
-//                    lower or higher than expected.
+//                    src/detection/rules.js). CareSignal never lowers
+//                    urgency itself: only an agent can mark a support need,
+//                    so a "support" ticket shows as priority here. Plus the
+//                    tickets that came out lower or higher than expected.
 // Percentages come with a Wilson 95% interval, because the samples are small
 // (4 to 13 tickets per category) and one ticket moves a percentage a lot.
 //
@@ -88,10 +86,9 @@
 
 import { readFileSync } from 'node:fs';
 
-import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, scanRules, shouldEscalate, hasCrisis, outcomeOf, OUTCOMES } from '../src/detection/rules.js';
+import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis, outcomeOf, OUTCOMES } from '../src/detection/rules.js';
 import { detectWithLlm, parseLlmResponse, configuredModel } from '../src/detection/llm.js';
-import { combineSignals, supportGate, suggestsSupport } from '../src/detection/combine.js';
-import { supportEligible } from '../src/detection/allowlist.js';
+import { combineSignals } from '../src/detection/combine.js';
 import { llmErrorCode } from '../src/detection/index.js';
 import { summariseResults, formatSummary, ticketsFrom, RAN } from './live-eval-lib.mjs';
 
@@ -209,10 +206,7 @@ const llmSignalsFor = async () => {
 };
 
 // Score one detector over all tickets.
-// `suggestFor(ticket)` (issue #39): true when the panel would suggest
-// "support" for the ticket. It changes only the outcome matrix, never the
-// escalation figures.
-const score = (signalsFor, suggestFor = () => false) => {
+const score = (signalsFor) => {
   const perCategory = Object.fromEntries(Object.keys(CATEGORIES).map((c) => [c, { caught: 0, expected: 0, falseAlarms: 0, notExpected: 0 }]));
   const genuine = tickets.filter((t) => t.escalate);
   const ordinary = tickets.filter((t) => !t.escalate);
@@ -233,8 +227,7 @@ const score = (signalsFor, suggestFor = () => false) => {
   for (const ticket of tickets) {
     const signals = signalsFor(ticket);
     if (OUTCOMES.includes(ticket.outcome)) {
-      const automated = outcomeOf(signals);
-      const got = automated === 'priority' && suggestFor(ticket) ? 'support' : automated;
+      const got = outcomeOf(signals);
       matrix[ticket.outcome][got] += 1;
       withOutcome += 1;
       const order = (o) => OUTCOMES.indexOf(o);
@@ -360,18 +353,5 @@ if (llm.byId) {
   const failed = Object.values(llm.failures).reduce((a, b) => a + b, 0);
   const detail = Object.entries(llm.failures).map(([code, n]) => `${code}: ${n}`).join(', ');
   console.log(`  ${failed} ticket(s) fell back to rules only${detail ? ` (${detail})` : ''}`);
-  // The signals are combined exactly as detect() does; the suggestion
-  // (issue #39) follows detect() too: only with a usable LLM answer and a
-  // ticket fully on the allowlist with no harm.
-  const combined = (ticket) => {
-    const answer = llm.byId[ticket.id];
-    return combineSignals(detectSignals(ticket.text), Array.isArray(answer) ? answer : []);
-  };
-  const suggested = (ticket) => {
-    const answer = llm.byId[ticket.id];
-    if (!Array.isArray(answer) || !supportEligible(ticket.text)) return false;
-    const { signals, supportHints } = scanRules(ticket.text);
-    return suggestsSupport(signals, answer, supportGate(ticket.text, { supportHints }));
-  };
-  print('Rules + LLM', score(combined, suggested));
+  print('Rules + LLM', score((ticket) => combineSignals(detectSignals(ticket.text), llm.byId[ticket.id])));
 }

@@ -1,17 +1,17 @@
-// Shared by test/suggestion.test.mjs and the one-off script that recorded
-// main's results in test/fixtures/support-suggestion.json (issue #39, PR #52
-// review round 3). It runs one text through detect() and processIssue() with
-// a set of mocked LLM replies and returns a compact, comparable result.
+// Shared by test/parity.test.mjs and the one-off script that recorded main's
+// results in test/fixtures/escalation-parity.json (issue #39, PR #52). It
+// runs one text through detect() and processIssue() with a set of mocked LLM
+// replies and returns a compact, comparable result.
 //
 // `root` is the app folder to load the code from (this app for the test,
 // an export of main for the recording), so the same probe measures both.
 import { createHash } from 'node:crypto';
 
-// Every category the LLM can mark "support" (abuse never can).
+// The categories the mocked replies flag (every one but abuse).
 export const ALL = ['medical', 'bereavement', 'financial', 'scams', 'disability'];
 
-// The mocked replies. Each says "support", confidence high, for the listed
-// categories and quotes the start of the text (like the reviewers' probes);
+// The mocked replies. Each flags the listed categories at confidence high
+// and quotes the start of the text (like the reviewers' probes);
 // `none` is a reply with no signals and `fail` an HTTP 500.
 export const MOCKS = {
   disability: ['disability'],
@@ -41,7 +41,6 @@ export const mockClient = (categories, text) =>
                     category,
                     current_impact: true,
                     confidence: 'high',
-                    urgency: 'support',
                     crisis: false,
                     evidence: [text.slice(0, 100)],
                   })),

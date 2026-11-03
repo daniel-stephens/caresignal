@@ -32,35 +32,13 @@
 //     moderation-like API errors in a row become "moderation-repeated", which
 //     adds no signal, so one setup problem cannot flag every ticket.
 
-import {
-  detectSignals,
-  scanRules,
-  shouldEscalate,
-  hasCrisis,
-  outcomeOf,
-  isEscalatedOutcome,
-  OUTCOMES,
-  CATEGORIES,
-  CONFIDENCE_LEVELS,
-} from './rules.js';
+import { detectSignals, shouldEscalate, hasCrisis, CATEGORIES, CONFIDENCE_LEVELS } from './rules.js';
 import { ticketText, rulesText, splitSubjectEvidence } from './subject.js';
 import { detectWithLlm } from './llm.js';
-import { combineSignals, supportGate, suggestsSupport } from './combine.js';
-import { supportEligible } from './allowlist.js';
+import { combineSignals } from './combine.js';
 import { MODERATED_REASON } from '../shared/status.js';
 
-export {
-  detectSignals,
-  detectWithLlm,
-  combineSignals,
-  shouldEscalate,
-  hasCrisis,
-  outcomeOf,
-  isEscalatedOutcome,
-  OUTCOMES,
-  CATEGORIES,
-  CONFIDENCE_LEVELS,
-};
+export { detectSignals, detectWithLlm, combineSignals, shouldEscalate, hasCrisis, CATEGORIES, CONFIDENCE_LEVELS };
 
 /**
  * The signal added when the LLM was blocked by moderation: a possible crisis,
@@ -145,66 +123,30 @@ export const llmErrorLogFields = (error) => {
  *         (for example { client, model, timeoutMs }).
  *   log   where to log a fallback; defaults to console.
  *
- * Returns { signals, llmStatus, llmError, supportEligible, suggestedOutcome }:
+ * Returns { signals, llmStatus, llmError }:
  *   signals    merged signals, each with `source` ('rules', 'llm' or 'both')
  *   llmStatus  'off' (not asked), 'ok', or 'failed' (rules-only fallback used)
  *   llmError   short code when llmStatus is 'failed' (see llmErrorCode), else null
  *
  * When llmError is 'moderated', MODERATION_SIGNAL is added to the signals so
  * the ticket is reviewed as a possible crisis (see the note at the top).
- *
- *   supportEligible  (issue #39) true when every sentence of the text is on
- *              the support allowlist and nothing points to harm now (see
- *              supportEligible in ./allowlist.js), whatever the LLM did.
- *              processIssue stores it.
- *   suggestedOutcome  'support' or null (issue #39). Only a SUGGESTION for
- *              the panel ("This looks like a request for an adjustment, not
- *              an emergency."). It never changes the signals, so escalation
- *              and the priority are exactly what they were before #39.
- *              'support' only when llmStatus is 'ok', the LLM said "support",
- *              the text is support-eligible, `ticketEligible` is not false,
- *              and the category limits hold (see suggestsSupport in
- *              ./combine.js). CareSignal never lowers urgency on its own:
- *              only an agent can, with "Mark as support need".
- *
- * `names` (optional): the reporter's name words (see reporterNames in
- * ./allowlist.js), so their own sign-off or email address can pass the
- * allowlist. `ticketEligible` (default true) is false when the suggestion is
- * already blocked for the ticket. `eligible` (optional) is supportEligible
- * for this same text, when the caller has worked it out already.
  */
-export const detect = async (input, { llm = false, log = console, ticketEligible = true, names = [], eligible: known } = {}) => {
+export const detect = async (input, { llm = false, log = console } = {}) => {
   const ticket = typeof input === 'string' ? null : input && typeof input === 'object' ? input : {};
   const { text, breaks } = ticket ? ticketText(ticket) : { text: input, breaks: [] };
   // With a ticket, quotes found only in the summary move to `subjectEvidence`.
   const finish = (signals) => (ticket ? splitSubjectEvidence(signals, ticket) : signals);
 
-  const { signals: ruleSignals, supportHints } = scanRules(ticket ? rulesText(ticket) : text);
-  // Whether the words alone allow the suggestion (the allowlist and the harm
-  // veto). Stored by processIssue whatever the LLM does.
-  // Worked out once (round 4, B1): `eligible` from a caller that already
-  // has it for this exact text (processComment), otherwise here.
-  const eligible = typeof known === 'boolean' ? known : supportEligible(text, { names });
-  const result = (signals, llmStatus, llmError, suggested = false) => ({
-    signals: finish(signals),
-    llmStatus,
-    llmError,
-    supportEligible: eligible,
-    suggestedOutcome: suggested ? 'support' : null,
-  });
-  if (!llm) return result(combineSignals(ruleSignals, []), 'off', null);
+  const ruleSignals = detectSignals(ticket ? rulesText(ticket) : text);
+  if (!llm) return { signals: finish(combineSignals(ruleSignals, [])), llmStatus: 'off', llmError: null };
 
   try {
     const llmSignals = await detectWithLlm(text, { ...(llm === true ? {} : llm), breaks });
-    const gate = supportGate(text, { supportHints, ticketEligible: ticketEligible === true, names, eligible });
-    // The signals never carry a support mark (see combineSignals); the
-    // suggestion is worked out on the side and changes nothing else.
-    const suggested = eligible && suggestsSupport(ruleSignals, llmSignals, gate);
-    return result(combineSignals(ruleSignals, llmSignals), 'ok', null, suggested);
+    return { signals: finish(combineSignals(ruleSignals, llmSignals)), llmStatus: 'ok', llmError: null };
   } catch (error) {
     const fields = llmErrorLogFields(error);
     log.warn('CareSignal: LLM detection failed, using phrase rules only', fields);
     const extra = fields.reason === 'moderated' ? [MODERATION_SIGNAL] : [];
-    return result(combineSignals(ruleSignals, extra), 'failed', fields.reason);
+    return { signals: finish(combineSignals(ruleSignals, extra)), llmStatus: 'failed', llmError: fields.reason };
   }
 };

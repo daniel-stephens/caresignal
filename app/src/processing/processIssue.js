@@ -18,14 +18,13 @@
 // built here encodes its dynamic parts with encodeURIComponent, which is why
 // the trigger adapter can safely wrap paths with `assumeTrustedRoute`.
 
-import { hasCrisis, outcomeOf, isEscalatedOutcome } from '../detection/rules.js';
+import { shouldEscalate, hasCrisis, outcomeOf } from '../detection/rules.js';
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { suggestPsr, cleanPsr, canScanText, psrNeedsFor } from '../detection/psr.js';
 import { settingsOf, presetInfo } from '../shared/settings.js';
 import { adfToText } from './adf.js';
 import { applyCommentRecords, keepCommentEvidence } from '../detection/commentMerge.js';
-import { reporterNames } from '../detection/allowlist.js';
 import { fitProperty } from './propertySize.js';
 import { ticketDetectionEvent, ticketActionEvents, noAudit } from '../audit/events.js';
 import {
@@ -76,15 +75,6 @@ export const PROPERTY_KEY = 'caresignal';
 //     and a `history` entry. Only such a property counts as support (see
 //     outcomeFromProperty). `escalated` is then "false": the ticket left the
 //     Priority Care queue. The priority is never changed for it;
-//   - `suggestedOutcome: "support"`: the panel's calm suggestion ("This looks
-//     like a request for an adjustment, not an emergency."), see detect in
-//     ../detection/index.js. A suggestion only: escalation is unchanged;
-//   - `supportEligible`: true | false, whether the ticket text is on the
-//     support allowlist with no harm now (see ../detection/allowlist.js).
-//     Missing (older properties) means false;
-//   - `supportBlockedByComment`: true once a customer comment brought new
-//     information (see processComment). The suggestion never comes back
-//     after that, not even when the ticket is checked again. Never cleared.
 //   `escalated` keeps its meaning for JQL: the ticket is in the Priority Care
 //   queue (priority or crisis, and not marked as a support need). A property
 //   written before #39 has no `outcome`; readers work it out from the
@@ -686,7 +676,6 @@ export const firstDetectedAtFor = (prior, flagged, detectedAt) => {
  *                                       // agent marked a support need
  *     outcome: "crisis" | "priority" | "support" | "none",  // issue #39;
  *                                       // "support" only from an agent
- *     suggestedOutcome?: "support",     // issue #39: the panel suggestion
  *     crisis: "true" | "false",         // any signal marks a risk to life
  *     categories: ["medical", ...],
  *     signals: [...],                   // merged rule + LLM signals, each with
@@ -777,9 +766,7 @@ export const processIssue = async (issueId, options = {}) => {
     if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
     else llmStatus = 'skipped';
   }
-  // The reporter's name lets their own sign-off pass the support allowlist
-  // (issue #39, only used for the suggestion).
-  const detection = await detect(ticket, { llm: llmOption, log: logger, names: reporterNames(fields.reporter) });
+  const detection = await detect(ticket, { llm: llmOption, log: logger });
 
   // 5a. Read the property again, just before writing it. Detection can take
   //     up to 8 s (the LLM call), and on a retry of this trigger a customer
@@ -802,20 +789,11 @@ export const processIssue = async (issueId, options = {}) => {
   const signals = keepCommentEvidence(applyCommentRecords(detection.signals, prior.comments), prior.signals);
   if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;
-  // The automated outcome (issue #39): crisis, priority or none, exactly as
-  // the escalation before #39. CareSignal never lowers urgency on its own.
+  const escalated = shouldEscalate(signals);
+  // The automated outcome (issue #39): crisis, priority or none. Stored for
+  // JQL and the counts; `escalated` above is worked out exactly as before
+  // #39. CareSignal never lowers urgency on its own.
   const outcome = outcomeOf(signals);
-  const escalated = isEscalatedOutcome(outcome);
-  // The calm suggestion for the panel (issue #39), only for a priority
-  // ticket with no abuse signal. A customer comment that brought new
-  // information (`supportBlockedByComment`, see processComment) blocks it
-  // for good, so checking the ticket again cannot bring it back.
-  const blockedByComment = prior.supportBlockedByComment === true;
-  const suggested =
-    detection.suggestedOutcome === 'support' &&
-    !blockedByComment &&
-    outcome === 'priority' &&
-    !signals.some((s) => s.category === 'abuse');
 
   const detectedAt = now().toISOString();
   // A v1 property has no priorityChecked. If we raised the priority then, we
@@ -870,14 +848,6 @@ export const processIssue = async (issueId, options = {}) => {
       : {}),
     // Issue #39. Last, so the fields above keep the order they always had.
     outcome,
-    // Whether the whole ticket text (summary and description) is on the
-    // support allowlist with no harm now (PR #52 review round 2). A property
-    // without it (written before this field existed) counts as false.
-    supportEligible: detection.supportEligible === true,
-    ...(blockedByComment ? { supportBlockedByComment: true } : {}),
-    // The panel's calm suggestion. A suggestion only: `escalated` above and
-    // the actions below are exactly what they would be without it.
-    ...(suggested ? { suggestedOutcome: 'support' } : {}),
   };
 
   // 5b. Store the result BEFORE acting. A failure here throws (the trigger

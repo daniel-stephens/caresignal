@@ -1,11 +1,7 @@
 // Tests for issue #39 after PR #52 review round 4 (the human-only "Mark as
 // support need" design):
-//   B1  the allowlist is linear: long text and long tokens are refused
-//       first, the email pattern is anchored and bounded, and a 32 KB
-//       description with one long token costs no more than twice main's
-//       rules-only work;
 //   B2  the mark has its own revision, with every comment id (quiet ones
-//       too) and the suggestion block;
+//       too);
 //   B3  the comment cap never stops a re-open or a crisis on a marked or
 //       escalated ticket;
 //   S1  with comment monitoring off, only a crisis re-opens a marked ticket,
@@ -14,29 +10,17 @@
 //   S3  the audit trail of a Confirm or Dismiss on a marked ticket, repairs
 //       under the right agent, with the same ids;
 //   S4  a quiet comment's write never leaves a mark that did not stay;
-//   N1  thank-you comments do not re-open a marked ticket;
+//   N1  thank-you comments do not re-open a marked ticket (anything else
+//       does, see isCalmComment in ../src/detection/calm.js);
 //   N3  a marked ticket hides Confirm and Dismiss;
 //   and the #62 rule: no audit event id is built from `by`.
 // Run with `npm test` from app/.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { mockClient, quiet } from './helpers/suggestionProbe.mjs';
+import { quiet } from './helpers/parityProbe.mjs';
 import { snapshotJira } from '../scripts/energy-snapshot.mjs';
-import { detect } from '../src/detection/index.js';
-import { scanRules } from '../src/detection/rules.js';
-import { ticketText, rulesText, splitSubjectEvidence } from '../src/detection/subject.js';
-import { combineSignals } from '../src/detection/combine.js';
-import {
-  supportEligible,
-  checkAllowlist,
-  splitPieces,
-  thanksOnly,
-  calmComment,
-  withinLimits,
-  MAX_ELIGIBLE_CHARS,
-  MAX_TOKEN_CHARS,
-} from '../src/detection/allowlist.js';
+import { isCalmComment, reporterNames, MAX_CALM_CHARS } from '../src/detection/calm.js';
 import { processIssue, isMarkedSupport } from '../src/processing/processIssue.js';
 import { processComment, MAX_COMMENTS, capExempt } from '../src/processing/processComment.js';
 import { createPanelResolvers, buildView, revisionOf, supportRevisionOf, markedAsSupport, withoutSupportMark } from '../src/resolvers/panel.js';
@@ -76,16 +60,16 @@ const panelFor = (jira, { audit, sleep = async () => {}, settings, now = NOW } =
 const runComment = (jira, options = {}) =>
   processComment('10001', '30001', { requestJira: jira.requestJira, logger: quiet, now: NOW, clock: CLOCK, sleep: async () => {}, token: 't1', ...options });
 
-// A ticket checked by processIssue (with the LLM saying support, so it has
-// the suggestion), with `comment` as the later customer comment.
-const checkedTicket = async (comment, { suggested = true } = {}) => {
+// A ticket checked by processIssue (rules only), with `comment` as the later
+// customer comment.
+const checkedTicket = async (comment) => {
   const jira = snapshotJira({ summary: 'Account query', description: TEXT, comment });
-  await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW, llm: suggested ? { client: mockClient(['disability'], TEXT) } : false });
+  await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW });
   return jira;
 };
 // The same ticket, marked as a support need by agent-1 through the panel.
-const markedTicket = async (comment, options) => {
-  const jira = await checkedTicket(comment, options);
+const markedTicket = async (comment) => {
+  const jira = await checkedTicket(comment);
   const view = (await panelFor(jira).getPanel(reqFor({}))).view;
   const marked = await panelFor(jira).markSupport(reqFor({ revision: view.supportRevision }));
   assert.equal(marked.ok, true);
@@ -96,136 +80,42 @@ const markedTicket = async (comment, options) => {
 const records = (n) =>
   Array.from({ length: n }, (_, i) => ({ id: String(40000 + i), at: NOW().toISOString(), signals: [], changed: [], escalate: false, noteCommentId: null }));
 
-const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
-const timeOf = async (fn, runs = 7) => {
-  const times = [];
-  for (let i = 0; i < runs; i += 1) {
-    const started = performance.now();
-    await fn();
-    times.push(performance.now() - started);
-  }
-  return median(times);
-};
-
-describe('B1: the allowlist is linear on any input', () => {
-  // Each 32 KB description starts with "I am deaf. ", as in the review.
-  const LONG = {
-    letters: 'a'.repeat(32000),
-    dots: '.'.repeat(32000),
-    digits: '1234567890'.repeat(3200),
-    url: `https://example.com/${'x'.repeat(32000)}`,
-    base64: 'QUJD'.repeat(8000),
-    email: `${'a'.repeat(16000)}@${'b'.repeat(16000)}.com`,
-  };
-
-  for (const [name, token] of Object.entries(LONG)) {
-    test(`a 32 KB description with one long token (${name}): detect stays within 2x of main's rules-only work`, async () => {
-      const ticket = { summary: 'Help', description: `I am deaf. ${token}` };
-      // What main's detect does without the LLM: the rules, the merge and
-      // the subject split. The PR adds the allowlist on top.
-      const main = () => {
-        ticketText(ticket);
-        splitSubjectEvidence(combineSignals(scanRules(rulesText(ticket)).signals, []), ticket);
-      };
-      const ours = () => detect(ticket, { llm: false, log: quiet });
-      await ours();
-      main();
-      // Measured in turns, so both see the same load (test files run in
-      // parallel), and compared by the fastest run, which is the least
-      // noisy measure of the work itself.
-      let baseline = Infinity;
-      let pr = Infinity;
-      for (let i = 0; i < 9; i += 1) {
-        baseline = Math.min(baseline, await timeOf(main, 1));
-        pr = Math.min(pr, await timeOf(ours, 1));
-      }
-      // 5 ms of slack for timer noise on a fast baseline.
-      assert.ok(pr <= 2 * baseline + 5, `detect ${pr.toFixed(1)} ms, main ${baseline.toFixed(1)} ms`);
-      assert.equal((await ours()).supportEligible, false);
-    });
-  }
-
-  test('the allowlist itself returns at once for long text and long tokens', async () => {
-    for (const token of Object.values(LONG)) {
-      const text = `I am deaf. ${token}`;
-      assert.ok((await timeOf(() => supportEligible(text))) < 5);
-      assert.equal(checkAllowlist(text).allowed, false);
-    }
-  });
-
-  test('worst cases under the limits are fast too', async () => {
-    const tokens = (unit) => `I am deaf. ${Array.from({ length: 19 }, () => unit.repeat(Math.floor(MAX_TOKEN_CHARS / unit.length))).join(' ')}`;
-    for (const text of [tokens('a'), tokens('.'), tokens('1'), tokens('a@'), tokens('a.'), tokens('-'), tokens('please '), 'please '.repeat(570)]) {
-      assert.ok(text.length <= MAX_ELIGIBLE_CHARS + 10);
-      assert.ok((await timeOf(() => supportEligible(text), 3)) < 50, text.slice(0, 30));
-    }
-  });
-
-  test('withinLimits: the length and the longest token', () => {
-    assert.equal(withinLimits('I am deaf. Please email me.'), true);
-    assert.equal(withinLimits('a'.repeat(MAX_TOKEN_CHARS)), true);
-    assert.equal(withinLimits('a'.repeat(MAX_TOKEN_CHARS + 1)), false);
-    assert.equal(withinLimits('word '.repeat(MAX_ELIGIBLE_CHARS / 5)), true);
-    assert.equal(withinLimits(`${'word '.repeat(MAX_ELIGIBLE_CHARS / 5)}x`), false);
-    for (const value of [null, undefined, 42, {}, ['x']]) assert.equal(withinLimits(value), false);
-  });
-
-  test('the anchored email pattern still masks an address, and still checks its words', () => {
-    const pieces = splitPieces('Please email me at jane.smith@gmail.com thanks');
-    assert.ok(pieces[0].clean.includes('emailaddress'));
-    assert.equal(supportEligible('I am deaf. Please email me at jane.smith@gmail.com', { names: ['jane', 'smith'] }), true);
-    assert.equal(supportEligible('I am deaf. Please email me at sos.no.heating@example.com'), false);
-  });
-
-  test('the suggestion gate reads the allowlist once per check', async () => {
-    // detect hands its own result to supportGate (`eligible`): a text that
-    // is refused is not read a second time.
-    const ticket = { summary: 'Help', description: `I am deaf. ${LONG.base64}` };
-    const result = await detect(ticket, { llm: { client: mockClient(['disability'], ticket.description) }, log: quiet });
-    assert.equal(result.suggestedOutcome, null);
-    assert.equal(result.supportEligible, false);
-  });
-});
-
 describe('B2: "Mark as support need" checks every comment the agent has not seen', () => {
   // The review's three examples: urgent, and with no signal of their own,
   // so they are stored as quiet comments.
   const EXAMPLES = ['Please hurry, nobody has rung me back.', 'Is anyone there? My mum is 90 and on her own.', 'It is freezing in here.'];
 
-  for (const suggested of [true, false]) {
-    for (const comment of EXAMPLES) {
-      test(`${suggested ? 'suggested ticket' : 'no suggestion'}: a mark from the panel opened before "${comment}" is a conflict`, async () => {
-        const jira = await checkedTicket(comment, { suggested });
-        const seen = (await panelFor(jira).getPanel(reqFor({}))).view;
-        assert.equal(seen.canMarkSupport, true);
-        const commented = await runComment(jira);
-        assert.equal(commented.outcome, 'stored');
-        // The comment did not change revisionOf (Confirm and Dismiss still
-        // work), but it did change the mark's own revision.
-        assert.equal(revisionOf(jira.state.property), seen.revision);
-        assert.notEqual(supportRevisionOf(jira.state.property), seen.supportRevision);
-        const { events, audit } = recorder();
-        const result = await panelFor(jira, { audit }).markSupport(reqFor({ revision: seen.supportRevision }));
-        assert.equal(result.ok, true);
-        assert.equal(result.conflict, true);
-        // The panel reloads with the fresh view, and nothing changed.
-        assert.equal(result.view.supportRevision, supportRevisionOf(jira.state.property));
-        assert.equal(isMarkedSupport(jira.state.property), false);
-        assert.equal(jira.state.property.escalated, 'true');
-        assert.deepEqual(events.filter((e) => e.type === 'support'), []);
-        // Marking again from the fresh view works: the agent has now seen it.
-        const again = await panelFor(jira).markSupport(reqFor({ revision: result.view.supportRevision }));
-        assert.equal(again.conflict, undefined);
-        assert.equal(isMarkedSupport(jira.state.property), true);
-      });
-    }
+  for (const comment of EXAMPLES) {
+    test(`a mark from the panel opened before "${comment}" is a conflict`, async () => {
+      const jira = await checkedTicket(comment);
+      const seen = (await panelFor(jira).getPanel(reqFor({}))).view;
+      assert.equal(seen.canMarkSupport, true);
+      const commented = await runComment(jira);
+      assert.equal(commented.outcome, 'stored');
+      // The comment did not change revisionOf (Confirm and Dismiss still
+      // work), but it did change the mark's own revision.
+      assert.equal(revisionOf(jira.state.property), seen.revision);
+      assert.notEqual(supportRevisionOf(jira.state.property), seen.supportRevision);
+      const { events, audit } = recorder();
+      const result = await panelFor(jira, { audit }).markSupport(reqFor({ revision: seen.supportRevision }));
+      assert.equal(result.ok, true);
+      assert.equal(result.conflict, true);
+      // The panel reloads with the fresh view, and nothing changed.
+      assert.equal(result.view.supportRevision, supportRevisionOf(jira.state.property));
+      assert.equal(isMarkedSupport(jira.state.property), false);
+      assert.equal(jira.state.property.escalated, 'true');
+      assert.deepEqual(events.filter((e) => e.type === 'support'), []);
+      // Marking again from the fresh view works: the agent has now seen it.
+      const again = await panelFor(jira).markSupport(reqFor({ revision: result.view.supportRevision }));
+      assert.equal(again.conflict, undefined);
+      assert.equal(isMarkedSupport(jira.state.property), true);
+    });
   }
 
-  test('the old revision (revisionOf) no longer marks; the support revision covers quiet ids and the suggestion block', () => {
+  test('the old revision (revisionOf) no longer marks; the support revision covers quiet ids', () => {
     const property = { status: 'pending', detectedAt: '2026-11-01T08:00:00.000Z', escalated: 'true', signals: [] };
     const base = supportRevisionOf(property);
     assert.notEqual(supportRevisionOf({ ...property, quietComments: ['30009'] }), base);
-    assert.notEqual(supportRevisionOf({ ...property, supportBlockedByComment: true }), base);
     assert.notEqual(supportRevisionOf({ ...property, comments: [{ id: '30010' }] }), base);
     assert.equal(supportRevisionOf(null), null);
   });
@@ -277,7 +167,7 @@ describe('B3: the comment cap never stops a re-open or a crisis', () => {
   });
 
   test('a crisis comment on an escalated ticket at the cap still sets the crisis and forces its actions', async () => {
-    const jira = await checkedTicket('I want to end my life.', { suggested: false });
+    const jira = await checkedTicket('I want to end my life.');
     jira.state.property = { ...jira.state.property, comments: records(MAX_COMMENTS), priorityChecked: false };
     const notes = jira.state.notes.length;
     const result = await runComment(jira);
@@ -287,7 +177,7 @@ describe('B3: the comment cap never stops a re-open or a crisis', () => {
   });
 
   test('a ticket that is neither marked nor escalated stops at the cap before any detection, as on main', async () => {
-    const jira = await checkedTicket('I want to end my life.', { suggested: false });
+    const jira = await checkedTicket('I want to end my life.');
     jira.state.property = { ...jira.state.property, escalated: 'false', comments: records(MAX_COMMENTS) };
     assert.equal(capExempt(jira.state.property), false);
     let llmCalls = 0;
@@ -613,12 +503,13 @@ describe('S4: a quiet comment never leaves a mark that did not stay', () => {
 
 describe('N1: a thank-you does not re-open a marked ticket', () => {
   const THANKS = [
-    'Thanks so much for sorting the braille bills.',
     'Lovely, thank you very much.',
     'Thank you.',
     'Brilliant, thanks.',
     'Thanks for your help.',
     'Thank you for sorting that out. Kind regards',
+    'OK, thanks a lot!',
+    'Hi. Thanks again for your help. Best wishes',
   ];
   const NOT_THANKS = [
     'Thanks for nothing.',
@@ -627,14 +518,35 @@ describe('N1: a thank-you does not re-open a marked ticket', () => {
     'Great.',
     'Thanks?',
     'Thanks for sorting the bills!! 😡',
+    'OK.',
+    // Only fixed phrases: thanks for anything named is not calm.
+    'Thanks so much for sorting the braille bills.',
+    // An adjustment request is new information.
+    'Thanks. Please send my letters in large print too.',
+    'Thanks 😊',
+    'Thanks, Jane',
+    `Thank you. ${'Thanks again. '.repeat(20)}`,
   ];
 
-  test('thanksOnly and calmComment', () => {
-    for (const text of THANKS) assert.equal(calmComment(text), true, text);
-    for (const text of NOT_THANKS) assert.equal(calmComment(text), false, text);
-    // Only for the re-open: the suggestion's allowlist is unchanged.
-    assert.equal(thanksOnly('Lovely, thank you very much.'), true);
-    assert.equal(supportEligible('Lovely, thank you very much.'), false);
+  test('isCalmComment: a short thank-you or acknowledgement only', () => {
+    for (const text of THANKS) assert.equal(isCalmComment(text), true, text);
+    for (const text of NOT_THANKS) assert.equal(isCalmComment(text), false, text);
+    assert.ok(`Thank you. ${'Thanks again. '.repeat(20)}`.length > MAX_CALM_CHARS);
+    assert.equal(isCalmComment(undefined), false);
+    assert.equal(isCalmComment(''), false);
+    // Invisible characters and curly apostrophes do not hide anything.
+    assert.equal(isCalmComment('Thank\u200b you, that’s great.'), true);
+    assert.equal(isCalmComment('Thanks. The heat\u200bing is off'), false);
+  });
+
+  test('the reporter\'s own name as a sign-off, and only theirs', () => {
+    const names = reporterNames({ displayName: 'Jane Smith' });
+    assert.deepEqual(names, ['jane', 'smith']);
+    assert.equal(isCalmComment('Thanks, Jane', { names }), true);
+    assert.equal(isCalmComment('Thank you very much.\nKind regards,\nMrs J Smith', { names }), true);
+    assert.equal(isCalmComment('Thanks, Help', { names }), false);
+    assert.equal(isCalmComment('Jane Smith', { names }), false);
+    assert.deepEqual(reporterNames(null), []);
   });
 
   for (const comment of THANKS.slice(0, 2)) {

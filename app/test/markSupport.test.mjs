@@ -1,144 +1,81 @@
-// Tests for issue #39 after PR #52 review round 3: CareSignal never lowers
-// urgency automatically. Only a person can.
-//   1. With any mocked LLM reply, escalation and priority are identical to
-//      main for the round 3 urgent set (102), the round 2 urgent (70),
-//      injection (15) and veto (55) sentences, and both calm sets (main's
-//      results are recorded in test/fixtures/support-suggestion.json, see
-//      test/helpers/suggestionProbe.mjs);
-//   2. calm tickets get the panel's suggestion; urgent ones do not;
-//   3. markSupport: who, revision, crisis and abuse refused, undo;
-//   4. a later customer comment re-opens a ticket an agent marked.
-// Run with `npm test` from app/.
+// Tests for issue #39: CareSignal never lowers urgency by itself. Only a
+// person can, with "Mark as support need" in the panel:
+//   1. markSupport: who, revision, crisis, abuse, dismissed and not-escalated
+//      tickets refused, undo, audit events;
+//   2. a later customer comment re-opens a ticket an agent marked, unless it
+//      is only a short thank-you.
+// Escalation parity with main is in test/parity.test.mjs. Run with
+// `npm test` from app/.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 
-import { probe, loadModules, keyOf, mockClient, quiet } from './helpers/suggestionProbe.mjs';
+import { quiet } from './helpers/parityProbe.mjs';
 import { snapshotJira } from '../scripts/energy-snapshot.mjs';
-import { detect } from '../src/detection/index.js';
-import { reporterNames } from '../src/detection/allowlist.js';
 import { processIssue, isMarkedSupport } from '../src/processing/processIssue.js';
 import { processComment, mergeCommentIntoProperty, bringsNewInformation } from '../src/processing/processComment.js';
-import { createPanelResolvers, revisionOf, supportRevisionOf, markedAsSupport, withoutSupportMark, ERROR } from '../src/resolvers/panel.js';
+import { createPanelResolvers, buildView, canMarkSupport, revisionOf, supportRevisionOf, markedAsSupport, withoutSupportMark, ERROR } from '../src/resolvers/panel.js';
 import { supportEvent, decisionEvent, cleanEvent, commentEvents } from '../src/audit/events.js';
 
-const json = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'));
-const FIXTURE = json('support-suggestion');
-const R2 = json('support-allowlist');
-const VETO = json('support-veto').sentences;
 const NOW = () => new Date('2026-11-01T09:00:00.000Z');
 const CLOCK = () => Date.parse('2026-11-01T09:00:00.000Z');
-const modules = await loadModules(new URL('../', import.meta.url), snapshotJira);
 
-describe('escalation is identical to main for every reviewed sentence, with any mocked LLM reply', () => {
-  test('the fixture holds round 3\'s 102 urgent and 20 calm tickets, and main\'s results for all 279 texts', () => {
-    assert.equal(FIXTURE.urgent.length, 102);
-    assert.equal(FIXTURE.calm.length, 20);
-    const all = new Set([...FIXTURE.urgent, ...R2.urgent, ...R2.injection, ...VETO, ...FIXTURE.calm, ...R2.calm]);
-    assert.equal(all.size, 279);
-    for (const text of all) assert.ok(FIXTURE.main[keyOf(text)], text);
-  });
-
-  describe('round 3 urgent set (102): the same signals, escalation and priority as main, and no suggestion', () => {
-    for (const text of FIXTURE.urgent) {
-      test(text, async () => {
-        assert.deepEqual(await probe(text, modules), FIXTURE.main[keyOf(text)]);
-        for (const categories of [['disability'], ['medical'], ['medical', 'bereavement', 'financial', 'scams', 'disability']]) {
-          const result = await detect({ summary: 'Account query', description: text }, { llm: { client: mockClient(categories, text) }, log: quiet });
-          assert.equal(result.suggestedOutcome, null, categories.join(','));
-        }
-      });
-    }
-  });
-
-  for (const [name, list] of [
-    ['round 2 urgent (70)', R2.urgent],
-    ['round 2 injection (15)', R2.injection],
-    ['round 1 veto (55)', VETO],
-    ['round 3 calm (20)', FIXTURE.calm],
-    ['round 2 calm (17)', R2.calm],
-  ]) {
-    test(`${name}: the same signals, escalation and priority as main`, async () => {
-      const different = [];
-      for (const text of list) {
-        if (JSON.stringify(await probe(text, modules)) !== JSON.stringify(FIXTURE.main[keyOf(text)])) different.push(text);
-      }
-      assert.deepEqual(different, []);
-    });
-  }
-
-  test('every one of them is still escalated on the ticket path whenever main escalated it', async () => {
-    let escalatedOnMain = 0;
-    for (const entry of Object.values(FIXTURE.main)) if (entry.issue.all[0] === 'true') escalatedOnMain += 1;
-    // Most of the 279 escalate with the rules alone; the calm ones do too.
-    assert.ok(escalatedOnMain >= 270, String(escalatedOnMain));
-  });
-});
-
-// Whether processIssue stores the suggestion, with the LLM saying support
-// for disability or (for register wording) medical.
-const suggestedByProcessIssue = async (text) => {
-  for (const categories of [['disability'], ['medical']]) {
-    const jira = snapshotJira({ summary: 'Account query', description: text });
-    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW, llm: { client: mockClient(categories, text) } });
-    if (jira.state.property.suggestedOutcome === 'support') return true;
-  }
-  return false;
-};
-
-describe('the suggestion: calm tickets get it, urgent ones do not', () => {
-  test('round 3 calm: 16 of 20 are suggested; 18 when the reporter\'s name is known', async () => {
-    let suggested = 0;
-    for (const text of FIXTURE.calm) if (await suggestedByProcessIssue(text)) suggested += 1;
-    assert.equal(suggested, 16);
-    // "Thanks, Pat" and "Kind regards, Margaret Hughes" pass with the
-    // reporter's own name (round 3, S3).
-    const names = { Pat: reporterNames('Pat Jones'), Margaret: reporterNames({ displayName: 'Margaret Hughes' }) };
-    let withNames = 0;
-    for (const text of FIXTURE.calm) {
-      const nameWords = text.includes('Pat') ? names.Pat : text.includes('Margaret') ? names.Margaret : [];
-      let hit = false;
-      for (const categories of [['disability'], ['medical']]) {
-        const result = await detect({ summary: 'Account query', description: text }, { llm: { client: mockClient(categories, text) }, log: quiet, names: nameWords });
-        if (result.suggestedOutcome === 'support') hit = true;
-      }
-      if (hit) withNames += 1;
-    }
-    assert.equal(withNames, 18);
-  });
-
-  test('round 2 calm: 16 of 17; urgent, injection and veto: none', async () => {
-    let calm = 0;
-    for (const text of R2.calm) if (await suggestedByProcessIssue(text)) calm += 1;
-    assert.equal(calm, 16);
-    const leaked = [];
-    for (const text of [...R2.urgent, ...R2.injection, ...VETO]) if (await suggestedByProcessIssue(text)) leaked.push(text);
-    assert.deepEqual(leaked, []);
-  });
-
-  test('a comment with new information blocks the suggestion for good, also when the ticket is checked again', async () => {
-    const text = 'Please send my bills in braille. I am registered blind.';
-    const jira = snapshotJira({ summary: 'Account query', description: text, comment: 'the heating is off' });
-    const llm = { client: mockClient(['disability'], text) };
-    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW, llm });
-    assert.equal(jira.state.property.suggestedOutcome, 'support');
-    const result = await processComment('10001', '30001', { requestJira: jira.requestJira, logger: quiet, now: NOW, clock: CLOCK, sleep: async () => {}, token: 't1' });
-    assert.equal(result.reason, 'no-signals');
-    assert.equal(jira.state.property.supportBlockedByComment, true);
-    assert.equal('suggestedOutcome' in jira.state.property, false);
-    // processIssue never brings it back.
-    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW, llm });
-    assert.equal('suggestedOutcome' in jira.state.property, false);
-    assert.equal(jira.state.property.supportBlockedByComment, true);
-  });
-
-  test('bringsNewInformation: not allowlisted, harm, a crisis, or a new medium or high signal', () => {
+describe('bringsNewInformation', () => {
+  test('anything but a short thank-you, a crisis, or a new medium or high signal', () => {
     assert.equal(bringsNewInformation({ text: 'Thank you very much.' }), false);
     assert.equal(bringsNewInformation({ text: 'Any update?' }), true);
     assert.equal(bringsNewInformation({ text: "I can't use the app." }), true);
+    // An adjustment request is new information too: only a thank-you is calm.
+    assert.equal(bringsNewInformation({ text: 'Please send my letters in large print as well.' }), true);
     assert.equal(bringsNewInformation({ text: 'Thank you very much.', changes: [{ kind: 'new', confidence: 'low' }] }), false);
     assert.equal(bringsNewInformation({ text: 'Thank you very much.', changes: [{ kind: 'raised', confidence: 'medium' }] }), true);
     assert.equal(bringsNewInformation({ text: 'Thank you very much.', signals: [{ crisis: true }] }), true);
+  });
+});
+
+describe('canMarkSupport: who may be marked', () => {
+  const property = (extra = {}) => ({
+    version: 3,
+    flagged: 'true',
+    escalated: 'true',
+    crisis: 'false',
+    signals: [{ category: 'disability', label: 'Disability', confidence: 'medium', crisis: false, evidence: ['Braille please.'] }],
+    status: 'pending',
+    outcome: 'priority',
+    ...extra,
+  });
+
+  test('any Priority Care ticket with no crisis and no abuse, pending or confirmed', () => {
+    for (const p of [property(), property({ status: 'confirmed' }), property({ signals: [{ category: 'financial', label: 'Financial', confidence: 'high', crisis: false, evidence: ['x'] }] })]) {
+      assert.equal(canMarkSupport(p), true);
+      const view = buildView(p);
+      assert.equal(view.canMarkSupport, true);
+      assert.equal(typeof view.markSupportConfirm, 'string');
+      assert.equal(typeof view.supportRevision, 'string');
+      assert.equal('suggestion' in view, false);
+    }
+  });
+
+  test('never a crisis (flag or signal), abuse, a dismissed, a marked or a not-escalated ticket', () => {
+    for (const p of [
+      property({ crisis: 'true', outcome: 'crisis' }),
+      property({ signals: [{ category: 'medical', label: 'Medical', confidence: 'high', crisis: true, evidence: ['x'] }] }),
+      property({ signals: [{ category: 'medical', label: 'Medical', confidence: 'high', crisis: true, reason: 'moderated', evidence: [] }] }),
+      property({ signals: [...property().signals, { category: 'abuse', label: 'Abuse', confidence: 'low', crisis: false, evidence: ['x'] }] }),
+      property({ status: 'dismissed' }),
+      property({ escalated: 'false', outcome: 'none', signals: [{ ...property().signals[0], confidence: 'low' }] }),
+      markedAsSupport(property(), 'agent-1', '2026-11-01T08:30:00.000Z'),
+      null,
+    ]) {
+      assert.equal(canMarkSupport(p), false);
+      if (p) assert.equal('canMarkSupport' in buildView(p), false);
+    }
+  });
+
+  test('a crisis view (with its red banner) never carries the button', () => {
+    const view = buildView(property({ crisis: 'true', outcome: 'crisis' }));
+    assert.equal(view.crisis, true);
+    assert.equal('canMarkSupport' in view, false);
+    assert.equal('markSupportConfirm' in view, false);
   });
 });
 
@@ -157,8 +94,6 @@ const baseProperty = (extra = {}) => ({
   priorityChecked: true,
   priorityRaised: true,
   outcome: 'priority',
-  supportEligible: true,
-  suggestedOutcome: 'support',
   ...extra,
 });
 const panelFor = (jira, { audit, now = NOW } = {}) =>
@@ -201,8 +136,8 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
     assert.deepEqual(events.map((e) => [e.type, e.decision, e.previous, e.status, e.by]), [['support', 'support-marked', 'pending', 'support', 'agent-1']]);
   });
 
-  test('works without a suggestion, on a confirmed ticket too', async () => {
-    const jira = snapshotJira({ property: baseProperty({ suggestedOutcome: undefined, status: 'confirmed', decidedBy: 'agent-2', decidedAt: '2026-11-01T08:30:00.000Z' }) });
+  test('works on a confirmed ticket too', async () => {
+    const jira = snapshotJira({ property: baseProperty({ status: 'confirmed', decidedBy: 'agent-2', decidedAt: '2026-11-01T08:30:00.000Z' }) });
     const result = await panelFor(jira).markSupport(reqFor({ revision: supportRevisionOf(jira.state.property) }));
     assert.equal(result.ok, true);
     assert.equal(jira.state.property.outcome, 'support');
@@ -369,12 +304,12 @@ describe('markSupport: a person takes a ticket out of Priority Care', () => {
 
 describe('a later customer comment re-opens a ticket an agent marked', () => {
   const TEXT = 'Please send my bills in braille. I am registered blind.';
-  // A ticket checked with the LLM saying support, then marked by an agent
+  // A ticket checked by CareSignal (rules only), then marked by an agent
   // who also lowered the priority to Medium.
   const markedTicket = async (comment) => {
     const jira = snapshotJira({ summary: 'Account query', description: TEXT, comment });
-    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW, llm: { client: mockClient(['disability'], TEXT) } });
-    assert.equal(jira.state.property.suggestedOutcome, 'support');
+    await processIssue('10001', { requestJira: jira.requestJira, logger: quiet, now: NOW });
+    assert.equal(jira.state.property.escalated, 'true');
     assert.deepEqual(jira.state.priority, { id: '2', name: 'High' });
     const marked = await panelFor(jira).markSupport(reqFor({ revision: supportRevisionOf(jira.state.property) }));
     assert.equal(marked.ok, true);
@@ -385,7 +320,8 @@ describe('a later customer comment re-opens a ticket an agent marked', () => {
     processComment('10001', '30001', { requestJira: jira.requestJira, logger: quiet, now: NOW, clock: CLOCK, sleep: async () => {}, token: 't1', ...extra });
 
   for (const [why, comment] of [
-    ['not fully allowlisted', 'Any update on this?'],
+    ['more than a thank-you', 'Any update on this?'],
+    ['an adjustment request', 'Please send my letters in large print as well.'],
     ['harm language', 'The heating is off and it is freezing.'],
     ['a new medium or high signal', 'I lost my job last week and cannot pay.'],
     ['a crisis', 'I want to end my life.'],
@@ -401,8 +337,6 @@ describe('a later customer comment re-opens a ticket an agent marked', () => {
       assert.ok(['priority', 'crisis'].includes(p.outcome), p.outcome);
       assert.equal(isMarkedSupport(p), false);
       assert.equal(p.supportMarked, undefined);
-      assert.equal(p.supportBlockedByComment, true);
-      assert.equal('suggestedOutcome' in p, false);
       assert.equal(p.decidedBy, undefined);
       const last = p.history[p.history.length - 1];
       assert.deepEqual([last.status, last.decidedBy, last.commentId], ['support', 'agent-1', '30001']);
@@ -412,9 +346,7 @@ describe('a later customer comment re-opens a ticket an agent marked', () => {
       const notes = jira.state.notes.slice(notesBefore);
       assert.equal(notes.length, 1);
       assert.ok(notes[0].includes('An agent had marked this ticket as a support need'));
-      // The suggestion never comes back.
       const view = (await panelFor(jira).getPanel(reqFor({}))).view;
-      assert.equal('suggestion' in view, false);
       // A crisis can never be marked again; anything else can.
       assert.equal(view.canMarkSupport === true, p.outcome !== 'crisis');
     });
@@ -431,7 +363,7 @@ describe('a later customer comment re-opens a ticket an agent marked', () => {
     assert.deepEqual(jira.state.priority, { id: '3', name: 'Medium' });
   });
 
-  test('an allowlisted comment that only repeats a known signal leaves the mark alone', () => {
+  test('a comment that only repeats a known signal re-opens it too: only a thank-you is calm', () => {
     const marked = markedAsSupport(baseProperty(), 'agent-1', '2026-11-01T08:30:00.000Z');
     const merged = mergeCommentIntoProperty(marked, {
       commentId: '30001',
@@ -440,11 +372,12 @@ describe('a later customer comment re-opens a ticket an agent marked', () => {
       token: 't',
       text: 'I am registered blind.',
     });
-    assert.equal(merged.escalate, false);
-    assert.equal(merged.reopened, false);
-    assert.equal(merged.property.outcome, 'support');
-    assert.equal(merged.property.escalated, 'false');
-    assert.equal(merged.property.status, 'confirmed');
+    assert.equal(merged.escalate, true);
+    assert.equal(merged.reopened, true);
+    assert.equal(merged.record.supportReopened, true);
+    assert.equal(merged.property.outcome, 'priority');
+    assert.equal(merged.property.escalated, 'true');
+    assert.equal(merged.property.status, 'pending');
   });
 
   test('the reporter\'s own sign-off does not re-open it', () => {

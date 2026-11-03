@@ -60,12 +60,12 @@
 //     comment can still name a PSR need (issue #28): its matching sentence
 //     goes into `psr`, or into `pendingPsr` while the ticket has no signal
 //     that opens the full-text scan (see withPsr). Never the comment itself.
-//     A quiet write that changes `psr`, `pendingPsr` or the suggestion
-//     block, or that lands on a ticket a person decided (Confirm, Dismiss
-//     or a support mark, PR #52 review round 4 S4), is read back and merged
-//     again like a comment with signals (see storeChecked), so a concurrent
-//     writer cannot silently drop the suggestion and a quiet comment never
-//     writes an older copy over a decision. Any other quiet write only adds
+//     A quiet write that changes `psr` or `pendingPsr`, or that lands on a
+//     ticket a person decided (Confirm, Dismiss or a support mark, PR #52
+//     review round 4 S4), is read back and merged again like a comment with
+//     signals (see storeChecked), so a concurrent writer cannot silently
+//     drop the PSR suggestion and a quiet comment never writes an older copy
+//     over a decision. Any other quiet write only adds
 //     the id and is not read back: losing a quiet id only means an edit of
 //     that comment is checked again, which finds nothing again.
 // Only the first MAX_COMMENT_CHARS characters of a comment are read (the LLM
@@ -122,8 +122,8 @@
 
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
-import { hasCrisis, outcomeOf, isEscalatedOutcome, CONFIDENCE_LEVELS } from '../detection/rules.js';
-import { supportEligible, thanksOnly, reporterNames } from '../detection/allowlist.js';
+import { shouldEscalate, hasCrisis, outcomeOf, CONFIDENCE_LEVELS } from '../detection/rules.js';
+import { isCalmComment, reporterNames } from '../detection/calm.js';
 import { suggestPsr, canScanText, pendingFromTexts, psrNeedsFor } from '../detection/psr.js';
 import { settingsOf } from '../shared/settings.js';
 import {
@@ -318,12 +318,10 @@ const withPsr = (property, current, signals, texts, needs = psrNeedsFor()) => {
 
 const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
 
-// Round 4 (N1): a comment that is support-eligible, or only says thank you
-// ("Lovely, thank you very much."), is calm: it does not re-open a marked
-// ticket or block the suggestion. `eligible` is supportEligible when the
-// caller already has it, so the allowlist runs once per comment.
-const calmText = (text, names, eligible) =>
-  (typeof eligible === 'boolean' ? eligible : supportEligible(text, { names })) || thanksOnly(text, { names });
+// A comment that is only a short thank-you or acknowledgement ("Lovely,
+// thank you very much.") is calm: it does not re-open a marked ticket.
+// Anything else is not (see ../detection/calm.js).
+const calmText = (text, names) => isCalmComment(text, { names });
 
 /**
  * Round 4 (B3): may this ticket take a comment record over MAX_COMMENTS? A
@@ -346,38 +344,17 @@ const overCapAllowed = (result) =>
 
 /**
  * Does this comment bring new information about urgency (issue #39)? True
- * when the comment is not fully on the support allowlist (this includes any
- * harm language, see supportEligible in ../detection/allowlist.js), carries a
- * crisis, or adds or raises a signal to medium or high. Such a comment:
- *   - re-opens a ticket an agent marked as a support need (see
- *     mergeCommentIntoProperty): new information overrides an earlier human
- *     downgrade;
- *   - blocks the panel's "support" suggestion for good
- *     (`supportBlockedByComment`, also when processIssue checks the ticket
- *     again).
- * `changes` are the merge changes (see mergeCommentSignals).
+ * when the comment is anything more than a short thank-you or
+ * acknowledgement (see isCalmComment in ../detection/calm.js), carries a
+ * crisis, or adds or raises a signal to medium or high. Such a comment
+ * re-opens a ticket an agent marked as a support need (see
+ * mergeCommentIntoProperty): new information overrides an earlier human
+ * downgrade. `changes` are the merge changes (see mergeCommentSignals).
  */
 export const bringsNewInformation = ({ text, names = [], signals = [], changes = [], calm }) =>
   !(typeof calm === 'boolean' ? calm : calmText(text, names)) ||
   hasCrisis(signals) ||
   changes.some((c) => c.newCrisis === true || rank(c.confidence) >= rank('medium'));
-
-// Could the panel still suggest "support" for this ticket (issue #39)? Then a
-// comment with new information records `supportBlockedByComment`. Only
-// written when it changes something, so every other comment is stored
-// exactly as before.
-const suggestionOpen = (property) =>
-  Boolean(property) &&
-  property.supportBlockedByComment !== true &&
-  (property.suggestedOutcome === 'support' || property.supportEligible === true);
-
-// The suggestion blocked (see suggestionOpen): the flag set, the suggestion
-// removed.
-const blockSuggestion = (property) => {
-  const out = { ...property, supportBlockedByComment: true };
-  delete out.suggestedOutcome;
-  return out;
-};
 
 /**
  * Merge one comment into a stored property. Pure: returns a new property and
@@ -385,8 +362,8 @@ const blockSuggestion = (property) => {
  *
  * A comment with no signals only adds its id to `quietComments` (record is
  * then null, see the top of this file). The exception (issue #39): on a
- * ticket an agent marked as a support need, a comment that is not fully on
- * the support allowlist gets a record, because it re-opens the ticket.
+ * ticket an agent marked as a support need, a comment that is not calm (see
+ * calmText) gets a record, because it re-opens the ticket.
  *
  * `text` is the comment's plain text (optional). It is used for the
  * Priority Services Register suggestions: when the ticket has a signal that
@@ -396,7 +373,7 @@ const blockSuggestion = (property) => {
  * ticket text is not available here, so earlier suggestions are kept.
  * Before such a signal exists, the matching sentences wait in `pendingPsr`
  * (see withPsr), so the order the comments arrive in does not matter.
- * It is also checked against the support allowlist (issue #39, see
+ * It is also checked for a calm thank-you (issue #39, see
  * bringsNewInformation); `names` is the reporter's name words, so their own
  * sign-off passes.
  *
@@ -432,7 +409,7 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
   // This comment's text, for the PSR full-text scan (issue #28).
   const texts = typeof text === 'string' && text ? [{ text, comment: true }] : [];
   // Issue #39: a ticket an agent marked as a support need, and whether this
-  // comment says more than an adjustment request (before any signal merge).
+  // comment says more than a thank-you (before any signal merge).
   const marked = isMarkedSupport(current);
   // `calm` (see calmText) when the caller worked it out already.
   const unrecognised = !(typeof calm === 'boolean' ? calm : calmText(text, names));
@@ -443,11 +420,9 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     // goes straight into `psr`. Otherwise only the need and its quoted
     // sentence wait in `pendingPsr` until a signal arrives (issue #28 review
     // item 5, see pendingFromTexts in ../detection/psr.js).
-    // A comment the allowlist does not recognise blocks the suggestion.
     const base = { ...current, quietComments: quiet.slice(-MAX_QUIET_COMMENTS) };
-    const blocked = unrecognised && suggestionOpen(current) ? blockSuggestion(base) : base;
     return {
-      property: texts.length ? withPsr(blocked, current, before, texts, needs) : blocked,
+      property: texts.length ? withPsr(base, current, before, texts, needs) : base,
       record: null,
       changes: [],
       escalate: false,
@@ -490,7 +465,9 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     ...current,
     version: PROPERTY_VERSION,
     flagged: bool(merged.signals.length > 0),
-    escalated: bool(isEscalatedOutcome(outcome)),
+    // Exactly as before #39 (shouldEscalate), except on a marked ticket: it
+    // stays out of Priority Care unless this comment re-opens it.
+    escalated: bool(keepMark ? false : supportReopened || shouldEscalate(merged.signals)),
     crisis: bool(hasCrisis(merged.signals)),
     categories: merged.signals.map((s) => s.category),
     signals: merged.signals,
@@ -501,12 +478,10 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
     // first signal; otherwise whatever was stored (see firstDetectedAtFor).
     ...firstDetectedAtFor(current, merged.signals.length > 0, at),
   }, current, merged.signals, texts, needs);
-  // New information blocks the suggestion for good (see suggestionOpen).
-  const result = newInformation && (suggestionOpen(current) || supportReopened) ? blockSuggestion(property) : property;
 
   if (reopened) {
-    result.status = 'pending';
-    result.history = [
+    property.status = 'pending';
+    property.history = [
       ...(Array.isArray(current.history) ? current.history : []),
       {
         status: supportReopened ? 'support' : 'dismissed',
@@ -516,20 +491,20 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
         commentId,
       },
     ].slice(-MAX_HISTORY);
-    delete result.decidedBy;
-    delete result.decidedAt;
+    delete property.decidedBy;
+    delete property.decidedAt;
     if (supportReopened) {
-      delete result.supportMarked;
+      delete property.supportMarked;
       // The agent may have lowered the priority after marking the ticket.
       // Priority Care again means the priority is raised again (per the
       // settings): our one priority decision is open again.
-      result.priorityChecked = false;
+      property.priorityChecked = false;
     }
   } else if (current.status !== 'confirmed' && current.status !== 'dismissed') {
-    result.status = merged.signals.length > 0 ? 'pending' : 'clear';
+    property.status = merged.signals.length > 0 ? 'pending' : 'clear';
   }
 
-  return { property: result, record, changes: merged.changes, escalate, reopened };
+  return { property, record, changes: merged.changes, escalate, reopened };
 };
 
 const NOTE_REOPENED =
@@ -538,7 +513,7 @@ const NOTE_REOPENED =
 // A comment that re-opened a ticket an agent marked as a support need (issue
 // #39). The comment is not quoted here: it may have no signal of its own.
 const NOTE_SUPPORT_REOPENED =
-  'An agent had marked this ticket as a support need, so it had left Priority Care. A later comment from the customer says more than an adjustment request, or brings a new or stronger signal, so it is back in Priority Care for review (status back to pending; the earlier decision is kept in the history). Please read the latest comment.';
+  'An agent had marked this ticket as a support need, so it had left Priority Care. A later comment from the customer says more than a thank-you, or brings a new or stronger signal, so it is back in Priority Care for review (status back to pending; the earlier decision is kept in the history). Please read the latest comment.';
 
 /**
  * The internal note for a comment that escalated the ticket or re-opened a
@@ -698,13 +673,11 @@ export const processComment = async (issueId, commentId, options = {}) => {
   if (isOwnNote(text, comment.author)) return { outcome: 'skipped', reason: 'own-note', errors: [] };
   if (!isCustomerSide(comment.author, fields.reporter)) return { outcome: 'skipped', reason: 'not-customer', errors: [] };
   if (text.trim() === '') return { outcome: 'skipped', reason: 'empty', errors: [] };
-  // The reporter's name words, so their own sign-off passes the support
-  // allowlist (issue #39, see bringsNewInformation).
+  // Is the comment only a short thank-you (issue #39, see
+  // bringsNewInformation)? The reporter's name words let their own sign-off
+  // pass. Worked out once and passed to every merge below.
   const names = reporterNames(fields.reporter);
-  // Round 4 (B1): the support allowlist runs once per comment: its result
-  // goes to detect (the suggestion) and to every merge below.
-  const eligible = supportEligible(text, { names });
-  const calm = calmText(text, names, eligible);
+  const calm = calmText(text, names);
 
   // 3. A quick look at the property, so a repeat delivery or a full ticket
   //    costs no detection call. The merge below checks again.
@@ -737,7 +710,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
       const timeoutMs = llmTimeBudget(startedMs, clock(), base.timeoutMs ?? DEFAULT_TIMEOUT_MS, commentReserveMs(settleMs));
       if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
     }
-    detection = await detect(text, { llm: llmOption, log: logger, names, eligible });
+    detection = await detect(text, { llm: llmOption, log: logger });
     // Comment monitoring off (see crisisOnly above): only a crisis goes on.
     if (crisisOnly && !hasCrisis(detection.signals)) return { outcome: 'skipped', reason: 'comments-off', errors: [] };
   }
@@ -750,8 +723,8 @@ export const processComment = async (issueId, commentId, options = {}) => {
   //     no person has decided, it is written straight away, with no settle
   //     wait and no read-back, because there is nothing to lose beyond the
   //     id (exactly as before #39). Otherwise the write is checked and merged
-  //     again like 5b (storeChecked): when `psr`, `pendingPsr` or the
-  //     suggestion block change (issue #28 review item 7), and on a ticket
+  //     again like 5b (storeChecked): when `psr` or `pendingPsr` change
+  //     (issue #28 review item 7), and on a ticket
   //     with a Confirm, a Dismiss or a support mark (PR #52 review round 4,
   //     S4), so each attempt merges onto the newest property and a quiet
   //     comment never writes an older copy over an agent's decision. (The
@@ -780,10 +753,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
     const mergeQuiet = (latest) =>
       mergeCommentIntoProperty(latest, { commentId: id, signals: [], at: now().toISOString(), token, text, preset, names, calm });
     let quietProperty = mergeQuiet(current).property;
-    // The suggestion block (see mergeCommentIntoProperty) is checked like
-    // the PSR fields, so a concurrent writer cannot silently drop it.
-    const psrKey = (p) =>
-      JSON.stringify([p.psr ?? null, p.pendingPsr ?? null, p.supportBlockedByComment === true, p.suggestedOutcome ?? null]);
+    const psrKey = (p) => JSON.stringify([p.psr ?? null, p.pendingPsr ?? null]);
     const decidedByPerson = (p) => DECIDED_STATUSES.includes(p.status) || isMarkedSupport(p);
     if (psrKey(quietProperty) === psrKey(current) && !decidedByPerson(current)) {
       await writeProperty(requestJira, issueId, quietProperty);
