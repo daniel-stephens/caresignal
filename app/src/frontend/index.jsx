@@ -315,9 +315,9 @@ const RegisterNote = ({ view }) => {
 //   - a ticket an agent marked shows a calm note, the hint that the priority
 //     is theirs to lower, and "Move back to Priority Care";
 //   - a Priority Care ticket that may be marked (never a crisis or abuse)
-//     shows CareSignal's suggestion when it has one, and "Mark as support
-//     need", which first asks for an inline confirm that says it removes the
-//     ticket from Priority Care.
+//     shows a quiet "Mark as support need" under Confirm and Dismiss, which
+//     first asks for an inline confirm that says it removes the ticket from
+//     Priority Care.
 // "Mark as support need" with its inline confirm.
 const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
   const [confirming, setConfirming] = useState(false);
@@ -334,7 +334,7 @@ const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
   if (!confirming) {
     return (
       <Box>
-        <Button isDisabled={busy} onClick={() => setConfirming(true)}>
+        <Button appearance="subtle" isDisabled={busy} onClick={() => setConfirming(true)}>
           Mark as support need
         </Button>
       </Box>
@@ -363,7 +363,7 @@ const MarkSupportControl = ({ view, deciding, onMarkSupport }) => {
   );
 };
 
-// The top of the panel: the marked note, or the suggestion with the button.
+// The top of the panel: the note on a ticket an agent marked as a support need.
 const SupportSection = ({ view, deciding, onMarkSupport }) => {
   const busy = Boolean(deciding);
   if (view.supportNote) {
@@ -383,15 +383,7 @@ const SupportSection = ({ view, deciding, onMarkSupport }) => {
       </SectionMessage>
     );
   }
-  if (!view.canMarkSupport || !view.suggestion) return null;
-  return (
-    <SectionMessage appearance="information" title={view.suggestion.title}>
-      <Stack space="space.100">
-        <Text>{view.suggestion.text}</Text>
-        <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
-      </Stack>
-    </SectionMessage>
-  );
+  return null;
 };
 
 const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
@@ -476,9 +468,8 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
         </SectionMessage>
       ) : null}
 
-      {/* Issue #39: a support need an agent marked, or CareSignal's calm
-          suggestion and the "Mark as support need" button. Never under the
-          crisis banner. */}
+      {/* Issue #39: the note on a support need an agent marked. Never under
+          the crisis banner. */}
       {!banner ? <SupportSection view={view} deciding={deciding} onMarkSupport={onMarkSupport} /> : null}
 
       {notice}
@@ -527,9 +518,9 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
               <Text size="small" color="color.text.subtle">
                 {DECISION_HELP}
               </Text>
-              {/* Without a suggestion an agent can still mark a Priority Care
-                  ticket as a support need (issue #39). */}
-              {view.canMarkSupport && !view.suggestion ? (
+              {/* A quiet secondary action: mark a Priority Care ticket as a
+                  support need (issue #39). Never on crisis or abuse. */}
+              {view.canMarkSupport && !banner ? (
                 <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
               ) : null}
             </Stack>
