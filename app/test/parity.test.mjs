@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-import { probe, loadModules, keyOf, mockClient, MOCKS, quiet } from './helpers/parityProbe.mjs';
+import { probe, loadModules, keyOf, mockClient, MOCKS, quiet, short, commentProbe, loadCommentModules } from './helpers/parityProbe.mjs';
 import { snapshotJira } from '../scripts/energy-snapshot.mjs';
 import { detect } from '../src/detection/index.js';
 import { detectSignals, shouldEscalate, hasCrisis, outcomeOf, isEscalatedOutcome, CONFIDENCE_LEVELS } from '../src/detection/rules.js';
@@ -90,5 +90,36 @@ describe('escalation is identical to main (6b03ae9) with every mocked LLM reply'
     // sha256 of SYSTEM_PROMPT on main 6b03ae9 (5205 characters).
     assert.equal(createHash('sha256').update(SYSTEM_PROMPT).digest('hex'), '4dc36e2d1fcb66473b6a7bcae242d126b4fdb68e8c5f9c5df4f8e7949e7b1640');
     assert.doesNotMatch(SYSTEM_PROMPT, /urgency/i);
+  });
+});
+
+// PR #52 review round 6 (N1): later comments on tickets that are NOT marked
+// as a support need are handled exactly as on main, for every comment text
+// above, on an escalated, a clear, a dismissed, a confirmed and a clear
+// ticket at the comment cap, rules only and with mocked LLM replies (see
+// commentProbe). test/fixtures/comment-parity.json records main's results
+// (scripts/record-comment-parity.mjs). The two known differences, both in
+// the safe direction, have their own tests in test/supportRound4.test.mjs
+// (B3 and S1): a crisis comment on an ESCALATED ticket at the cap is kept
+// (main skips it), and with comment monitoring off a comment costs one
+// property read before it is skipped.
+const COMMENT_PARITY = json('comment-parity');
+const commentModules = await loadCommentModules(new URL('../', import.meta.url), snapshotJira);
+
+describe('later comments on tickets that are not marked are handled exactly as on main (6b03ae9)', () => {
+  const texts = [...new Set([...PARITY.reviewed, ...FIXTURES['tickets.json'].map((t) => t.text), ...FIXTURES['outcomes.json'].map((t) => t.text)])];
+
+  test('the fixture covers every comment text', () => {
+    assert.equal(COMMENT_PARITY.mainCommit, '6b03ae9');
+    assert.equal(Object.keys(COMMENT_PARITY.main).length, texts.length);
+    for (const text of texts) assert.ok(COMMENT_PARITY.main[keyOf(text)], text);
+  });
+
+  test('every comment text: the same result, property, priority and notes as main', async () => {
+    const differing = [];
+    for (const text of texts) {
+      if (short(await commentProbe(text, commentModules)) !== COMMENT_PARITY.main[keyOf(text)]) differing.push(text);
+    }
+    assert.deepEqual(differing, []);
   });
 });
