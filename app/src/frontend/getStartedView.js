@@ -38,7 +38,16 @@ export const CHECK_AGAIN_TEXT = 'Check again';
 
 // 3. Check recent tickets.
 export const BACKFILL_TITLE = '3. Check recent tickets';
-export const BACKFILL_INTRO = `Tickets created before CareSignal was installed have not been checked, so the panel, the gadget and the report start empty. This checks the unresolved, unchecked tickets created in the last ${BACKFILL_DAYS} days in one service project, oldest first, up to ${BACKFILL_CAP} tickets per run. It uses your settings on the Settings tab, so escalated tickets get the same priority change and internal note as new tickets. Resolved tickets are skipped, even if they are resolved while the run is going. Tickets that already have a result, including any an agent confirmed or dismissed, are never checked again. You confirm before anything starts.`;
+// The intro as a short lead sentence and a list (issue #75), same words.
+export const BACKFILL_LEAD = 'Tickets created before CareSignal was installed have not been checked, so the panel, the gadget and the report start empty.';
+export const BACKFILL_POINTS = [
+  `This checks the unresolved, unchecked tickets created in the last ${BACKFILL_DAYS} days in one service project, oldest first, up to ${BACKFILL_CAP} tickets per run.`,
+  'It uses your settings on the Settings tab, so escalated tickets get the same priority change and internal note as new tickets.',
+  'Resolved tickets are skipped, even if they are resolved while the run is going.',
+  'Tickets that already have a result, including any an agent confirmed or dismissed, are never checked again.',
+  'You confirm before anything starts.',
+];
+export const BACKFILL_INTRO = [BACKFILL_LEAD, ...BACKFILL_POINTS].join(' ');
 export const PROJECT_LABEL = 'Service project';
 export const PROJECT_KEY_HELP = 'The project key, such as SUP.';
 export const START_TEXT = 'Check recent tickets';

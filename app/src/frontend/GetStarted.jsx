@@ -38,6 +38,7 @@ import {
   Stack,
   Text,
   Textfield,
+  xcss,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import {
@@ -52,7 +53,8 @@ import {
   HEALTH_TITLE,
   CHECK_AGAIN_TEXT,
   BACKFILL_TITLE,
-  BACKFILL_INTRO,
+  BACKFILL_LEAD,
+  BACKFILL_POINTS,
   PROJECT_LABEL,
   PROJECT_KEY_HELP,
   START_TEXT,
@@ -87,6 +89,10 @@ const call = async (name, payload) => {
 };
 
 const JQL_FIELD_ID = 'caresignal-queue-jql';
+
+// Keeps the tab's lines a readable length on a wide screen (issue #75).
+// maxWidth is one of the properties UI Kit's xcss allows on Box.
+const PAGE_STYLE = xcss({ maxWidth: '760px' });
 const PROJECT_FIELD_ID = 'caresignal-backfill-project';
 
 // 1. The queue JQL and the steps to create the queue.
@@ -125,16 +131,22 @@ const QueueStep = () => {
 const HealthStep = ({ health, onRefresh, refreshing }) => (
   <Stack space="space.150">
     <Heading size="small">{HEALTH_TITLE}</Heading>
-    {healthRows(health).map((row) => (
-      <Stack key={row.key} space="space.050">
-        <Inline space="space.100" alignBlock="center">
-          <Lozenge appearance={row.lozenge.appearance}>{row.lozenge.text}</Lozenge>
-          <Text weight="semibold">{row.label}</Text>
-        </Inline>
-        <Text>{row.detail}</Text>
-        {row.action ? <Text color="color.text.subtle">{row.action}</Text> : null}
-      </Stack>
-    ))}
+    {/* A tight list (issue #75): the lozenge and the check's name on one
+        line, the detail as small subtle text under it. */}
+    <Stack space="space.100">
+      {healthRows(health).map((row) => (
+        <Stack key={row.key} space="space.025">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Lozenge appearance={row.lozenge.appearance}>{row.lozenge.text}</Lozenge>
+            <Text weight="semibold">{row.label}</Text>
+          </Inline>
+          <Text size="small" color="color.text.subtle">
+            {row.detail}
+          </Text>
+          {row.action ? <Text size="small">{row.action}</Text> : null}
+        </Stack>
+      ))}
+    </Stack>
     <Box>
       <Button onClick={onRefresh} isDisabled={refreshing}>
         {CHECK_AGAIN_TEXT}
@@ -201,7 +213,15 @@ const BackfillStep = ({ projects, initial, unavailable }) => {
   return (
     <Stack space="space.150">
       <Heading size="small">{BACKFILL_TITLE}</Heading>
-      <Text>{BACKFILL_INTRO}</Text>
+      {/* A short lead, then the details as a list (issue #75). */}
+      <Stack space="space.050">
+        <Text>{BACKFILL_LEAD}</Text>
+        <List type="unordered">
+          {BACKFILL_POINTS.map((point) => (
+            <ListItem key={point}>{point}</ListItem>
+          ))}
+        </List>
+      </Stack>
       {notice ? (
         <SectionMessage appearance="error">
           <Text>{notice}</Text>
@@ -352,13 +372,16 @@ export const GetStarted = ({ data, error, refreshing, onRefresh }) => {
   }
 
   // Each step sits in its own Card, so the four steps read as four groups.
+  // The width is capped, so lines stay short on a wide screen (issue #75).
   return (
-    <Stack space="space.300">
-      <Text>{GET_STARTED_INTRO}</Text>
-      <Card>
-        <QueueStep />
-      </Card>
-      {body}
-    </Stack>
+    <Box xcss={PAGE_STYLE}>
+      <Stack space="space.300">
+        <Text>{GET_STARTED_INTRO}</Text>
+        <Card>
+          <QueueStep />
+        </Card>
+        {body}
+      </Stack>
+    </Box>
   );
 };

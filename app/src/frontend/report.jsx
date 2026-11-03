@@ -13,6 +13,11 @@
 // The figures come from the getReport resolver, then the unflagged baseline
 // from getReportBaseline (../resolvers/report.js), both as the viewer.
 //
+// Layout (issue #75): Jira already shows the page title, so the page has no
+// second title. The form is one compact row; each tab groups its content in
+// light bordered cards (./Card.jsx, the same style as the settings page),
+// with figures as small stat tiles and tables.
+//
 // Export: two CSV files (summary and tickets), each offered as a UI Kit
 // FileCard (Preview). Its `onDownload` may return a Promise<Blob>, and
 // FileCard then "will automatically trigger a browser download using the
@@ -41,13 +46,13 @@ import ForgeReconciler, {
   FileCard,
   Form,
   Heading,
-  HelperMessage,
   HorizontalBarChart,
   Inline,
   Label,
   LineChart,
   List,
   ListItem,
+  Lozenge,
   RadioGroup,
   SectionMessage,
   Select,
@@ -64,6 +69,7 @@ import ForgeReconciler, {
   User,
   useForm,
   useProductContext,
+  xcss,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import { todayIn } from '../shared/report.js';
@@ -75,6 +81,7 @@ import {
   PERIOD_TYPES,
   formDefaults,
   monthOptions,
+  periodTypeOf,
   requestFromForm,
   reportDisplay,
   baselineDisplay,
@@ -98,6 +105,7 @@ import {
   reviewChartData,
   weeklyFlaggedData,
 } from './reportCharts.js';
+import { Card } from './Card.jsx';
 
 // RadioGroup takes no `id`; the Label points at it with aria-labelledby
 // (the same approach as the gadget).
@@ -108,9 +116,44 @@ const withoutId = (field) => {
   return rest;
 };
 
+// Box styles. Only properties UI Kit's xcss allows on Box: widths, flexGrow,
+// display, and border colour, width, style and radius.
+//
+// The fields of the period type that is not chosen stay mounted but hidden
+// (display: none), so a value the viewer picked is kept when they switch
+// back and forth, and the form still submits every field.
+const HIDDEN = xcss({ display: 'none' });
+const SHOWN = xcss({ display: 'block' });
+const PROJECT_FIELD = xcss({ width: '120px' });
+const MONTH_FIELD = xcss({ minWidth: '200px' });
+
+// A stat tile: a white card with a light border. Every tile starts at the
+// same width and grows by the same amount, so the tiles in a row are equal.
+const TILE = xcss({
+  width: '150px',
+  flexGrow: '1',
+  borderColor: 'color.border',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderRadius: 'radius.medium',
+});
+// The crisis tile when the count is above 0: a red border instead of a
+// pink fill.
+const CRISIS_TILE = xcss({
+  width: '150px',
+  flexGrow: '1',
+  borderColor: 'color.border.danger',
+  borderWidth: 'border.width.selected',
+  borderStyle: 'solid',
+  borderRadius: 'radius.medium',
+});
+
 const Controls = ({ defaults, months, onRun }) => {
   const { handleSubmit, register, getFieldId } = useForm({ defaultValues: defaults });
   const [error, setError] = useState(null);
+  // Only to show the fields for the chosen period type; the form keeps the
+  // value itself (requestFromForm reads it on submit).
+  const [periodType, setPeriodType] = useState(periodTypeOf(defaults && defaults[FIELDS.periodType]));
 
   const run = (data) => {
     const result = requestFromForm(data);
@@ -122,43 +165,65 @@ const Controls = ({ defaults, months, onRun }) => {
     onRun(result.request);
   };
 
+  const periodField = withoutId(register(FIELDS.periodType));
+  const onPeriodChange = (event) => {
+    periodField.onChange(event);
+    setPeriodType(periodTypeOf(event));
+  };
+
+  // One compact row: project key, period, the fields for that period, and
+  // Run report. The privacy note sits under it as small subtle text.
   return (
-    <Form onSubmit={handleSubmit(run)}>
-      <Stack space="space.150">
-        <Inline space="space.200" shouldWrap alignBlock="end">
-          <Stack space="space.050">
-            <Label labelFor={getFieldId(FIELDS.projectKey)}>Project key</Label>
-            <Textfield {...register(FIELDS.projectKey)} />
-          </Stack>
-          <Stack space="space.050">
-            <Label id={PERIOD_TYPE_LABEL_ID} labelFor={FIELDS.periodType}>
-              Period
-            </Label>
-            <RadioGroup {...withoutId(register(FIELDS.periodType))} aria-labelledby={PERIOD_TYPE_LABEL_ID} options={PERIOD_TYPES} />
-          </Stack>
-        </Inline>
-        <Inline space="space.200" shouldWrap alignBlock="end">
-          <Stack space="space.050">
-            <Label labelFor={getFieldId(FIELDS.month)}>Calendar month</Label>
-            <Select {...register(FIELDS.month)} inputId={getFieldId(FIELDS.month)} options={months} />
-          </Stack>
-          <Stack space="space.050">
-            <Label labelFor={getFieldId(FIELDS.from)}>Custom range: from</Label>
-            <DatePicker {...register(FIELDS.from)} />
-          </Stack>
-          <Stack space="space.050">
-            <Label labelFor={getFieldId(FIELDS.to)}>to (inclusive)</Label>
-            <DatePicker {...register(FIELDS.to)} />
-          </Stack>
-        </Inline>
-        {error ? <ErrorMessage>{error}</ErrorMessage> : <HelperMessage>{RUNS_AS_TEXT}</HelperMessage>}
-        <Inline>
-          <Button appearance="primary" type="submit">
-            Run report
-          </Button>
-        </Inline>
-      </Stack>
-    </Form>
+    <Card padding="space.200">
+      <Form onSubmit={handleSubmit(run)}>
+        <Stack space="space.100">
+          <Inline space="space.200" rowSpace="space.150" shouldWrap alignBlock="end">
+            <Box xcss={PROJECT_FIELD}>
+              <Stack space="space.050">
+                <Label labelFor={getFieldId(FIELDS.projectKey)}>Project key</Label>
+                <Textfield {...register(FIELDS.projectKey)} />
+              </Stack>
+            </Box>
+            <Stack space="space.050">
+              <Label id={PERIOD_TYPE_LABEL_ID} labelFor={FIELDS.periodType}>
+                Period
+              </Label>
+              <RadioGroup {...periodField} onChange={onPeriodChange} aria-labelledby={PERIOD_TYPE_LABEL_ID} options={PERIOD_TYPES} />
+            </Stack>
+            <Box xcss={periodType === 'month' ? SHOWN : HIDDEN}>
+              <Box xcss={MONTH_FIELD}>
+                <Stack space="space.050">
+                  <Label labelFor={getFieldId(FIELDS.month)}>Calendar month</Label>
+                  <Select {...register(FIELDS.month)} inputId={getFieldId(FIELDS.month)} options={months} />
+                </Stack>
+              </Box>
+            </Box>
+            <Box xcss={periodType === 'range' ? SHOWN : HIDDEN}>
+              <Inline space="space.100" alignBlock="end">
+                <Stack space="space.050">
+                  <Label labelFor={getFieldId(FIELDS.from)}>Custom range: from</Label>
+                  <DatePicker {...register(FIELDS.from)} />
+                </Stack>
+                <Stack space="space.050">
+                  <Label labelFor={getFieldId(FIELDS.to)}>to (inclusive)</Label>
+                  <DatePicker {...register(FIELDS.to)} />
+                </Stack>
+              </Inline>
+            </Box>
+            <Button appearance="primary" type="submit">
+              Run report
+            </Button>
+          </Inline>
+          {error ? (
+            <ErrorMessage>{error}</ErrorMessage>
+          ) : (
+            <Text size="small" color="color.text.subtle">
+              {RUNS_AS_TEXT}
+            </Text>
+          )}
+        </Stack>
+      </Form>
+    </Card>
   );
 };
 
@@ -168,34 +233,47 @@ const Covers = ({ children }) => (
   </Text>
 );
 
-const Tile = ({ tile }) => (
-  <Box padding="space.100" backgroundColor={tile.crisis ? 'color.background.danger' : 'color.background.neutral'}>
+// A heading with its small "what this covers" line under it.
+const SectionHead = ({ title, covers }) => (
+  <Stack space="space.050">
+    <Heading size="small">{title}</Heading>
+    {covers ? <Covers>{covers}</Covers> : null}
+  </Stack>
+);
+
+// One stat tile (issue #75): the label on top, a large figure, and an
+// optional small caption. A crisis count above 0 gets a red border and its
+// label as a red lozenge. `note` says why a figure is empty.
+// `size` is "large" for the Overview's headline tiles, "medium" elsewhere.
+const StatTile = ({ label, value, caption, note, crisis, size = 'medium' }) => (
+  <Box padding="space.150" xcss={crisis ? CRISIS_TILE : TILE}>
     <Stack space="space.050">
-      <Text size="small" color="color.text.subtle">
-        {tile.label}
-      </Text>
-      <Heading size="medium">{tile.value}</Heading>
+      {crisis ? (
+        <Box>
+          <Lozenge appearance="removed" isBold>
+            {label}
+          </Lozenge>
+        </Box>
+      ) : (
+        <Text size="small" color="color.text.subtle">
+          {label}
+        </Text>
+      )}
+      {/* as="span": a figure, not a page heading. */}
+      <Heading size={size} as="span">
+        {value}
+      </Heading>
+      {note ? <Text size="small">{note}</Text> : null}
+      {caption ? <Covers>{caption}</Covers> : null}
     </Stack>
   </Box>
 );
 
-// The Overview's headline tile (issue #67): label, big value, and a small
-// comparison line. Neutral, except crisis above 0.
-const KpiTile = ({ tile }) => (
-  <Box padding="space.150" backgroundColor={tile.crisis ? 'color.background.danger' : 'color.background.neutral'}>
-    <Stack space="space.050">
-      <Text size="small" color="color.text.subtle">
-        {tile.label}
-      </Text>
-      {/* as="span": a figure, not a page heading. */}
-      <Heading size="large" as="span">
-        {tile.value}
-      </Heading>
-      <Text size="small" color="color.text.subtle">
-        {tile.compare}
-      </Text>
-    </Stack>
-  </Box>
+// A row of equal stat tiles, wrapping on a narrow screen.
+const TileRow = ({ children }) => (
+  <Inline space="space.100" rowSpace="space.100" shouldWrap>
+    {children}
+  </Inline>
 );
 
 // The space above and between a tab's sections.
@@ -217,6 +295,9 @@ const responseSubtitle = (baseline) => {
 // Overview tab (issue #67): headline tiles, then up to four charts. Every
 // tile value is a figure from the other tabs and the summary CSV
 // (reportCharts.js).
+// The DonutChart has no prop to label its centre (DonutChartProps in
+// @atlaskit/forge-react-types: innerRadius and outerRadius only), so its
+// "Total value" stays as UI Kit draws it.
 const Overview = ({ result, display, baseline }) => {
   const tiles = overviewTiles(display, baseline, result);
   const categories = categoryChartData(result);
@@ -225,11 +306,19 @@ const Overview = ({ result, display, baseline }) => {
   const weekly = weeklyFlaggedData(result);
   return (
     <Stack space="space.300">
-      <Inline space="space.100" shouldWrap>
+      <TileRow>
         {tiles.map((tile) => (
-          <KpiTile key={tile.key} tile={tile} />
+          <StatTile
+            key={tile.key}
+            label={tile.label}
+            value={tile.value}
+            caption={tile.compare}
+            note={tile.note}
+            crisis={tile.crisis}
+            size="large"
+          />
         ))}
-      </Inline>
+      </TileRow>
 
       <ChartOr data={categories} empty="No flagged tickets in this period, so there is no category chart.">
         <HorizontalBarChart
@@ -361,6 +450,30 @@ const savedFile = (id, kind) => async () => {
   return new Blob([file.text], { type: 'text/csv;charset=utf-8' });
 };
 
+// The saved reports as a table (issue #75): what was saved, who saved it,
+// and its files, each with its hash.
+const SAVED_COLUMNS = [
+  ['report', 'Report'],
+  ['savedBy', 'Saved by'],
+  ['files', 'Files'],
+];
+const savedRows = (reports) =>
+  reports.map((r) => ({
+    key: r.id,
+    report: <Text>{savedReportText(r)}</Text>,
+    savedBy: r.savedBy ? <User accountId={r.savedBy} /> : r.savedByFormer ? <Text>a former user</Text> : null,
+    files: (
+      <Stack space="space.100">
+        {r.files.map((f) => (
+          <Stack key={f.kind} space="space.025">
+            <FileCard fileName={f.name} fileType="text/csv" onDownload={savedFile(r.id, f.kind)} />
+            <Covers>{hashText(f.sha256)}</Covers>
+          </Stack>
+        ))}
+      </Stack>
+    ),
+  }));
+
 // The project's saved reports, newest first (issue #55). `version` changes
 // after a save, so the list loads again.
 const SavedReports = ({ projectKey, version }) => {
@@ -383,32 +496,21 @@ const SavedReports = ({ projectKey, version }) => {
   }, [projectKey, version]);
 
   return (
-    <Stack space="space.100">
-      <Heading size="small">{`Saved reports for ${projectKey}`}</Heading>
-      <Covers>{VERIFY_TEXT}</Covers>
-      {list === undefined ? <Spinner label="Loading saved reports" /> : null}
-      {list === null || (list && !list.ok) ? <Text>CareSignal could not load the saved reports.</Text> : null}
-      {list && list.ok ? <Covers>{savedWhoText(list.visible)}</Covers> : null}
-      {list && list.ok && list.reports.length === 0 ? <Text>{SAVED_EMPTY_TEXT}</Text> : null}
-      {list && list.ok
-        ? list.reports.map((r) => (
-            <Stack key={r.id} space="space.050">
-              <Inline space="space.100" alignBlock="center" shouldWrap>
-                <Text>{savedReportText(r)}</Text>
-                {r.savedBy ? <User accountId={r.savedBy} /> : r.savedByFormer ? <Text>a former user</Text> : null}
-              </Inline>
-              {r.files.map((f) => (
-                <Stack key={f.kind} space="space.025">
-                  <FileCard fileName={f.name} fileType="text/csv" onDownload={savedFile(r.id, f.kind)} />
-                  <Covers>{hashText(f.sha256)}</Covers>
-                </Stack>
-              ))}
-            </Stack>
-          ))
-        : null}
-    </Stack>
+    <Card padding="space.200">
+      <Stack space="space.150">
+        <SectionHead title={`Saved reports for ${projectKey}`} covers={VERIFY_TEXT} />
+        {list === undefined ? <Spinner label="Loading saved reports" /> : null}
+        {list === null || (list && !list.ok) ? <Text>CareSignal could not load the saved reports.</Text> : null}
+        {list && list.ok ? <Covers>{savedWhoText(list.visible)}</Covers> : null}
+        {list && list.ok && list.reports.length === 0 ? <Text>{SAVED_EMPTY_TEXT}</Text> : null}
+        {list && list.ok && list.reports.length ? <DynamicTable {...table(SAVED_COLUMNS, savedRows(list.reports))} /> : null}
+      </Stack>
+    </Card>
   );
 };
+
+const EXPORT_TEXT =
+  'Two CSV files: the summary figures, and one row per flagged ticket read (key, created, categories, highest confidence, crisis, review status, decided at, minutes to first response, priority raised, note added, PSR needs). No ticket text, names, account ids or comments.';
 
 const Export = ({ result, display, baseline, onSaved }) => {
   const [showText, setShowText] = useState(false);
@@ -416,35 +518,122 @@ const Export = ({ result, display, baseline, onSaved }) => {
   const tickets = ticketsCsv(result.rows);
   const file = (text) => async () => new Blob([text], { type: 'text/csv;charset=utf-8' });
   return (
-    <Stack space="space.100">
-      <Heading size="small">Export</Heading>
-      <Covers>
-        Two CSV files: the summary figures, and one row per flagged ticket read (key, created, categories, highest
-        confidence, crisis, review status, decided at, minutes to first response, priority raised, note added, PSR
-        needs). No ticket text, names, account ids or comments.
-      </Covers>
-      <FileCard fileName={csvFileName(result.scope, 'summary')} fileType="text/csv" onDownload={file(summary)} />
-      {result.rows ? (
-        <FileCard fileName={csvFileName(result.scope, 'tickets')} fileType="text/csv" onDownload={file(tickets)} />
-      ) : (
-        <Text>The flagged tickets could not be read, so there is no tickets file.</Text>
-      )}
-      <Inline>
-        <Button appearance="subtle" onClick={() => setShowText(!showText)}>
-          {showText ? 'Hide CSV text' : 'Show CSV text to copy'}
-        </Button>
-      </Inline>
-      {showText ? (
-        <Stack space="space.100">
-          <Covers>If the download does not start, copy the text below into a text editor and save it as a .csv file.</Covers>
-          <TextArea isReadOnly isMonospaced value={summary} minimumRows={6} />
-          {result.rows ? <TextArea isReadOnly isMonospaced value={tickets} minimumRows={6} /> : null}
+    <Stack space="space.200">
+      <Card padding="space.200">
+        <Stack space="space.150">
+          <SectionHead title="Export" covers={EXPORT_TEXT} />
+          <Stack space="space.100">
+            <FileCard fileName={csvFileName(result.scope, 'summary')} fileType="text/csv" onDownload={file(summary)} />
+            {result.rows ? (
+              <FileCard fileName={csvFileName(result.scope, 'tickets')} fileType="text/csv" onDownload={file(tickets)} />
+            ) : (
+              <Text>The flagged tickets could not be read, so there is no tickets file.</Text>
+            )}
+          </Stack>
+          <Inline>
+            <Button appearance="subtle" onClick={() => setShowText(!showText)}>
+              {showText ? 'Hide CSV text' : 'Show CSV text to copy'}
+            </Button>
+          </Inline>
+          {showText ? (
+            <Stack space="space.100">
+              <Covers>If the download does not start, copy the text below into a text editor and save it as a .csv file.</Covers>
+              <TextArea isReadOnly isMonospaced value={summary} minimumRows={6} />
+              {result.rows ? <TextArea isReadOnly isMonospaced value={tickets} minimumRows={6} /> : null}
+            </Stack>
+          ) : null}
         </Stack>
-      ) : null}
-      <SaveReport key={result.draftId || 'none'} draftId={result.draftId} onSaved={onSaved} />
+      </Card>
+      <Card padding="space.200">
+        <SaveReport key={result.draftId || 'none'} draftId={result.draftId} onSaved={onSaved} />
+      </Card>
     </Stack>
   );
 };
+
+// Review & actions tab (issue #75): two cards of stat tiles, then the PSR
+// needs and the settings notes.
+const ReviewActions = ({ display }) => (
+  <Stack space="space.300">
+    <Card padding="space.200">
+      <Stack space="space.150">
+        <SectionHead title="Review" covers={display.review.covers} />
+        <TileRow>
+          {display.review.items.map((item) => (
+            <StatTile key={item.label} label={item.label} value={item.value} caption={item.note ? `(${item.note})` : null} />
+          ))}
+        </TileRow>
+      </Stack>
+    </Card>
+
+    <Card padding="space.200">
+      <Stack space="space.150">
+        <SectionHead title="Actions taken" covers={display.actions.covers} />
+        <TileRow>
+          {display.actions.items.map((item) => (
+            <StatTile key={item.label} label={item.label} value={item.value} />
+          ))}
+        </TileRow>
+        {display.actions.psr ? (
+          <Stack space="space.050">
+            <Text>
+              {'Priority Services Register needs suggested: '}
+              <Strong>{`${display.actions.psr.tickets} tickets`}</Strong>
+            </Text>
+            {display.actions.psr.needs.length ? (
+              <List type="unordered">
+                {display.actions.psr.needs.map((n) => (
+                  <ListItem key={n.need}>{`${n.need}: ${n.count}`}</ListItem>
+                ))}
+              </List>
+            ) : null}
+          </Stack>
+        ) : null}
+        {display.actions.psrMissing ? <Text>Priority Services Register needs suggested: —</Text> : null}
+        {display.actions.settingsNotes.length ? (
+          <Stack space="space.050">
+            {display.actions.settingsNotes.map((note) => (
+              <Covers key={note}>{note}</Covers>
+            ))}
+          </Stack>
+        ) : null}
+      </Stack>
+    </Card>
+  </Stack>
+);
+
+// Consumer Duty tab (issue #75): the note first, one card per paragraph
+// with its title as a heading, and "About this data" in a subdued card at
+// the end.
+const ConsumerDuty = ({ display }) => (
+  <Stack space="space.300">
+    <Stack space="space.150">
+      <Heading size="small">How this supports the Consumer Duty</Heading>
+      <SectionMessage appearance="information">
+        <Text>{NOT_COMPLIANCE_TEXT}</Text>
+      </SectionMessage>
+      {display.duty.map((p) => (
+        <Card key={p.title} padding="space.200">
+          <Stack space="space.075">
+            <Heading size="xsmall">{p.title}</Heading>
+            <Text>{p.text}</Text>
+          </Stack>
+        </Card>
+      ))}
+    </Stack>
+
+    <Card padding="space.200" subdued>
+      <Stack space="space.100">
+        <Heading size="xsmall">About this data</Heading>
+        <List type="unordered">
+          {display.about.map((line) => (
+            <ListItem key={line}>{line}</ListItem>
+          ))}
+        </List>
+      </Stack>
+    </Card>
+  </Stack>
+);
 
 const Report = ({ request, onSaved, savedReports }) => {
   const [result, setResult] = useState(null);
@@ -513,26 +702,27 @@ const Report = ({ request, onSaved, savedReports }) => {
             {ready ? (
               <Stack space="space.300">
                 <Overview result={result} display={display} baseline={baseline} />
-                <Stack space="space.100">
-                  <Heading size="small">Identified</Heading>
-                  <Covers>{display.identified.covers}</Covers>
-                  <Inline space="space.100" shouldWrap>
-                    {display.identified.tiles.map((tile) => (
-                      <Tile key={tile.label} tile={tile} />
-                    ))}
-                  </Inline>
-                  <DynamicTable
-                    {...table(
-                      [
-                        ['label', 'Category'],
-                        ['flagged', 'Flagged'],
-                        ['escalated', 'Escalated'],
-                        ['crisis', 'Crisis'],
-                      ],
-                      display.identified.categories
-                    )}
-                  />
-                </Stack>
+                <Card padding="space.200">
+                  <Stack space="space.150">
+                    <SectionHead title="Identified" covers={display.identified.covers} />
+                    <TileRow>
+                      {display.identified.tiles.map((tile) => (
+                        <StatTile key={tile.label} label={tile.label} value={tile.value} crisis={tile.crisis} />
+                      ))}
+                    </TileRow>
+                    <DynamicTable
+                      {...table(
+                        [
+                          ['label', 'Category'],
+                          ['flagged', 'Flagged'],
+                          ['escalated', 'Escalated'],
+                          ['crisis', 'Crisis'],
+                        ],
+                        display.identified.categories
+                      )}
+                    />
+                  </Stack>
+                </Card>
               </Stack>
             ) : (
               status
@@ -543,17 +733,16 @@ const Report = ({ request, onSaved, savedReports }) => {
         <TabPanel>
           <Panel>
             {ready ? (
-              <Stack space="space.300">
-                <Stack space="space.100">
-                  <Heading size="small">Response</Heading>
-                  <Covers>{display.response.covers}</Covers>
+              <Card padding="space.200">
+                <Stack space="space.150">
+                  <SectionHead title="Response" covers={display.response.covers} />
                   <DynamicTable {...table(RESPONSE_COLUMNS, responseRows)} />
                   {baseline.state === 'loading' ? <Covers>Working out the unflagged baseline…</Covers> : null}
                   {baseline.state === 'failed' ? <Covers>The baseline could not be loaded, so its row shows —.</Covers> : null}
                   {baseline.state === 'ready' ? <Covers>{`Baseline: ${baseline.covers}`}</Covers> : null}
                   {baseline.state === 'ready' && baseline.timedOutText ? <Text>{baseline.timedOutText}</Text> : null}
                 </Stack>
-              </Stack>
+              </Card>
             ) : (
               status
             )}
@@ -561,87 +750,11 @@ const Report = ({ request, onSaved, savedReports }) => {
         </TabPanel>
 
         <TabPanel>
-          <Panel>
-            {ready ? (
-              <Stack space="space.300">
-                <Stack space="space.100">
-                  <Heading size="small">Review</Heading>
-                  <Covers>{display.review.covers}</Covers>
-                  {display.review.items.map((item) => (
-                    <Inline key={item.label} space="space.100" alignBlock="center" shouldWrap>
-                      <Text>{`${item.label}:`}</Text>
-                      <Strong>{item.value}</Strong>
-                      {item.note ? <Text color="color.text.subtle">{`(${item.note})`}</Text> : null}
-                    </Inline>
-                  ))}
-                </Stack>
-    
-                <Stack space="space.100">
-                  <Heading size="small">Actions taken</Heading>
-                  <Covers>{display.actions.covers}</Covers>
-                  {display.actions.items.map((item) => (
-                    <Inline key={item.label} space="space.100" alignBlock="center" shouldWrap>
-                      <Text>{`${item.label}:`}</Text>
-                      <Strong>{item.value}</Strong>
-                    </Inline>
-                  ))}
-                  {display.actions.psr ? (
-                    <Stack space="space.050">
-                      <Text>
-                        {'Priority Services Register needs suggested: '}
-                        <Strong>{`${display.actions.psr.tickets} tickets`}</Strong>
-                      </Text>
-                      {display.actions.psr.needs.length ? (
-                        <List type="unordered">
-                          {display.actions.psr.needs.map((n) => (
-                            <ListItem key={n.need}>{`${n.need}: ${n.count}`}</ListItem>
-                          ))}
-                        </List>
-                      ) : null}
-                    </Stack>
-                  ) : null}
-                  {display.actions.psrMissing ? <Text>Priority Services Register needs suggested: —</Text> : null}
-                  {display.actions.settingsNotes.map((note) => (
-                    <Covers key={note}>{note}</Covers>
-                  ))}
-                </Stack>
-              </Stack>
-            ) : (
-              status
-            )}
-          </Panel>
+          <Panel>{ready ? <ReviewActions display={display} /> : status}</Panel>
         </TabPanel>
 
         <TabPanel>
-          <Panel>
-            {ready ? (
-              <Stack space="space.300">
-                <Stack space="space.100">
-                  <Heading size="small">How this supports the Consumer Duty</Heading>
-                  <SectionMessage appearance="information">
-                    <Text>{NOT_COMPLIANCE_TEXT}</Text>
-                  </SectionMessage>
-                  {display.duty.map((p) => (
-                    <Stack key={p.title} space="space.050">
-                      <Strong>{p.title}</Strong>
-                      <Text>{p.text}</Text>
-                    </Stack>
-                  ))}
-                </Stack>
-    
-                <Stack space="space.100">
-                  <Heading size="small">About this data</Heading>
-                  <List type="unordered">
-                    {display.about.map((line) => (
-                      <ListItem key={line}>{line}</ListItem>
-                    ))}
-                  </List>
-                </Stack>
-              </Stack>
-            ) : (
-              status
-            )}
-          </Panel>
+          <Panel>{ready ? <ConsumerDuty display={display} /> : status}</Panel>
         </TabPanel>
 
         <TabPanel>
@@ -686,9 +799,9 @@ const App = () => {
 
   if (!context) return <Spinner label="Loading the report" />;
   const shown = request || defaultRequest;
+  // No page heading: Jira already shows the page's title above it (#75).
   return (
     <Stack space="space.300">
-      <Heading size="large">{PAGE_TITLE}</Heading>
       <Controls defaults={defaults} months={monthOptions(today)} onRun={(r) => setRequest({ ...r, timeZone })} />
       {shown ? (
         <Report
