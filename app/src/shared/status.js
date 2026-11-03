@@ -14,10 +14,42 @@ const STATUS = {
   dismissed: { text: 'Dismissed', appearance: 'default' },
 };
 export const statusLozenge = (status) => STATUS[status] || STATUS.pending;
+// A ticket an agent marked as a support need (issue #39): blue, never green,
+// so it never reads as "resolved".
+export const SUPPORT_LOZENGE = { text: 'Support need', appearance: 'new' };
 
 // The wording the agent panel uses for a crisis. The status banner uses the
 // same words, so the two never disagree.
 export const CRISIS_TITLE = 'Possible risk to life';
+
+// A support need (issue #39): a current need that calls for an adjustment,
+// a record or a register offer, with no urgent action. CareSignal never
+// decides this itself: an agent marks it ("Mark as support need"). The panel
+// then shows SUPPORT_TEXT in a calm information message, and the status
+// lozenge says "Support needs" in the review colour, never red or yellow.
+export const SUPPORT_TITLE = 'Support needs';
+export const SUPPORT_TEXT =
+  'An agent marked this ticket as a support need: a request for an adjustment, not an emergency. It is not in the Priority Care queue. If the customer writes again with anything more than a short thank-you, CareSignal puts it back in Priority Care.';
+// The same with "Check later customer comments" turned off (PR #52 review
+// round 4, S1): then only a possible risk to life in a later comment puts the
+// ticket back (see processComment), so the text must not promise more.
+export const SUPPORT_TEXT_COMMENTS_OFF =
+  'An agent marked this ticket as a support need: a request for an adjustment, not an emergency. It is not in the Priority Care queue. Later customer comments are not checked on this site, so a later comment will not put it back in Priority Care unless it suggests a possible risk to life.';
+// The inline confirm of "Mark as support need" (round 4, N2): who records
+// it, what stays, what changes. It says nothing about lowering the priority.
+export const MARK_SUPPORT_CONFIRM_TEXT =
+  'This records your decision, under your name, that this is a support need. The ticket leaves Priority Care. The earlier internal note and any priority CareSignal raised stay as they are. If the customer writes again with anything more than a short thank-you, CareSignal puts it back in Priority Care.';
+export const MARK_SUPPORT_CONFIRM_TEXT_COMMENTS_OFF =
+  'This records your decision, under your name, that this is a support need. The ticket leaves Priority Care. The earlier internal note and any priority CareSignal raised stay as they are. Later customer comments are not checked on this site, so a later comment will not put it back in Priority Care unless it suggests a possible risk to life.';
+// Shown on a marked ticket only (never in the confirm): the priority is the
+// agent's, and CareSignal has not touched it.
+export const LOWER_PRIORITY_HINT = 'CareSignal did not change the priority. Any change to it is for you to decide.';
+
+/** The marked-ticket text for the comment monitoring setting. */
+export const supportText = (monitorComments) => (monitorComments === false ? SUPPORT_TEXT_COMMENTS_OFF : SUPPORT_TEXT);
+/** The confirm text for the comment monitoring setting. */
+export const markSupportConfirmText = (monitorComments) =>
+  monitorComments === false ? MARK_SUPPORT_CONFIRM_TEXT_COMMENTS_OFF : MARK_SUPPORT_CONFIRM_TEXT;
 
 // A signal with `reason: MODERATED_REASON` was added because the AI check was
 // blocked by moderation or a safety refusal (see MODERATION_SIGNAL in
@@ -114,6 +146,8 @@ export const isRaisedByComment = (signal) => Boolean(signal) && signal.raisedByC
  *   crisis      true when the crisis should be shown prominently;
  *   moderated   true when that crisis is only a blocked AI check (the label
  *               is then "AI check blocked", not "Crisis");
+ *   support     true for a support outcome (issue #39), shown as
+ *               "Support needs · Pending review" (only present then);
  *   hasSignals  true when the ticket has signals (pending or decided);
  *   text        the full line, such as "CareSignal: Crisis".
  *
@@ -148,10 +182,16 @@ export const glanceStatus = (view) => {
       // "2 signals · 1 from a comment · Pending review" (issue #27).
       const fromComment = (Array.isArray(view.signals) ? view.signals : []).filter(isFromComment).length;
       const commentPart = fromComment ? ` · ${fromComment} ${FROM_COMMENT_TEXT}` : '';
+      // A support outcome says "Support needs" instead of the count (issue
+      // #39), in the same calm review colour. A dismissed ticket shows the
+      // count as before: the agent decided the signals do not apply.
+      const support = view.outcome === 'support' && status !== 'dismissed';
+      const what = support ? SUPPORT_TITLE : `${count} ${count === 1 ? 'signal' : 'signals'}`;
       result = {
-        label: `${count} ${count === 1 ? 'signal' : 'signals'}${commentPart} · ${review.text}`,
+        label: `${what}${commentPart} · ${review.text}`,
         appearance: review.appearance,
         crisis: false,
+        ...(support ? { support: true } : {}),
       };
     }
   } else if (state === 'clear') {

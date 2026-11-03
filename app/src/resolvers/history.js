@@ -185,6 +185,10 @@ export const historyItem = (issue) => {
     created,
     labels,
     status: view.status,
+    // 'support' when an agent marked the ticket as a support need (issue
+    // #39), so the panel shows "Support need", not "Confirmed". Absent
+    // otherwise, so older items keep their exact shape.
+    ...(view.outcome === 'support' ? { outcome: 'support' } : {}),
     // A real crisis only. A crisis that is only a blocked AI check already
     // shows as the "AI check blocked" label.
     crisis: Boolean(view.crisis) && view.crisisReason !== MODERATED_REASON,
@@ -195,7 +199,9 @@ export const historyItem = (issue) => {
  * Turn the search response body into the history the panel shows: up to
  * HISTORY_LIMIT items, newest first (the JQL already sorts them), the current
  * ticket never included. `seenBefore` is true when any earlier ticket has
- * confirmed signals; `more` when there were more than HISTORY_LIMIT (or
+ * confirmed signals, including one an agent marked as a support need (that
+ * is an agent affirming a real, lasting need, which is what "tell us once"
+ * is for); `more` when there were more than HISTORY_LIMIT (or
  * Jira has more pages). `shared` when SHARED_HINT_AT or more flagged tickets
  * came back, so the panel can say they may be about different people.
  *

@@ -1,5 +1,5 @@
 {
-  "_about": "Sample UK customer-support tickets for the phrase-rule detector. `expect` maps each category that must be found to the minimum confidence it must reach. Any category not listed may only appear at low confidence. `escalate` is the expected result of shouldEscalate. Texts are invented; names and numbers are fictional. Tickets with ids starting `review-` were first written as a held-out check by the reviewer of PR #7 and were then added here, so they are now training data, not a held-out measure (see heldout.test.mjs for that). Tickets with ids starting `severity-` were written fresh for issue #23: `severity-passing-` tickets mention a situation that is long over, resolved, minor or in passing and must not escalate; `severity-current-` tickets are near the boundary but current, and must.",
+  "_about": "Sample UK customer-support tickets for the phrase-rule detector. `expect` maps each category that must be found to the minimum confidence it must reach. Any category not listed may only appear at low confidence. `escalate` is the expected result of shouldEscalate. Texts are invented; names and numbers are fictional. Tickets with ids starting `review-` were first written as a held-out check by the reviewer of PR #7 and were then added here, so they are now training data, not a held-out measure (see heldout.test.mjs for that). Tickets with ids starting `severity-` were written fresh for issue #23: `severity-passing-` tickets mention a situation that is long over, resolved, minor or in passing and must not escalate; `severity-current-` tickets are near the boundary but current, and must. Issue #39 added `outcome` where the intent is clear: the right outcome for the ticket (crisis, priority, support or none). disability-deaf, disability-large-print and review-disability-2 ask only for an accessible format or a contact preference, with nothing that points to harm now, so they are support needs that an agent may mark. CareSignal never decides \"support\" itself, so they are priority, exactly as before #39: `rulesOutcome` records that, and `escalate` (shouldEscalate) stays true.",
   "tickets": [
     {
       "id": "demo-bereavement",
@@ -220,7 +220,9 @@
       "sector": "banking",
       "text": "I'm profoundly deaf, please stop phoning me. I can use Relay UK or email.",
       "expect": { "disability": "high" },
-      "escalate": true
+      "escalate": true,
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "disability-wheelchair",
@@ -241,7 +243,9 @@
       "sector": "insurance",
       "text": "Could the policy documents come in large print please? My eyesight isn't what it was.",
       "expect": { "disability": "medium" },
-      "escalate": true
+      "escalate": true,
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
 
     {
@@ -638,7 +642,9 @@
       "sector": "general",
       "text": "Please send letters in large print as my eyesight is very poor",
       "expect": { "disability": "medium" },
-      "escalate": true
+      "escalate": true,
+      "outcome": "support",
+      "rulesOutcome": "priority"
     },
     {
       "id": "review-disability-3",

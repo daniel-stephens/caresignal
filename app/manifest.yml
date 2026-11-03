@@ -181,7 +181,7 @@ modules:
         6. If an action returns ok false, tell the user its `message` in your own words, and do not give figures.
 
         Choosing an action
-        - get-overview: flagged, escalated and crisis counts, flagged tickets by category, the review status (pending, confirmed, dismissed) and the dismiss rate.
+        - get-overview: flagged, escalated, support-needs and crisis counts, flagged tickets by category, the review status (pending, confirmed, dismissed) and the dismiss rate.
         - get-category-stats: one category's flagged count and median time to decision. Use it for questions about one category, such as "how many bereavement cases".
         - get-response-times: time to first response for escalated tickets (all, or one category), median and 90th percentile, against the baseline of tickets CareSignal checked and did not flag on the same dates, with how many tickets had no reply yet or were not checked. Use it for "how fast did we respond", "how quickly did we reply" or "response time". For a question about one category, pass that category.
         - get-review-backlog: escalated tickets still waiting for review, and the oldest one's key and age. This covers tickets created in the last 12 months, whatever period the user names; say so.
@@ -229,7 +229,7 @@ modules:
       name: Get CareSignal overview
       function: rovo-overview
       actionVerb: GET
-      description: CareSignal figures for a period and, optionally, one project. Flagged, escalated and crisis ticket counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate. Counts only, no ticket text.
+      description: CareSignal figures for a period and, optionally, one project. Flagged, escalated, support-needs and crisis ticket counts, flagged tickets per category, the review status (pending, confirmed, dismissed) and the dismiss rate. Counts only, no ticket text.
       inputs:
         period:
           title: Period
@@ -517,6 +517,8 @@ modules:
   #   caresignalFlagged = "true" AND caresignalStatus = "pending"
   #   caresignalCategory = "medical"
   #   caresignalCrisis = "true"
+  #   caresignalOutcome = "support"     (issue #39: crisis, priority, support
+  #                                      or none; a "Support needs" queue)
   # Booleans are stored as the strings "true"/"false" (the index has no
   # boolean type), so always quote them in JQL.
   jira:entityProperty:
@@ -539,6 +541,18 @@ modules:
         - path: status
           type: string
           searchAlias: caresignalStatus
+        # Issue #39. A ticket stored before #39 has no `outcome` until it is
+        # checked again; `escalated` still means priority or crisis.
+        - path: outcome
+          type: string
+          searchAlias: caresignalOutcome
+        # Issue #39 (PR #52 review round 4, N4): true only when an agent
+        # marked the ticket as a support need. Stored as the string "true",
+        # like the other flags (the index has no boolean type); the support
+        # count asks for it together with the outcome.
+        - path: supportMarked
+          type: string
+          searchAlias: caresignalSupportMarked
   # Forge LLMs: Atlassian-hosted Claude models, so ticket text stays inside
   # Atlassian. Adding this module is a major version upgrade, so site admins
   # must approve the update on existing installs.

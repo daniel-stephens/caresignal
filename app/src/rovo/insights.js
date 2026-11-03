@@ -5,7 +5,8 @@
 // The agent answers only from these three actions (see the `rovo:agent`
 // prompt in manifest.yml):
 //
-//   get-overview        flagged, escalated and crisis counts, flagged tickets
+//   get-overview        flagged, escalated, support-needs (issue #39) and
+//                       crisis counts, flagged tickets
 //                       per category, the review status and the dismiss rate,
 //                       for a period and, optionally, one project;
 //   get-category-stats  one category: flagged tickets and the median time
@@ -418,6 +419,7 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
       figures: {
         flagged: figure(o.flagged),
         escalated: figure(o.escalated),
+        supportNeeds: figure(o.support),
         crisis: figure(o.crisis),
         byCategory: o.categories.map((c) => ({ category: c.key, label: c.label, flagged: figure(c.count) })),
         reviewStatus: { pending: figure(o.pending), confirmed: figure(o.confirmed), dismissed: figure(o.dismissed) },
@@ -425,7 +427,7 @@ export const createInsightsActions = ({ requestJira, logger = console, sleep, no
       },
       notes: [
         COUNTS_NOTE,
-        'Escalated means a medium or high confidence signal. Crisis means a possible risk to life. A ticket with signals in two categories counts in both. The dismiss rate is dismissed ÷ (confirmed + dismissed).',
+        'Escalated means a medium or high confidence signal, so the ticket went to the escalated (Priority Care) queue. Support needs means an agent read the ticket and marked it as a request for an adjustment, not an emergency, so it left that queue; CareSignal never does this on its own. Escalated still counts those tickets, because CareSignal escalated them, and so do the escalated response times. Crisis means a possible risk to life. A ticket with signals in two categories counts in both. The dismiss rate is dismissed ÷ (confirmed + dismissed).',
       ],
     };
   };

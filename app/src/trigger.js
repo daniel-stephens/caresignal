@@ -12,6 +12,7 @@ import {
   isTransientStatus,
   DEFAULT_RETRY_AFTER,
 } from './processing/processIssue.js';
+import { OUTCOMES as OUTCOME_WORDS } from './detection/rules.js';
 import { DEFAULT_SETTINGS, FALLBACK_SETTINGS, effectiveLlm } from './shared/settings.js';
 import { loadSettings as loadStoredSettings } from './settings/store.js';
 import { createAuditWriter } from './audit/log.js';
@@ -113,6 +114,8 @@ export const createHandler =
       `CareSignal: issue ${issueId} ${result.outcome}${attempt}` +
         (result.reason ? ` (${result.reason})` : '') +
         (property ? ` flagged=${property.flagged} escalated=${property.escalated} signals=${property.signals.length}` : '') +
+        // The outcome (issue #39) is one of a fixed set of words, safe to log.
+        (property && OUTCOME_WORDS.includes(property.outcome) ? ` outcome=${property.outcome}` : '') +
         (property && property.llmStatus ? ` llm=${property.llmStatus}` : '') +
         (errors.length ? ` errors=${errors.length}` : '')
     );

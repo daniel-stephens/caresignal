@@ -384,10 +384,12 @@ describe('report JQL', () => {
     const gadget = periodQueries(scope);
     for (const name of Object.keys(gadget)) assert.equal(q[name], gadget[name], name);
     assert.equal(q.total, scope);
-    assert.equal(q['escalated:medical'], `${scope} AND caresignalEscalated = "true" AND caresignalCategory = "medical"`);
+    assert.equal(q['escalated:medical'], `${scope} AND (caresignalEscalated = "true" OR caresignalOutcome = "support") AND caresignalCategory = "medical"`);
+    // Round 4 (S2): the agents' marks, counted on their own as well.
+    assert.equal(q.support, `${scope} AND caresignalFlagged = "true" AND caresignalOutcome = "support" AND caresignalSupportMarked = "true"`);
     assert.equal(q['crisis:abuse'], `${scope} AND caresignalFlagged = "true" AND caresignalCrisis = "true" AND caresignalCategory = "abuse"`);
     // The gadget's own queries are unchanged by the refactor.
-    assert.equal(countQueries({ projectKey: 'ES', days: 30 }).escalated, 'project = "ES" AND created >= -30d AND caresignalEscalated = "true"');
+    assert.equal(countQueries({ projectKey: 'ES', days: 30 }).escalated, 'project = "ES" AND created >= -30d AND (caresignalEscalated = "true" OR caresignalOutcome = "support")');
   });
 
   test('flagged and baseline searches', () => {

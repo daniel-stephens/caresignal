@@ -3,7 +3,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis } from '../src/detection/rules.js';
+import { CATEGORIES, CONFIDENCE_LEVELS, detectSignals, shouldEscalate, hasCrisis, outcomeOf } from '../src/detection/rules.js';
 
 const { tickets } = JSON.parse(readFileSync(new URL('./fixtures/tickets.json', import.meta.url), 'utf8'));
 const rank = (confidence) => CONFIDENCE_LEVELS.indexOf(confidence);
@@ -68,6 +68,10 @@ describe('fixture tickets', () => {
       }
 
       assert.equal(shouldEscalate(signals), ticket.escalate, `escalate should be ${ticket.escalate}, got ${got}`);
+      // Issue #39: the rules-only outcome, where the fixture states one
+      // (`rulesOutcome`, or `outcome` when the LLM would not change it).
+      const rulesOutcome = ticket.rulesOutcome || ticket.outcome;
+      if (rulesOutcome) assert.equal(outcomeOf(signals), rulesOutcome, `outcome should be ${rulesOutcome}, got ${got}`);
 
       for (const signal of signals) {
         for (const snippet of signal.evidence) assert.ok(snippet.length <= MAX_EVIDENCE, `evidence too long: ${snippet}`);
@@ -625,9 +629,14 @@ describe('robustness', () => {
   test('1 MB of ticket-like text finishes quickly', () => {
     const chunk = 'My son passed his test and the agent was helpful but I cannot pay by card on the website. ';
     const text = chunk.repeat(Math.ceil(1e6 / chunk.length));
-    const started = Date.now();
+    const started = performance.now();
     detectSignals(text);
-    assert.ok(Date.now() - started < 2000, 'took too long');
+    const ms = performance.now() - started;
+    // Guards against catastrophic (quadratic or exponential) regex
+    // backtracking, which takes minutes on this input, not small timing
+    // noise: 2 s failed now and then when other test files shared the CPU
+    // (the same fix as the brace-scan test in llm.test.mjs, #53).
+    assert.ok(ms < 10000, `took ${ms.toFixed(0)} ms`);
   });
 });
 

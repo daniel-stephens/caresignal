@@ -18,7 +18,15 @@
 //              before it (so a switch from Confirm to Dismiss shows as one),
 //              who decided (as a pseudonym, see below) and the time.
 //   action     CareSignal raised the priority or added an internal note.
-//   reopen     A later customer comment re-opened a dismissed ticket.
+//   reopen     A later customer comment re-opened a dismissed ticket, or
+//              one an agent had marked as a support need (previous
+//              "support", issue #39).
+//   support    An agent pressed "Mark as support need" (decision
+//              "support-marked") or "Move back to Priority Care"
+//              ("support-undone"), issue #39: the status before and after,
+//              who acted (as a pseudonym, see below) and the time. CareSignal never lowers
+//              urgency on its own, so this is the only way a ticket leaves
+//              Priority Care, and every one is logged.
 //   settings   A Jira admin saved the CareSignal settings: which fields
 //              changed, old and new values for the preset and the on/off
 //              settings (the priority name is not recorded, as in the
@@ -63,6 +71,10 @@
 //                        run that did it (and the note's own id for a note).
 //   decision             issue, decision and the decision's time (not the
 //                        agent: see "No accountIds either" above).
+//   support              issue, "support-marked" or "support-undone", and
+//                        the time; never the agent either (see
+//                        supportEvent), so markSupport's own retries and a
+//                        repair write it once.
 //                        `decide` keeps one time across its own retries,
 //                        and the panel can rebuild a missing one from the
 //                        stored decidedBy/decidedAt (previous "unknown").
@@ -81,7 +93,7 @@ import { isPseudonym } from '../shared/accountId.js';
 // Bump when the stored shape changes, so a reader can tell old events apart.
 export const AUDIT_EVENT_VERSION = 1;
 
-export const EVENT_TYPES = ['detection', 'decision', 'action', 'reopen', 'settings'];
+export const EVENT_TYPES = ['detection', 'decision', 'action', 'reopen', 'settings', 'support'];
 
 // Fixed words only. Categories are checked by shape, not against the list in
 // ../detection/rules.js, so a new category from a later detection change is
@@ -92,8 +104,9 @@ const SOURCES = ['rules', 'llm', 'both', 'comment'];
 const LLM_STATUSES = ['off', 'ok', 'failed', 'skipped'];
 // 'unknown': a decision event rebuilt from the stored property, where the
 // status before the decision is no longer known.
-const STATUSES = ['pending', 'clear', 'confirmed', 'dismissed', 'none', 'unknown'];
-const DECISIONS = ['confirmed', 'dismissed'];
+// 'support': a ticket an agent marked as a support need (issue #39).
+const STATUSES = ['pending', 'clear', 'confirmed', 'dismissed', 'none', 'unknown', 'support'];
+const DECISIONS = ['confirmed', 'dismissed', 'support-marked', 'support-undone'];
 const ACTIONS = ['priority-raised', 'note-added'];
 const ORIGINS = ['ticket', 'comment'];
 // Jira issue and comment ids are whole numbers.
@@ -163,6 +176,8 @@ export const cleanEvent = (event) => {
   put('llmStatus', oneOf(LLM_STATUSES, event.llmStatus));
   put('decision', oneOf(DECISIONS, event.decision));
   put('previous', oneOf(STATUSES, event.previous));
+  // The status after a support event (issue #39).
+  put('status', oneOf(STATUSES, event.status));
   put('action', oneOf(ACTIONS, event.action));
   put('noteCommentId', idOf(event.noteCommentId));
   // Who acted: a staff pseudonym only, never an accountId (issue #62).
@@ -241,7 +256,8 @@ export const commentEvents = (issueId, commentId, record, { reopened = false } =
       at: typeof record.at === 'string' ? record.at : at,
       issueId,
       commentId,
-      previous: 'dismissed',
+      // A ticket an agent marked as a support need (issue #39), or dismissed.
+      previous: record.supportReopened === true ? 'support' : 'dismissed',
     });
   }
   return events;
@@ -321,6 +337,34 @@ export const decisionEvent = ({ issueId, decision, previous, by, at }) => ({
  * review, item 2).
  */
 export const legacyDecisionEventId = ({ issueId, decision, by, at }) => eventId(['decision', String(issueId), decision, by, at]);
+
+/**
+ * "Mark as support need" (`undo` false) or its undo (`undo` true: "Move
+ * back to Priority Care", or a Confirm or Dismiss on a marked ticket), issue
+ * #39. `previous` and `status` are the review status before and after; for
+ * the mark, `status` is "support". The id is built from the issue, the
+ * support status ("support-marked" or "support-undone") and the time only,
+ * never from `by` (PR #52 review round 4, as for decisions since #62: an
+ * id built from an accountId could be checked against a guessed one). `by`
+ * is the agent's accountId, passed through to the audit writer, which
+ * stores the agent's pseudonym (see "No accountIds either" above). A retry
+ * of the same call, and a repair from the stored property, give the same
+ * id. No build before this one logged support events on main, so there is
+ * no older id to check (compare legacyDecisionEventId).
+ */
+export const supportEvent = ({ issueId, undo = false, previous, status, by, at }) => {
+  const decision = undo ? 'support-undone' : 'support-marked';
+  return {
+    id: eventId(['support', String(issueId), decision, at]),
+    type: 'support',
+    at,
+    issueId,
+    decision,
+    previous: previous || 'none',
+    status: status || (undo ? 'pending' : 'support'),
+    by,
+  };
+};
 
 /** A settings save, from the settings log entry it wrote (see auditEntry). */
 export const settingsEvent = ({ entry, revision }) =>

@@ -79,18 +79,24 @@ export const reportScope = (projectKey, dateJql) => {
 /**
  * Every count the report shows, by name: the gadget's period figures
  * (periodQueries), plus `total` (every ticket created in the period),
- * `checked` (tickets CareSignal checked, flagged or not) and, per category,
- * `escalated:<key>` and `crisis:<key>`.
+ * `checked` (tickets CareSignal checked, flagged or not), `support`
+ * (marked as a support need by an agent) and, per category,
+ * `escalated:<key>` and `crisis:<key>`. Escalated counts keep tickets an
+ * agent later marked as a support need (see ESCALATED_EVER in
+ * ../resolvers/dashboard.js).
  */
 export const reportCountQueries = (scope) => {
-  const { FLAGGED, ESCALATED, CRISIS, inCategory } = CLAUSES;
+  const { FLAGGED, ESCALATED_EVER, CRISIS, SUPPORT, inCategory } = CLAUSES;
   const queries = {
     total: scope,
     checked: `${scope} AND (${FLAGGED} OR caresignalFlagged = "false")`,
     ...periodQueries(scope),
+    // Marked as a support need by an agent (issue #39, PR #52 review round
+    // 4, S2). These tickets are still in `escalated` (see ESCALATED_EVER).
+    support: `${scope} AND ${FLAGGED} AND ${SUPPORT}`,
   };
   for (const key of CATEGORY_KEYS) {
-    queries[`escalated:${key}`] = `${scope} AND ${ESCALATED} AND ${inCategory(key)}`;
+    queries[`escalated:${key}`] = `${scope} AND ${ESCALATED_EVER} AND ${inCategory(key)}`;
     queries[`crisis:${key}`] = `${scope} AND ${CLAUSES.FLAGGED} AND ${CRISIS} AND ${inCategory(key)}`;
   }
   return queries;

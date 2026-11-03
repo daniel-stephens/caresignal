@@ -17,7 +17,7 @@ const httpError = (status, retryAfter) => Object.assign(new Error(`HTTP ${status
 
 const storedResult = (errors = []) => ({
   outcome: 'stored',
-  property: { flagged: 'true', escalated: 'true', categories: ['abuse'], signals: [{ category: 'abuse', evidence: ['he hits me'] }] },
+  property: { flagged: 'true', escalated: 'true', outcome: 'priority', categories: ['abuse'], signals: [{ category: 'abuse', evidence: ['he hits me'] }] },
   errors,
 });
 
@@ -65,7 +65,7 @@ describe('trigger handler', () => {
     const { handler, logger } = setup(() => storedResult([{ action: 'comment', transient: false }]));
     await handler({ issue: { id: '10001' } });
     const all = logger.lines.join('\n');
-    assert.match(all, /issue 10001 stored flagged=true escalated=true signals=1 errors=1/);
+    assert.match(all, /issue 10001 stored flagged=true escalated=true signals=1 outcome=priority errors=1/);
     assert.doesNotMatch(all, /abuse|hits me/);
   });
 

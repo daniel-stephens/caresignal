@@ -17,6 +17,12 @@ export {
   MODERATED_TEXT,
   MODERATED_LABEL,
   crisisBanner,
+  SUPPORT_TITLE,
+  SUPPORT_TEXT,
+  SUPPORT_TEXT_COMMENTS_OFF,
+  MARK_SUPPORT_CONFIRM_TEXT,
+  MARK_SUPPORT_CONFIRM_TEXT_COMMENTS_OFF,
+  LOWER_PRIORITY_HINT,
 } from '../shared/status.js';
 import {
   MODERATED_TEXT,
@@ -32,6 +38,7 @@ import {
   isRealCrisis,
   signalTitle,
   statusLozenge as reviewLozenge,
+  SUPPORT_LOZENGE,
 } from '../shared/status.js';
 
 export { COMMENT_PREFIX, FROM_COMMENT_TEXT, RAISED_BY_COMMENT_TEXT };
@@ -150,6 +157,7 @@ const ERRORS = {
   'nothing-to-decide': 'There are no signals on this ticket to confirm or dismiss.',
   'bad-decision': 'That action is not available. Reload the panel and try again.',
   'not-signed-in': 'You need to be signed in to confirm or dismiss signals.',
+  'not-allowed': 'That is not available for this ticket any more (for example a crisis or abuse signal, or it changed). Reload the panel to see the latest.',
   unexpected: 'Something went wrong. Please try again.',
 };
 export const errorText = (error) => ERRORS[error && error.code] || ERRORS.unexpected;
@@ -191,12 +199,15 @@ export const panelBody = ({ loading, loadError, view }) => {
 
 /**
  * The notice to show after a resolver call, or null.
- * `action` is 'check' or 'confirm' / 'dismiss'.
+ * `action` is 'check', 'confirm' / 'dismiss', or 'markSupport' / 'undoSupport'.
  */
 export const noticeFor = (action, result) => {
   if (!result || !result.ok) return { appearance: 'error', text: errorText(result && result.error) };
   if (action === 'check') return result.actionErrors ? { appearance: 'warning', text: ACTION_ERRORS_TEXT } : null;
   if (result.conflict) return { appearance: 'warning', text: CONFLICT_TEXT };
+  // "Mark as support need" and its undo (issue #39).
+  if (action === 'markSupport') return { appearance: 'success', text: 'Marked as a support need. The ticket has left Priority Care.' };
+  if (action === 'undoSupport') return { appearance: 'success', text: 'Moved back to Priority Care.' };
   return { appearance: 'success', text: action === 'confirm' ? 'Signals confirmed.' : 'Signals dismissed.' };
 };
 
@@ -233,7 +244,9 @@ export const REPLY_HELP =
 /** The text for the "decided by" line, without the user's name. */
 export const decisionText = (view, locale) => {
   if (!view || (view.status !== 'confirmed' && view.status !== 'dismissed')) return '';
-  const verb = view.status === 'confirmed' ? 'Confirmed' : 'Dismissed';
+  // A ticket an agent marked as a support need (issue #39, round 4 N3): the
+  // decision is the mark, not a Confirm.
+  const verb = view.outcome === 'support' ? 'Marked as a support need' : view.status === 'confirmed' ? 'Confirmed' : 'Dismissed';
   const when = formatDateTime(view.decidedAt, locale);
   return when ? `${verb} on ${when} by` : `${verb} by`;
 };
@@ -246,7 +259,7 @@ export const HISTORY_TITLE = 'Earlier flagged tickets from this reporter';
 export const HISTORY_INTRO_TEXT =
   'CareSignal flagged these earlier tickets from this reporter. Open one to see what has already been shared, so the customer does not have to explain again.';
 export const HISTORY_SEEN_BEFORE_TEXT = 'Seen before';
-export const HISTORY_SEEN_BEFORE_HELP = 'An agent confirmed signals on an earlier ticket from this reporter.';
+export const HISTORY_SEEN_BEFORE_HELP = 'An agent confirmed signals, or marked a support need, on an earlier ticket from this reporter.';
 export const HISTORY_SHARED_TEXT =
   'This reporter has raised several flagged tickets. If this is a shared or organisation account, these may be about different people.';
 export const HISTORY_MORE_TEXT = 'Only the newest 5 are shown.';
@@ -295,7 +308,9 @@ export const historyDisplay = (result, locale) => {
       href: `/browse/${item.key}`,
       date: formatDate(item.created, locale),
       labels: (Array.isArray(item.labels) ? item.labels : []).filter((l) => typeof l === 'string' && l),
-      status: reviewLozenge(item.status),
+      // A marked support need (issue #39) is blue "Support need", never a
+      // green "Confirmed".
+      status: item.outcome === 'support' && !item.crisis ? SUPPORT_LOZENGE : reviewLozenge(item.status),
       crisis: item.crisis === true,
     }));
   if (items.length === 0) return null;

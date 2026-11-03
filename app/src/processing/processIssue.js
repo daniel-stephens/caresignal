@@ -18,7 +18,7 @@
 // built here encodes its dynamic parts with encodeURIComponent, which is why
 // the trigger adapter can safely wrap paths with `assumeTrustedRoute`.
 
-import { shouldEscalate, hasCrisis } from '../detection/rules.js';
+import { shouldEscalate, hasCrisis, outcomeOf } from '../detection/rules.js';
 import { detect } from '../detection/index.js';
 import { DEFAULT_TIMEOUT_MS } from '../detection/llm.js';
 import { suggestPsr, cleanPsr, canScanText, psrNeedsFor } from '../detection/psr.js';
@@ -64,6 +64,21 @@ export const PROPERTY_KEY = 'caresignal';
 //   - on a PSR suggestion, `comment: true` when its quote is from a comment;
 //   - `history`: earlier decisions, kept when a comment re-opens a dismissed
 //     ticket.
+// Issue #39 (outcomes; CareSignal never lowers urgency automatically, only
+// a person can) added, again without a new version:
+//   - `outcome`: "crisis" | "priority" | "none" as worked out from the
+//     signals (see outcomeOf in ../detection/rules.js), or "support" when an
+//     agent chose "Mark as support need" in the panel (see markSupport in
+//     ../resolvers/panel.js). Indexed for JQL as caresignalOutcome;
+//   - `supportMarked: true` with that "support": the mark is a person's
+//     decision, recorded with `decidedBy`/`decidedAt` (status "confirmed")
+//     and a `history` entry. Only such a property counts as support (see
+//     outcomeFromProperty). `escalated` is then "false": the ticket left the
+//     Priority Care queue. The priority is never changed for it;
+//   `escalated` keeps its meaning for JQL: the ticket is in the Priority Care
+//   queue (priority or crisis, and not marked as a support need). A property
+//   written before #39 has no `outcome`; readers work it out from the
+//   signals (see outcomeFromProperty).
 // Issue #46 (compliance report) added `firstDetectedAt`, when the first
 // signal was found, set once, and `firstDetectedAtFrom: 'detectedAt'` when
 // it was copied from a pre-#46 `detectedAt` (see firstDetectedAtFor). No
@@ -71,6 +86,31 @@ export const PROPERTY_KEY = 'caresignal';
 // Every write goes through fitProperty (./propertySize.js), which keeps the
 // value well under Jira's 32 KB limit.
 export const PROPERTY_VERSION = 3;
+
+/**
+ * True when an agent marked this ticket as a support need (issue #39, see
+ * markSupport in ../resolvers/panel.js): `outcome: "support"` together with
+ * `supportMarked: "true"` (or `true`, as the round 4 build stored it), and no
+ * crisis. A "support" written by an earlier
+ * build of PR #52 (no `supportMarked`) does not count: CareSignal never
+ * lowers urgency automatically. A ticket with any abuse signal, at any
+ * confidence, is never read as marked either (PR #52 review round 6, S2):
+ * marking refuses it, and a comment that adds one re-opens the ticket.
+ */
+export const isMarkedSupport = (property) =>
+  Boolean(property) &&
+  property.outcome === 'support' &&
+  isTrue(property.supportMarked) &&
+  property.crisis !== 'true' &&
+  !hasCrisis(property.signals) &&
+  !(Array.isArray(property.signals) && property.signals.some((s) => s && s.category === 'abuse'));
+
+/**
+ * The outcome of a stored property: "support" only when an agent marked it
+ * (see isMarkedSupport); otherwise worked out from its signals, which always
+ * gives crisis, priority or none, exactly as before issue #39.
+ */
+export const outcomeFromProperty = (property) => (isMarkedSupport(property) ? 'support' : outcomeOf(property && property.signals));
 
 // Statuses that mean a person has already made a decision. Re-processing must
 // never overwrite these.
@@ -635,7 +675,10 @@ export const firstDetectedAtFor = (prior, flagged, detectedAt) => {
  *   {
  *     version: 2,
  *     flagged: "true" | "false",        // any signal at all
- *     escalated: "true" | "false",      // any medium/high signal
+ *     escalated: "true" | "false",      // any medium/high signal, unless an
+ *                                       // agent marked a support need
+ *     outcome: "crisis" | "priority" | "support" | "none",  // issue #39;
+ *                                       // "support" only from an agent
  *     crisis: "true" | "false",         // any signal marks a risk to life
  *     categories: ["medical", ...],
  *     signals: [...],                   // merged rule + LLM signals, each with
@@ -750,6 +793,10 @@ export const processIssue = async (issueId, options = {}) => {
   if (llmOption) llmStatus = detection.llmStatus;
   const flagged = signals.length > 0;
   const escalated = shouldEscalate(signals);
+  // The automated outcome (issue #39): crisis, priority or none. Stored for
+  // JQL and the counts; `escalated` above is worked out exactly as before
+  // #39. CareSignal never lowers urgency on its own.
+  const outcome = outcomeOf(signals);
 
   const detectedAt = now().toISOString();
   // A v1 property has no priorityChecked. If we raised the priority then, we
@@ -802,6 +849,8 @@ export const processIssue = async (issueId, options = {}) => {
     ...(!canScanText(signals) && Array.isArray(prior.pendingPsr) && prior.pendingPsr.length
       ? { pendingPsr: cleanPsr(prior.pendingPsr, psrNeeds || undefined) }
       : {}),
+    // Issue #39. Last, so the fields above keep the order they always had.
+    outcome,
   };
 
   // 5b. Store the result BEFORE acting. A failure here throws (the trigger

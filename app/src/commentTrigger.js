@@ -17,6 +17,7 @@
 import { processComment as defaultProcessComment, preFilterEvent } from './processing/processComment.js';
 import { isTransientStatus } from './processing/processIssue.js';
 import { appRequester, llmEnabled, retryLater, readSettingsSafely } from './trigger.js';
+import { OUTCOMES as OUTCOME_WORDS } from './detection/rules.js';
 import { DEFAULT_SETTINGS, effectiveLlm } from './shared/settings.js';
 import { loadSettings as loadStoredSettings } from './settings/store.js';
 import { createAuditWriter } from './audit/log.js';
@@ -50,12 +51,11 @@ export const createCommentHandler =
     }
     // Read only after the cheap event checks, so our own notes and internal
     // comments cost no storage read.
+    // With comment monitoring off on the settings page (issue #37),
+    // processComment still reads the property, so a crisis comment can
+    // re-open a ticket an agent marked as a support need (PR #52 review
+    // round 4, S1); every other comment is skipped there ('comments-off').
     const settings = await readSettingsSafely(loadSettings, logger);
-    if (!settings.monitorComments) {
-      // Comment monitoring is turned off on the settings page (issue #37).
-      logger.log('CareSignal: comment event skipped (comments-off)');
-      return undefined;
-    }
     const issueId = event.issue.id;
     const commentId = String(event.comment.id);
     const retryCount = (event.retryContext && event.retryContext.retryCount) || 0;
@@ -79,7 +79,9 @@ export const createCommentHandler =
       `CareSignal: comment ${commentId} on ${issueId} ${result.outcome}${attempt}` +
         (result.reason ? ` (${result.reason})` : '') +
         (result.outcome === 'stored'
-          ? ` changes=${(result.changes || []).length} escalated=${result.escalated === true} reopened=${result.reopened === true}`
+          ? ` changes=${(result.changes || []).length} escalated=${result.escalated === true} reopened=${result.reopened === true}` +
+            // The outcome after the comment (issue #39): a fixed word, safe to log.
+            (OUTCOME_WORDS.includes(result.property?.outcome) ? ` outcome=${result.property.outcome}` : '')
           : '') +
         (errors.length ? ` errors=${errors.length}` : '')
     );

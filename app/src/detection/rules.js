@@ -688,6 +688,37 @@ export const detectSignals = (text, { now = new Date() } = {}) => {
 // A ticket is escalated when any signal is medium or high confidence.
 export const shouldEscalate = (signals) => signals.some((s) => rank(s.confidence) >= rank('medium'));
 
+// ---------------------------------------------------------------------------
+// Outcome (issue #39)
+// ---------------------------------------------------------------------------
+//
+// CareSignal never lowers urgency by itself. Only a person can.
+//
+// The automated outcome of a ticket is one of:
+//   crisis    any signal carries the crisis flag (a possible risk to life).
+//   priority  any medium or high signal. Raises the priority (per the
+//             settings), adds the internal note, and the ticket is
+//             "escalated" (the Priority Care queue).
+//   none      no signal, or low signals only (shown in the panel).
+// This is exactly the escalation CareSignal did before #39: the detection
+// (rules, LLM prompt and parsing, merge) is unchanged, and shouldEscalate
+// above is main's definition.
+//
+// The fourth outcome, support, is only ever set by a person: an agent who
+// reads a Priority Care ticket can choose "Mark as support need" in the
+// panel (see canMarkSupport and markSupport in ../resolvers/panel.js).
+export const OUTCOMES = ['none', 'support', 'priority', 'crisis'];
+
+/** The automated outcome for a list of signals: crisis, priority or none. */
+export const outcomeOf = (signals) => {
+  const list = Array.isArray(signals) ? signals.filter((s) => s && typeof s === 'object') : [];
+  if (hasCrisis(list)) return 'crisis';
+  return list.some((s) => rank(s.confidence) >= rank('medium')) ? 'priority' : 'none';
+};
+
+/** True for the outcomes that escalate: crisis and priority. */
+export const isEscalatedOutcome = (outcome) => outcome === 'crisis' || outcome === 'priority';
+
 // True when any signal carries the crisis flag (a possible risk to life).
 // Guidance should put crisis support first for these tickets.
 export const hasCrisis = (signals) => Array.isArray(signals) && signals.some((s) => s && s.crisis === true);

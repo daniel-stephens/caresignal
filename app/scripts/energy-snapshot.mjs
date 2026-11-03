@@ -205,6 +205,46 @@ export const SAMPLE_IDS = [
   'demo-false-phone-died',
 ];
 
+// Issue #39 added fields that no reader before #39 knows:
+//   - on every stored property: `outcome` ("crisis", "priority" or "none"
+//     from CareSignal; "support" only from an agent), indexed for JQL as
+//     caresignalOutcome;
+//   - on the panel view of a Priority Care ticket: `canMarkSupport` with the
+//     text of its confirm (`markSupportConfirm`) and the mark's own revision
+//     (`supportRevision`, PR #52 review round 4); on a marked ticket
+//     `outcome`, `supportNote`, `canUndoSupport` and `canDecide: false`.
+//     (`lowerPriorityHint` was on the view before round 4 and is still left
+//     out, so older snapshots compare.)
+// The comparison leaves them out (see withoutOutcomeField), and
+// test/settings.test.mjs checks the outcome on its own. Everything else in
+// every record is still compared byte for byte, and no hash changed:
+// CareSignal never lowers urgency automatically, so every ticket is
+// escalated, noted and prioritised exactly as before #39.
+const PROPERTY_FIELDS_39 = ['outcome'];
+const VIEW_FIELDS_39 = [
+  'canMarkSupport',
+  'markSupportConfirm',
+  'lowerPriorityHint',
+  'outcome',
+  'supportNote',
+  'canUndoSupport',
+  'canDecide',
+  'supportRevision',
+];
+const drop = (object, fields) => {
+  if (object && typeof object === 'object') for (const field of fields) delete object[field];
+};
+/** A copy of the snapshot without the issue #39 fields (see above). */
+export const withoutOutcomeField = (snapshot) =>
+  snapshot.map((entry) => {
+    const copy = structuredClone(entry);
+    drop(copy.issue.property, PROPERTY_FIELDS_39);
+    drop(copy.comment.property, PROPERTY_FIELDS_39);
+    drop(copy.view, VIEW_FIELDS_39);
+    drop(copy.comment.view, VIEW_FIELDS_39);
+    return copy;
+  });
+
 /** The sha256 of one ticket's record, as JSON. */
 export const hashOf = (entry) => createHash('sha256').update(JSON.stringify(entry)).digest('hex');
 

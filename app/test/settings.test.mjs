@@ -29,14 +29,14 @@ import { readSettings, loadSettings, saveSettings, readAudit, readAuditStrict, o
 import { createSettingsResolvers, isJiraAdmin, ADMIN_PERMISSION_PATH, PRIORITIES_PATH } from '../src/resolvers/settings.js';
 import { buildGuidance, GUIDANCE, GUIDANCE_BY_PRESET, CRISIS_REPLY, PSR_REPLY, presetWording } from '../src/detection/guidance.js';
 import { suggestPsr, cleanPsr, psrNeedsFor, PSR_NEEDS, WATER_PSR_NEEDS } from '../src/detection/psr.js';
-import { detectSignals } from '../src/detection/rules.js';
+import { detectSignals, outcomeOf } from '../src/detection/rules.js';
 import { processIssue, buildNoteText, NOTE_OUTRO, crisisTarget, actionsFor, priorityOpen, isCrisisLevel } from '../src/processing/processIssue.js';
 import { processComment, needsActions, buildCommentNoteText } from '../src/processing/processComment.js';
 import { buildView, createPanelResolvers, FCA_REGISTER_TEXT } from '../src/resolvers/panel.js';
 import { createHistoryResolver } from '../src/resolvers/history.js';
 import { createHandler } from '../src/trigger.js';
 import { createCommentHandler } from '../src/commentTrigger.js';
-import { snapshotJira, buildSnapshot, fixtureOf } from '../scripts/energy-snapshot.mjs';
+import { snapshotJira, buildSnapshot, fixtureOf, withoutOutcomeField } from '../scripts/energy-snapshot.mjs';
 import {
   formDefaults,
   settingsFromForm,
@@ -533,8 +533,29 @@ describe('energy preset is byte-identical to the behaviour before #37', () => {
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/energy-snapshot.json', import.meta.url), 'utf8'));
   const modules = { processIssue, processComment, buildView, buildGuidance };
 
+  // The `outcome` field (issue #39): the outcome the signals give, with
+  // `escalated` still "true" exactly for priority and crisis, and never
+  // "support" (the snapshot runs the rules alone, PR #52 review item B1).
+  const checkOutcomes = (snapshot) => {
+    for (const entry of snapshot) {
+      for (const property of [entry.issue.property, entry.comment.property]) {
+        if (!property) continue;
+        assert.equal(property.outcome, outcomeOf(property.signals), entry.id);
+        assert.equal(property.escalated === 'true', ['priority', 'crisis'].includes(property.outcome), entry.id);
+        assert.notEqual(property.outcome, 'support', entry.id);
+      }
+    }
+  };
+
+  test('no ticket changed since #37 (issue #39 adds only the `outcome` field)', () => {
+    assert.equal(fixture.beforeIssue39, undefined);
+  });
+
+  // Issue #39: the new `outcome` field is left out of the byte comparison
+  // and checked on its own below; see withoutOutcomeField.
   const check = (snapshot) => {
-    const now = fixtureOf(snapshot);
+    checkOutcomes(snapshot);
+    const now = fixtureOf(withoutOutcomeField(snapshot));
     for (const [id, sample] of Object.entries(fixture.samples)) {
       assert.deepEqual(now.samples[id], sample, id);
     }
@@ -918,10 +939,13 @@ describe('processComment respects each setting', () => {
     assert.equal(jira.state.notes.length, 1);
   });
 
-  test('monitorComments off: skipped with no Jira call at all', async () => {
+  test('monitorComments off: skipped after one property read, nothing detected or stored', async () => {
+    // PR #52 review round 4 (S1): the property is read to see whether an
+    // agent marked the ticket as a support need (a crisis comment still
+    // re-opens it, see outcome.test.mjs). This ticket is not marked.
     const { jira, result } = await runComment(settingsWith({ monitorComments: false }));
     assert.deepEqual(result, { outcome: 'skipped', reason: 'comments-off', errors: [] });
-    assert.deepEqual(jira.state.calls, []);
+    assert.deepEqual(jira.state.calls, ['GET /rest/api/3/issue/10001/properties/caresignal']);
   });
 
   test('addNote off: signals merged, priority raised, no note, and the record needs nothing more', async () => {
@@ -1162,13 +1186,15 @@ describe('triggers read the settings once per event', () => {
     assert.ok(logger.lines.some((l) => /reading settings failed; using defaults, with the AI check off/.test(l)));
   });
 
-  test('comment trigger: monitorComments off never calls processComment', async () => {
+  test('comment trigger: monitorComments off still calls processComment, with the settings (round 4, S1)', async () => {
     let called = 0;
+    let seen = null;
     const logger = quiet();
     const handler = createCommentHandler({
-      processComment: async () => {
+      processComment: async (issueId, commentId, options) => {
         called += 1;
-        return { outcome: 'stored', errors: [] };
+        seen = options.settings;
+        return { outcome: 'skipped', reason: 'comments-off', errors: [] };
       },
       requestJira: async () => ({}),
       logger,
@@ -1177,8 +1203,10 @@ describe('triggers read the settings once per event', () => {
     });
     const value = await handler({ issue: { id: '10001' }, comment: { id: '20001', jsdPublic: true } });
     assert.equal(value, undefined);
-    assert.equal(called, 0);
-    assert.ok(logger.lines.some((l) => /skipped \(comments-off\)/.test(l)));
+    // processComment skips it ('comments-off') unless the ticket is marked
+    // as a support need and the comment is a crisis.
+    assert.equal(called, 1);
+    assert.equal(seen.monitorComments, false);
   });
 
   test('comment trigger: our own events cost no settings read', async () => {

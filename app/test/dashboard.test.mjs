@@ -150,7 +150,9 @@ describe('JQL builders', () => {
     const q = countQueries({ projectKey: 'SUP', days: 30 });
     const scope = 'project = "SUP" AND created >= -30d';
     assert.equal(q.flagged, `${scope} AND caresignalFlagged = "true"`);
-    assert.equal(q.escalated, `${scope} AND caresignalEscalated = "true"`);
+    // PR #52 review round 4 (S2): escalated includes tickets an agent later
+    // marked as a support need.
+    assert.equal(q.escalated, `${scope} AND (caresignalEscalated = "true" OR caresignalOutcome = "support")`);
     // Review item 9: crisis is ANDed with FLAGGED like every other figure.
     assert.equal(q.crisis, `${scope} AND caresignalFlagged = "true" AND caresignalCrisis = "true"`);
     assert.equal(q.pending, `${scope} AND caresignalFlagged = "true" AND caresignalStatus = "pending"`);
@@ -284,6 +286,7 @@ describe('getDashboard', () => {
     const counts = {
       [q.flagged]: 20,
       [q.escalated]: 8,
+      [q.support]: 5,
       [q.crisis]: 1,
       [q.pending]: 10,
       [q.confirmed]: 6,
@@ -316,8 +319,8 @@ describe('getDashboard', () => {
     assert.deepEqual(result.config, config);
     const o = result.overview;
     assert.deepEqual(
-      [o.flagged, o.escalated, o.crisis, o.pending, o.confirmed, o.dismissed],
-      [20, 8, 1, 10, 6, 4]
+      [o.flagged, o.escalated, o.support, o.crisis, o.pending, o.confirmed, o.dismissed],
+      [20, 8, 5, 1, 10, 6, 4]
     );
     assert.deepEqual(
       o.categories.map((c) => [c.key, c.label, c.count]),
@@ -327,15 +330,16 @@ describe('getDashboard', () => {
     // The median is its own resolver now (review item 4).
     assert.equal('decision' in o, false);
 
-    // First one project lookup (a GET, issue #35), then 13 counts and one
-    // oldest search; no decided search; all of those POST.
+    // First one project lookup (a GET, issue #35), then 14 counts (the
+    // support count is issue #39) and one oldest search; no decided search;
+    // all of those POST.
     assert.equal(jira.calls[0].path, projectPath('SUP'));
     assert.equal(jira.calls[0].init.method, 'GET');
     assert.equal(jira.calls.filter((c) => c.path === projectPath('SUP')).length, 1);
     const posts = jira.calls.slice(1);
-    assert.equal(posts.filter((c) => c.path === COUNT_PATH).length, 7 + CATEGORY_KEYS.length);
+    assert.equal(posts.filter((c) => c.path === COUNT_PATH).length, 8 + CATEGORY_KEYS.length);
     assert.equal(posts.filter((c) => c.path === SEARCH_PATH).length, 1);
-    assert.equal(posts.length, 7 + CATEGORY_KEYS.length + 1);
+    assert.equal(posts.length, 8 + CATEGORY_KEYS.length + 1);
     assert.ok(posts.every((c) => c.init.method === 'POST' && c.init.headers['Content-Type'] === 'application/json'));
     assert.ok(posts.every((c) => !c.body.properties));
     const oldest = posts.find((c) => c.body.jql === oldestWaitingJql(config)).body;
@@ -669,6 +673,7 @@ describe('view model', () => {
     overview: {
       flagged: 20,
       escalated: 8,
+      support: 4,
       crisis: 1,
       pending: 10,
       confirmed: 6,
@@ -685,6 +690,7 @@ describe('view model', () => {
     assert.deepEqual(shown.tiles, [
       { label: 'Flagged', value: '20', crisis: false },
       { label: 'Escalated', value: '8', crisis: false },
+      { label: 'Support needs', value: '4', crisis: false },
       { label: 'Crisis', value: '1', crisis: true },
     ]);
     assert.deepEqual(

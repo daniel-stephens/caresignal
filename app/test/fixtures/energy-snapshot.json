@@ -1,5 +1,5 @@
 {
- "_about": "Energy-preset snapshot made from the code before issue #37 (see scripts/energy-snapshot.mjs). Today's code with the default settings must give the same records.",
+ "_about": "Energy-preset snapshot made from the code before issue #37 (see scripts/energy-snapshot.mjs). Today's code with the default settings must give the same records. Issue #39 added an `outcome` field to every stored property; the comparison leaves it out and checks it on its own (see scripts/energy-snapshot.mjs). With the rules alone no ticket is a support need, so every other byte is unchanged.",
  "hashes": {
   "demo-bereavement": "200bc7c7f6c2f63895143d9d9af70e8377a307ea7c90eec0640129c0b41908b9",
   "demo-job-loss": "f3048cb120d8b413f79a4107a8984bc92185ff9027ac21f6a5e186089da6b4cf",

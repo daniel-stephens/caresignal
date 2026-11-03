@@ -104,3 +104,42 @@ export const adfToText = (doc) => {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 };
+
+// Media nodes: a photo, a file or a video. adfToText drops them.
+const MEDIA_NODES = new Set(['media', 'mediaSingle', 'mediaGroup', 'mediaInline']);
+// Node types adfToText reads: their text, their label or their children.
+const READ_NODES = new Set([
+  'doc',
+  'text',
+  'hardBreak',
+  'mention',
+  'emoji',
+  'date',
+  'status',
+  'inlineCard',
+  'blockCard',
+  'embedCard',
+  'layoutSection',
+  'layoutColumn',
+  ...BLOCK_NODES,
+]);
+
+/**
+ * True when an ADF document holds something adfToText cannot show as text
+ * (PR #52 review round 6, S1): a media node (a photo, file or video, also
+ * inside a mediaSingle or mediaGroup), or a node of a type adfToText does
+ * not know that has no children to read (an extension, a placeholder and the
+ * like). A plain string or null holds nothing hidden.
+ *
+ * Used so a comment with an attachment never counts as a calm thank-you on a
+ * ticket an agent marked as a support need: CareSignal cannot read the
+ * attachment, so a person must look at it.
+ */
+export const hasUnreadContent = (node) => {
+  if (node == null || typeof node !== 'object') return false;
+  if (Array.isArray(node)) return node.some(hasUnreadContent);
+  if (MEDIA_NODES.has(node.type)) return true;
+  const children = Array.isArray(node.content) ? node.content : [];
+  if (typeof node.type === 'string' && !READ_NODES.has(node.type) && children.length === 0) return true;
+  return children.some(hasUnreadContent);
+};

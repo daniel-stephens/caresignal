@@ -108,6 +108,28 @@ export const createAuditWriter = ({ kvs = forgeKvs, logger = console, staff = cr
     const events = (Array.isArray(input) ? input : [input]).filter(Boolean);
     const counts = { written: 0, duplicate: 0, failed: 0 };
     const errors = new Set();
+    // `checkFirst` (round 5, nit N-a): every known id of every event is read
+    // once, all at the same time, and the result is kept for this call, so a
+    // repair of a long history costs one round of reads, not one per id.
+    // `alsoKnownAs`: ids the same event had under an older formula (a
+    // #55-era decision, see legacyDecisionEventId in ./events.js). If one of
+    // those is stored, the event is already in the log. A failed read counts
+    // as "not there": the write below then decides.
+    const knownIds = (event) => [event.id, ...(Array.isArray(event.alsoKnownAs) ? event.alsoKnownAs.filter((id) => /^[0-9a-f]{64}$/.test(id)) : [])];
+    const stored = new Set();
+    if (checkFirst) {
+      const ids = [...new Set(events.filter((e) => cleanEvent(e)).flatMap(knownIds))];
+      let store = null;
+      try {
+        store = kvs.entity(AUDIT_ENTITY);
+      } catch {
+        store = null;
+      }
+      if (store) {
+        const found = await Promise.all(ids.map((id) => Promise.resolve().then(() => store.get(id)).catch(() => null)));
+        ids.forEach((id, i) => found[i] && stored.add(id));
+      }
+    }
     for (const event of events) {
       // A first check of the id, type and time. No event id depends on
       // `by` (./events.js), so the duplicate check below needs no pseudonym.
@@ -118,18 +140,7 @@ export const createAuditWriter = ({ kvs = forgeKvs, logger = console, staff = cr
       }
       try {
         const store = kvs.entity(AUDIT_ENTITY);
-        // `alsoKnownAs`: ids the same event had under an older formula
-        // (a #55-era decision, see legacyDecisionEventId in ./events.js).
-        // If one of those is stored, the event is already in the log.
-        const known = [event.id, ...(Array.isArray(event.alsoKnownAs) ? event.alsoKnownAs.filter((id) => /^[0-9a-f]{64}$/.test(id)) : [])];
-        let found = false;
-        for (const id of checkFirst ? known : []) {
-          if (await store.get(id)) {
-            found = true;
-            break;
-          }
-        }
-        if (found) {
+        if (checkFirst && knownIds(event).some((id) => stored.has(id))) {
           counts.duplicate += 1;
           continue;
         }

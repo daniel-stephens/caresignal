@@ -175,7 +175,8 @@ const ISSUE_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
  *   { state: 'unknown-project', text }            no such project, or no access;
  *   { state: 'ready', scope, tiles, review, categories, waiting }.
  *
- * tiles       [{ label, value, crisis }] for flagged, escalated and crisis;
+ * tiles       [{ label, value, crisis }] for flagged, escalated, support
+ *             needs (issue #39) and crisis;
  *             `crisis` is true when the crisis count is above 0 (shown red).
  * review      { items: [{ label, value, appearance }], dismissRate }.
  * categories  { rows: [{ label, count }], chart: [{ label, count }],
@@ -206,6 +207,8 @@ export const dashboardDisplay = (result, now = Date.now()) => {
   const tiles = [
     { label: 'Flagged', value: countText(o.flagged), crisis: false },
     { label: 'Escalated', value: countText(o.escalated), crisis: false },
+    // Issue #39: recorded, not escalated. Never red.
+    { label: 'Support needs', value: countText(o.support), crisis: false },
     { label: 'Crisis', value: countText(o.crisis), crisis: Number.isInteger(o.crisis) && o.crisis > 0 },
   ];
 
