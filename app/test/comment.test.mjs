@@ -241,6 +241,32 @@ describe('author filter', () => {
 
   test('an agent public reply that repeats the situation is skipped', () =>
     skipped(customerComment(`I am so sorry. ${BEREAVEMENT}`, AGENT), 'not-customer'));
+  // Issue #40: "Send reply" posts the reply as the agent (asUser), so the
+  // comment event is not self-generated and `ignoreSelf` does not drop it.
+  // It is an agent's public comment, never a customer one: skipped, so it
+  // never adds a signal or re-opens a dismissed (or marked) ticket, even
+  // when the reply repeats the customer's situation or a crisis word.
+  test('a reply sent with "Send reply" (asUser) is agent-side: never checked, never re-opens', async () => {
+    const event = { issue: { id: '10001' }, comment: { id: '20001', jsdPublic: true, author: AGENT }, selfGenerated: false };
+    assert.equal(preFilterEvent(event), null, 'not our own event: it reaches processComment');
+    for (const status of ['dismissed', 'confirmed', 'pending']) {
+      const property = baseProperty({
+        signals: [signal('bereavement', 'low', 'my husband died')],
+        status,
+        ...(status === 'pending' ? {} : { decidedBy: 'agent-2', decidedAt: '2026-11-01T09:30:00.000Z' }),
+      });
+      const before = structuredClone(property);
+      const reply = `I am so sorry to hear that your husband died. ${FINANCIAL} If you feel you want to end your life, please call 999.`;
+      const jira = fakeJira({ property, comments: { 20001: customerComment(reply, AGENT) } });
+      const result = await run(jira);
+      assert.equal(result.outcome, 'skipped');
+      assert.equal(result.reason, 'not-customer');
+      assert.equal(jira.state.writes, 0, `${status}: the property is not written`);
+      assert.equal(jira.state.posted.length, 0, `${status}: no note`);
+      assert.deepEqual(jira.state.property, before, `${status}: nothing changed`);
+      assert.ok(!jira.state.calls.some((c) => c.method === 'PUT'), `${status}: no priority change`);
+    }
+  });
   test('an internal comment is skipped (jsdPublic false from REST)', () =>
     skipped(customerComment(BEREAVEMENT, REPORTER, false), 'internal'));
   test('a comment with no jsdPublic is not treated as public', () =>

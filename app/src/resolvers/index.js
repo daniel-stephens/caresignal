@@ -1,7 +1,7 @@
 // Forge resolver for the CareSignal agent panel and the dashboard gadget
 // (see manifest.yml).
 //
-// getPanel, decide, markSupport, getHistory, getDashboard, getDashboardMedian, getSettings,
+// getPanel, decide, markSupport, sendReply, getHistory, getDashboard, getDashboardMedian, getSettings,
 // saveSettings and the "Get started" resolvers (issue #56) run every Jira call as the signed-in user (`asUser()`), so
 // Jira's own permission checks apply. check
 // proves the agent may edit the ticket (as the user) and then runs
@@ -11,6 +11,7 @@
 import ResolverModule from '@forge/resolver';
 import api, { assumeTrustedRoute } from '@forge/api';
 import { createPanelResolvers } from './panel.js';
+import { createReplyResolver } from './reply.js';
 import { createStatusHandler } from './status.js';
 import { createHistoryResolver } from './history.js';
 import { createDashboardResolver, createDashboardMedianResolver } from './dashboard.js';
@@ -79,6 +80,19 @@ export const defineResolvers = (resolver = new Resolver(), deps = {}) => {
   // "Mark as support need" and its undo (issue #39), as the agent.
   resolver.define('markSupport', markSupport);
   resolver.define('check', check);
+  // "Send reply" (issue #40): the agent posts the reply as a public comment,
+  // as themselves (`asUser()`), never as the app; see ./reply.js. The
+  // double-send guard lives in Forge storage, as the app.
+  resolver.define(
+    'sendReply',
+    createReplyResolver({
+      requestJira: deps.requestJira || userRequester(),
+      kvs: deps.kvs || forgeKvs,
+      audit,
+      logger: deps.logger || console,
+      ...(deps.now ? { now: deps.now } : {}),
+    })
+  );
   // Earlier flagged tickets from the same reporter (issue #31). Its own
   // resolver, so the search never slows down getPanel; see ./history.js.
   resolver.define(

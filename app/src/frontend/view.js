@@ -42,6 +42,8 @@ import {
 } from '../shared/status.js';
 
 export { COMMENT_PREFIX, FROM_COMMENT_TEXT, RAISED_BY_COMMENT_TEXT };
+import { crisisBanner } from '../shared/status.js';
+import { checkReply, MAX_REPLY_CHARS, REPLY_EMPTY, REPLY_TOO_LONG } from '../shared/reply.js';
 
 export const FOOTER_TEXT =
   'CareSignal highlights signals for a trained person to review; it does not make decisions about customers.';
@@ -130,6 +132,21 @@ export const signalDisplay = (signal) => {
         ? NO_EVIDENCE_TEXT
         : null,
   };
+};
+
+/**
+ * A short readable time of day, such as "14:32" (or "2:32 PM"). Uses the
+ * agent's own locale and time zone. Returns '' for a missing or bad value.
+ */
+export const formatTime = (iso, locale) => {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  try {
+    return date.toLocaleTimeString(locale, { timeStyle: 'short' });
+  } catch {
+    return date.toISOString().slice(11, 16);
+  }
 };
 
 /**
@@ -239,7 +256,121 @@ export const psrDisplay = (view) =>
     }));
 
 export const REPLY_HELP =
-  'Edit the reply here, then select all of it (Ctrl+A or Cmd+A) and copy it into your response. Nothing is sent automatically.';
+  'Edit the reply here. Use "Send reply" to post it to the customer as a public comment, or select all of it (Ctrl+A or Cmd+A) and copy it into your response. Nothing is sent automatically.';
+
+// ---------------------------------------------------------------------------
+// "Send reply" (issue #40): the agent sends the reply above as a public
+// comment, in two clicks (Send reply, then "Yes, send to customer"). Never
+// automatic. The length rule is shared with the resolver.
+// ---------------------------------------------------------------------------
+
+export { MAX_REPLY_CHARS } from '../shared/reply.js';
+
+export const SEND_REPLY_LABEL = 'Send reply';
+export const SEND_REPLY_CRISIS_LABEL = 'Send reply (crisis procedure first)';
+export const SEND_REPLY_CONFIRM_LABEL = 'Yes, send to customer';
+export const SEND_REPLY_CONFIRM_TITLE = 'Send this reply to the customer?';
+export const SEND_REPLY_CONFIRM_TEXT =
+  'This exact text will be added to the ticket as a public comment from you. The customer will see it.';
+export const SEND_REPLY_CRISIS_TEXT =
+  'This ticket shows a possible risk to life. Follow your crisis procedure first; a written reply is not a substitute for it.';
+export const REPLY_SENT_TEXT = 'Reply sent to the customer.';
+// With the time (review N4): "Reply sent to the customer at 14:32."
+export const replySentText = (sentAt, locale) => {
+  const when = formatTime(sentAt, locale);
+  return when ? `Reply sent to the customer at ${when}.` : REPLY_SENT_TEXT;
+};
+export const REPLY_ALREADY_SENT_TEXT = 'This reply was already sent to the customer a moment ago, so it was not sent again.';
+
+/**
+ * The "Send reply" button. On a crisis ticket (the crisis banner is shown)
+ * the label says the crisis procedure comes first, and the button is quiet
+ * ('subtle'), so it is never the most prominent action there. Otherwise it
+ * is a normal button: Confirm stays the panel's primary action.
+ * "Yes, send to customer" in the inline confirm is a normal ('default')
+ * button on every ticket (review N3), so sending is a deliberate click and
+ * the panel never shows two primary buttons.
+ * Returns { label, appearance, confirmAppearance, crisis }.
+ */
+export const sendReplyButton = (view) => {
+  const crisis = Boolean(crisisBanner(view));
+  return crisis
+    ? { label: SEND_REPLY_CRISIS_LABEL, appearance: 'subtle', confirmAppearance: 'default', crisis: true }
+    : { label: SEND_REPLY_LABEL, appearance: 'default', confirmAppearance: 'default', crisis: false };
+};
+
+/**
+ * Can this draft be sent? Returns { ok: true, text } with the trimmed text
+ * that will be sent, or { ok: false, message } with why not: empty or only
+ * spaces, or longer than MAX_REPLY_CHARS (the message gives the count).
+ */
+export const replyDraftCheck = (draft) => {
+  const checked = checkReply(draft);
+  if (checked.ok) return checked;
+  if (checked.code === REPLY_TOO_LONG) {
+    const length = typeof draft === 'string' ? draft.trim().length : 0;
+    return { ok: false, message: replyTooLongText(length) };
+  }
+  return { ok: false, message: REPLY_ERRORS[REPLY_EMPTY] };
+};
+
+const number = (n) => {
+  try {
+    return n.toLocaleString('en-GB');
+  } catch {
+    return String(n);
+  }
+};
+
+export const replyTooLongText = (length) =>
+  `This reply is too long to send (${number(length)} characters; the limit is ${number(MAX_REPLY_CHARS)}). Please shorten it.`;
+
+// The panel's own code for a sendReply call that got no answer at all (the
+// invoke failed: a network drop or a timeout). The resolver may have posted
+// the reply, so the text never says it was not sent (review S2).
+export const SEND_UNKNOWN = 'send-unknown';
+
+// What the panel says for each sendReply error code. Any other code gets
+// the "unexpected" text, which also says the reply was not sent (the
+// resolver answered, so it knows nothing was posted).
+const REPLY_ERRORS = {
+  'no-issue': errorText({ code: 'no-issue' }),
+  [REPLY_EMPTY]: 'There is no reply to send. Write a reply first.',
+  [REPLY_TOO_LONG]: `This reply is too long to send (the limit is ${number(MAX_REPLY_CHARS)} characters). Please shorten it.`,
+  'not-signed-in': 'You need to be signed in to send a reply.',
+  'no-permission': 'You do not have permission to add a public comment on this ticket, so the reply was not sent.',
+  'not-found': 'This ticket could not be found, so the reply was not sent. It may have been moved or deleted.',
+  'not-service-desk': 'Replies can only be sent on Jira Service Management tickets.',
+  // Another call is posting the same reply right now.
+  'reply-in-progress': "This reply is being sent right now. Check the ticket's comments in a moment before you try again.",
+  // A timeout or a 5xx: Jira may have stored it. The guard blocks a second
+  // send for about 2 minutes (REPLY_UNCLEAR_MINUTES in ../resolvers/reply.js).
+  'reply-unclear':
+    "Jira didn't confirm the reply, so CareSignal can't tell whether it was sent. Check the ticket's comments. If the reply isn't in the comments, you can try again in about 2 minutes.",
+  [SEND_UNKNOWN]: "CareSignal couldn't confirm whether the reply was sent. Check the ticket's comments before trying again.",
+  // Storage failed before the post, so nothing was posted (review N1).
+  'reply-not-prepared': "CareSignal couldn't prepare the reply. Try again in a moment.",
+  // A 400, 409, 413...: a retry would fail the same way (review N2).
+  'reply-rejected': "Jira didn't accept this reply, so it was not sent.",
+  'try-again': 'Jira is busy right now, so the reply was not sent. Please try again in a moment.',
+  unexpected: 'Something went wrong, so the reply was not sent. Please try again.',
+};
+export const replyErrorText = (error) => REPLY_ERRORS[error && error.code] || REPLY_ERRORS.unexpected;
+
+/**
+ * The message under the reply after a sendReply call:
+ * { appearance, text } for SectionMessage.
+ */
+export const replyNotice = (result, locale) => {
+  if (!result || !result.ok) {
+    const code = result && result.error && result.error.code;
+    // "We can't tell" is a warning, not an error: the reply may be there.
+    const unsure = code === SEND_UNKNOWN || code === 'reply-unclear' || code === 'reply-in-progress';
+    return { appearance: unsure ? 'warning' : 'error', text: replyErrorText(result && result.error) };
+  }
+  if (result.duplicate) return { appearance: 'information', text: REPLY_ALREADY_SENT_TEXT };
+  return { appearance: 'success', text: replySentText(result.sentAt, locale) };
+};
 
 /** The text for the "decided by" line, without the user's name. */
 export const decisionText = (view, locale) => {

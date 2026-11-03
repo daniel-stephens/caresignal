@@ -65,6 +65,14 @@ import {
   HISTORY_SHARED_TEXT,
   historyDisplay,
   showsHistory,
+  sendReplyButton,
+  replyDraftCheck,
+  replyNotice,
+  SEND_UNKNOWN,
+  SEND_REPLY_CONFIRM_LABEL,
+  SEND_REPLY_CONFIRM_TITLE,
+  SEND_REPLY_CONFIRM_TEXT,
+  SEND_REPLY_CRISIS_TEXT,
 } from './view.js';
 import { AGENT_TITLE, AGENT_READ_ONLY_TEXT, agentPreferencesDisplay } from './preferencesView.js';
 
@@ -73,6 +81,8 @@ import { AGENT_TITLE, AGENT_READ_ONLY_TEXT, agentPreferencesDisplay } from './pr
 const REPLY_HEADING_ID = 'caresignal-reply-heading';
 // The same for the "Copy PSR summary" heading and its text area.
 const PSR_SUMMARY_HEADING_ID = 'caresignal-psr-summary-heading';
+// The same for the read-only copy of the text "Send reply" will send.
+const SEND_PREVIEW_HEADING_ID = 'caresignal-send-preview-heading';
 // UI Kit Tabs need an id.
 const TABS_ID = 'caresignal-panel-tabs';
 
@@ -87,12 +97,16 @@ const HEADER_STYLE = xcss({
 });
 
 // Call a resolver and always get { ok, ... } back, even if invoke rejects.
-const call = async (name, payload) => {
+// `failCode` is the code used when there is no usable answer: 'unexpected'
+// by default. sendReply passes SEND_UNKNOWN, because a failed invoke (a
+// network drop or a timeout) does not tell us whether the reply was posted
+// (PR #73 review S2).
+const call = async (name, payload, failCode = 'unexpected') => {
   try {
     const result = await invoke(name, payload);
-    return result && typeof result === 'object' ? result : { ok: false, error: { code: 'unexpected' } };
+    return result && typeof result === 'object' ? result : { ok: false, error: { code: failCode } };
   } catch {
-    return { ok: false, error: { code: 'unexpected' } };
+    return { ok: false, error: { code: failCode } };
   }
 };
 
@@ -384,12 +398,116 @@ const SupportSection = ({ view, deciding, onMarkSupport }) => {
   );
 };
 
+// "Send reply" (issue #40), under the suggested reply on the Reply tab. Two
+// clicks, never automatic:
+//   1. "Send reply" (on a crisis ticket "Send reply (crisis procedure
+//      first)", a quiet button) opens an inline confirm. It shows the exact
+//      text that will be sent, says the customer will see it, and offers
+//      "Yes, send to customer" and Cancel. No modal dialog.
+//   2. "Yes, send to customer" calls the sendReply resolver
+//      (../resolvers/reply.js), which posts a public comment AS THE AGENT.
+// Both buttons are disabled while a send is running, and the resolver has
+// its own double-send guard. The state lives in SignalsView (`send`), so a
+// tab switch during a send does not lose the result. Nothing here changes
+// the ticket's status: Confirm stays the agent's own decision.
+const SendReplyControl = ({ view, draft, send, onStart, onCancel, onSend }) => {
+  const button = sendReplyButton(view);
+  const sending = send.step === 'sending';
+  const notice = send.result ? replyNotice(send.result) : null;
+  const noticeBox = notice ? (
+    <SectionMessage appearance={notice.appearance}>
+      <Text>{notice.text}</Text>
+    </SectionMessage>
+  ) : null;
+
+  if (send.step === 'idle') {
+    const draftCheck = replyDraftCheck(draft);
+    return (
+      <Stack space="space.100">
+        {noticeBox}
+        <Box>
+          <Button appearance={button.appearance} isDisabled={!draftCheck.ok} onClick={() => onStart(draftCheck.text)}>
+            {button.label}
+          </Button>
+        </Box>
+        {/* Why the button is disabled: empty, or over the length limit. */}
+        {!draftCheck.ok ? (
+          <Text size="small" color="color.text.subtle">
+            {draftCheck.message}
+          </Text>
+        ) : null}
+      </Stack>
+    );
+  }
+
+  // The inline confirm, with the text exactly as it will be sent (trimmed).
+  return (
+    <SectionMessage appearance={button.crisis ? 'error' : 'warning'} title={SEND_REPLY_CONFIRM_TITLE}>
+      <Stack space="space.100">
+        {noticeBox}
+        {button.crisis ? (
+          <Text>
+            <Strong>{SEND_REPLY_CRISIS_TEXT}</Strong>
+          </Text>
+        ) : null}
+        <Text>{SEND_REPLY_CONFIRM_TEXT}</Text>
+        <Heading size="xsmall" id={SEND_PREVIEW_HEADING_ID}>
+          Text that will be sent
+        </Heading>
+        <TextArea aria-labelledby={SEND_PREVIEW_HEADING_ID} value={send.text} isReadOnly minimumRows={4} resize="vertical" />
+        <Inline space="space.100" alignBlock="center">
+          <LoadingButton
+            appearance={button.confirmAppearance}
+            isLoading={sending}
+            isDisabled={sending}
+            onClick={onSend}
+          >
+            {SEND_REPLY_CONFIRM_LABEL}
+          </LoadingButton>
+          <Button appearance="subtle" isDisabled={sending} onClick={onCancel}>
+            Cancel
+          </Button>
+        </Inline>
+      </Stack>
+    </SectionMessage>
+  );
+};
+
 const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
   const [reply, setReply] = useState(view.reply);
   // Reset the draft when the suggested reply itself changes.
   useEffect(() => {
     setReply(view.reply);
   }, [view.reply]);
+
+  // "Send reply" (issue #40): step 'idle', 'confirm' or 'sending'; `text` is
+  // the trimmed text the confirm shows and sends; `result` the last answer.
+  const [send, setSend] = useState({ step: 'idle', text: '', result: null });
+  // A ref as well as the state, so a second click that lands before React
+  // re-renders the disabled button still cannot start a second call.
+  const sendingRef = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const startSend = (text) => setSend({ step: 'confirm', text, result: null });
+  const cancelSend = () => setSend({ step: 'idle', text: '', result: null });
+  const sendReply = async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    const text = send.text;
+    setSend({ step: 'sending', text, result: null });
+    const result = await call('sendReply', { text }, SEND_UNKNOWN);
+    sendingRef.current = false;
+    if (!mounted.current) return;
+    // Sent (or already sent): collapse the confirm and say so. An error
+    // keeps the confirm open with the error, so the agent can try again or
+    // cancel.
+    setSend(result.ok ? { step: 'idle', text: '', result } : { step: 'confirm', text, result });
+  };
 
   const status = headerStatusLozenge(view);
   const decidedLine = decisionText(view);
@@ -412,20 +530,31 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
             aria-labelledby={REPLY_HEADING_ID}
             value={reply}
             onChange={(event) => setReply(event && event.target ? event.target.value : reply)}
+            // Locked while the confirm is open, so what is sent is exactly
+            // what the confirm shows.
+            isReadOnly={send.step !== 'idle'}
             minimumRows={6}
             resize="vertical"
           />
           <Text size="small" color="color.text.subtle">
             {REPLY_HELP}
           </Text>
-          {reply !== view.reply ? (
+          {reply !== view.reply && send.step === 'idle' ? (
             <Box>
               <Button appearance="subtle" onClick={() => setReply(view.reply)}>
                 Reset to suggested reply
               </Button>
             </Box>
           ) : null}
-          {/* #40: Send reply button goes here (caresignal-19) */}
+          {/* Issue #40: send the reply above to the customer. */}
+          <SendReplyControl
+            view={view}
+            draft={reply}
+            send={send}
+            onStart={startSend}
+            onCancel={cancelSend}
+            onSend={sendReply}
+          />
         </Stack>
       );
     }

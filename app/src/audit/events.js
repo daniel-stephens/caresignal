@@ -27,6 +27,10 @@
 //              who acted (as a pseudonym, see below) and the time. CareSignal never lowers
 //              urgency on its own, so this is the only way a ticket leaves
 //              Priority Care, and every one is logged.
+//   reply      An agent sent a reply to the customer from the panel ("Send
+//              reply", issue #40; action "reply-sent"): the ticket, the id
+//              of the public comment Jira created, who sent it (as a
+//              pseudonym) and the time. Never the reply text.
 //   settings   A Jira admin saved the CareSignal settings: which fields
 //              changed, old and new values for the preset and the on/off
 //              settings (the priority name is not recorded, as in the
@@ -79,6 +83,9 @@
 //                        and the panel can rebuild a missing one from the
 //                        stored decidedBy/decidedAt (previous "unknown").
 //   settings             the new revision and the save time.
+//   reply                issue and the id of the comment Jira created (one
+//                        send makes one comment); never the agent or the
+//                        text.
 // ./log.js writes with KVS `keyPolicy: 'FAIL_IF_EXISTS'`, so the second
 // write of the same id changes nothing.
 //
@@ -93,7 +100,7 @@ import { isPseudonym } from '../shared/accountId.js';
 // Bump when the stored shape changes, so a reader can tell old events apart.
 export const AUDIT_EVENT_VERSION = 1;
 
-export const EVENT_TYPES = ['detection', 'decision', 'action', 'reopen', 'settings', 'support'];
+export const EVENT_TYPES = ['detection', 'decision', 'action', 'reopen', 'settings', 'support', 'reply'];
 
 // Fixed words only. Categories are checked by shape, not against the list in
 // ../detection/rules.js, so a new category from a later detection change is
@@ -107,7 +114,8 @@ const LLM_STATUSES = ['off', 'ok', 'failed', 'skipped'];
 // 'support': a ticket an agent marked as a support need (issue #39).
 const STATUSES = ['pending', 'clear', 'confirmed', 'dismissed', 'none', 'unknown', 'support'];
 const DECISIONS = ['confirmed', 'dismissed', 'support-marked', 'support-undone'];
-const ACTIONS = ['priority-raised', 'note-added'];
+// 'reply-sent': an agent's "Send reply" (issue #40), on a 'reply' event.
+const ACTIONS = ['priority-raised', 'note-added', 'reply-sent'];
 const ORIGINS = ['ticket', 'comment'];
 // Jira issue and comment ids are whole numbers.
 const JIRA_ID = /^\d{1,20}$/;
@@ -365,6 +373,26 @@ export const supportEvent = ({ issueId, undo = false, previous, status, by, at }
     by,
   };
 };
+
+/**
+ * An agent sent a reply to the customer with "Send reply" (issue #40). It
+ * records only THAT a reply was sent: the ticket, the id of the public
+ * comment Jira created, who sent it and when. There is no field for the
+ * text, and cleanEvent() would drop one anyway. The id is built from the
+ * issue and the comment id only, never from `by` (see "No accountIds
+ * either" above): one send makes one comment, so a retry of the audit write
+ * gives the same id. `by` is the agent's accountId; the writer stores their
+ * pseudonym instead.
+ */
+export const replySentEvent = ({ issueId, commentId, by, at }) => ({
+  id: eventId(['reply', String(issueId), 'reply-sent', commentId == null ? `at:${at}` : String(commentId)]),
+  type: 'reply',
+  action: 'reply-sent',
+  at,
+  issueId,
+  ...(commentId == null ? {} : { commentId: String(commentId) }),
+  by,
+});
 
 /** A settings save, from the settings log entry it wrote (see auditEntry). */
 export const settingsEvent = ({ entry, revision }) =>
