@@ -32,6 +32,10 @@
 //      customer and that contains one of our note markers is skipped too
 //      (it can only be our own note, copied). A portal customer who pastes
 //      our text (for example from a forwarded email) is still checked.
+//   4. CareSignal's own sent reply ("Send reply", issue #40) is skipped as
+//      'own-reply' when the agent who sent it is also the reporter, so it
+//      passed step 3. It is recognised by its text or its comment id, with
+//      one storage read and before any write (see ./ownReply.js).
 //   Known overlap: an Automation for Jira rule whose actor is "User who
 //   triggered the event" posts as the customer, so its comments pass this
 //   filter. If such a rule repeats the customer's words, the same text is
@@ -145,6 +149,7 @@ import {
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
 import { adfToText, hasUnreadContent } from './adf.js';
 import { commentEvents, actionEvents, noAudit } from '../audit/events.js';
+import { isOwnReply } from './ownReply.js';
 import {
   GET,
   issuePath,
@@ -609,6 +614,9 @@ export const buildCommentNoteText = (property, record, ownSignals = null, text =
  * @param {Function} [options.sleep]  (ms) => Promise; swapped in tests.
  * @param {number} [options.settleMs]
  * @param {string} [options.token]    This run's claim token; random by default.
+ * @param {object} [options.kvs]  Forge storage (@forge/kvs), as the app.
+ *   Only used to recognise CareSignal's own sent reply ('own-reply', see
+ *   ./ownReply.js); without it that check is skipped.
  * @param {object} [options.settings] The CareSignal settings (issue #37),
  *   loaded once by the caller. Defaults to DEFAULT_SETTINGS. With
  *   monitorComments off only the property is read ('skipped',
@@ -720,6 +728,18 @@ export const processComment = async (issueId, commentId, options = {}) => {
     return { outcome: 'skipped', reason: 'empty', errors: [] };
   }
   if (!early) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
+  // CareSignal's own sent reply (issue #40, PR #73 review S1), when the
+  // agent who sent it is also the reporter: skipped before any write,
+  // detection or re-open. One storage read, only for a customer-side author
+  // who is not a portal customer (an agent never is). See ./ownReply.js.
+  if (
+    !blank &&
+    options.kvs &&
+    !(comment.author && comment.author.accountType === 'customer') &&
+    (await isOwnReply({ kvs: options.kvs, issueId: String(issueId), commentId: id, text: commentText(comment.body), now, logger }))
+  ) {
+    return { outcome: 'skipped', reason: 'own-reply', errors: [] };
+  }
   const earlyRecord = recordFor(early, id);
   if ((earlyRecord && !needsActions(early, earlyRecord, settings)) || (!earlyRecord && seenQuiet(early))) {
     // Write this comment's audit events again (issue #55): if the first

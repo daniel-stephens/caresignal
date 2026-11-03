@@ -3,8 +3,18 @@
 // panel helpers in src/frontend/view.js. Run with `npm test`.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 
-import { createReplyResolver, replyGuardKey, REPLY_GUARD_PREFIX, REPLY_GUARD_MINUTES, REPLY_ERROR } from '../src/resolvers/reply.js';
+import {
+  createReplyResolver,
+  replyGuardKey,
+  replyCommentKey,
+  REPLY_GUARD_PREFIX,
+  REPLY_GUARD_MINUTES,
+  REPLY_UNCLEAR_MINUTES,
+  SENDING_STALE_MS,
+  REPLY_ERROR,
+} from '../src/resolvers/reply.js';
 import { defineResolvers, userRequester, appRequester } from '../src/resolvers/index.js';
 import { checkReply, MAX_REPLY_CHARS, REPLY_EMPTY, REPLY_TOO_LONG } from '../src/shared/reply.js';
 import { replySentEvent, cleanEvent, EVENT_TYPES } from '../src/audit/events.js';
@@ -20,6 +30,8 @@ import {
   REPLY_SENT_TEXT,
   REPLY_ALREADY_SENT_TEXT,
   REPLY_HELP,
+  SEND_UNKNOWN,
+  formatTime,
 } from '../src/frontend/view.js';
 import { NEEDS_AUTHENTICATION_ERR } from '../src/resolvers/panel.js';
 
@@ -71,23 +83,39 @@ const fakeJira = ({ projectTypeKey = 'service_desk', issueStatus = 200, post = 2
   return { state, requestJira };
 };
 
-/** A plain Forge KVS: get/set (FAIL_IF_EXISTS, OVERRIDE, ttl)/delete. */
-const fakeKvs = ({ failSet = false, failGet = false } = {}) => {
+/**
+ * A plain Forge KVS: get/set (FAIL_IF_EXISTS, OVERRIDE, ttl)/delete. With
+ * `clock` (returns ms) a key with a ttl expires; `honourTtl: false` keeps an
+ * expired key, like a ttl that is not applied exactly.
+ */
+const UNIT_MS = { SECONDS: 1000, MINUTES: 60000, HOURS: 3600000, DAYS: 86400000 };
+const fakeKvs = ({ failSet = false, failGet = false, clock = null, honourTtl = true, failSetFor = null } = {}) => {
   const store = new Map();
   const calls = [];
+  const live = (key) => {
+    const item = store.get(key);
+    if (!item) return false;
+    if (clock && honourTtl && item.expires != null && clock() >= item.expires) {
+      store.delete(key);
+      return false;
+    }
+    return true;
+  };
   return {
     store,
     calls,
     get: async (key) => {
       calls.push(['get', key]);
       if (failGet) throw new Error('kvs down');
-      return store.has(key) ? structuredClone(store.get(key).value) : undefined;
+      return live(key) ? structuredClone(store.get(key).value) : undefined;
     },
     set: async (key, value, options) => {
       calls.push(['set', key, value, options]);
-      if (failSet) throw new Error('kvs down');
-      if (options && options.keyPolicy === 'FAIL_IF_EXISTS' && store.has(key)) throw Object.assign(new Error('exists'), { code: 'KEY_EXISTS' });
-      store.set(key, { value: structuredClone(value), options });
+      if (failSet || (failSetFor && failSetFor(key, value, options))) throw new Error('kvs down');
+      if (options && options.keyPolicy === 'FAIL_IF_EXISTS' && live(key)) throw Object.assign(new Error('exists'), { code: 'KEY_EXISTS' });
+      const ttl = options && options.ttl;
+      const expires = clock && ttl ? clock() + ttl.value * UNIT_MS[ttl.unit] : null;
+      store.set(key, { value: structuredClone(value), options, expires });
     },
     delete: async (key) => {
       calls.push(['delete', key]);
@@ -115,7 +143,8 @@ const setup = (options = {}) => {
   const kvs = options.kvs || fakeKvs();
   const { events, audit } = recordingAudit();
   const logger = quiet();
-  const sendReply = createReplyResolver({ requestJira: jira.requestJira, kvs, audit, logger, now: () => new Date(AT) });
+  const now = options.now || (() => new Date(AT));
+  const sendReply = createReplyResolver({ requestJira: jira.requestJira, kvs, audit, logger, now });
   return { jira, kvs, events, logger, sendReply };
 };
 
@@ -245,17 +274,22 @@ describe('sendReply resolver', () => {
       assert.equal(ctx.kvs.store.size, 0);
     });
 
-    test('an unexpected 400 is "unexpected"', async () => {
-      const ctx = setup({ jira: { post: 400 } });
-      assert.equal((await ctx.sendReply(request())).error.code, 'unexpected');
+    test('a permanent 4xx (400, 409, 413) is "rejected", with its status, and released (review N2)', async () => {
+      for (const status of [400, 409, 413]) {
+        const ctx = setup({ jira: { post: status } });
+        const result = await ctx.sendReply(request());
+        assert.deepEqual(result.error, { code: REPLY_ERROR.REJECTED, status });
+        assert.equal(ctx.kvs.store.size, 0, 'nothing was stored, so the claim is released');
+        assert.ok(ctx.logger.lines.some((l) => l.includes(`HTTP ${status}`)));
+      }
     });
 
     test('a 5xx may have stored the comment: the claim stays, so a retry cannot post twice', async () => {
       const ctx = setup({ jira: { post: 503 } });
-      assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.IN_PROGRESS);
+      assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR);
       assert.equal(ctx.kvs.store.size, 1);
       // The retry finds the claim and does not post.
-      assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.IN_PROGRESS);
+      assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR);
       assert.equal(posts(ctx.jira).length, 1, 'one POST only');
     });
 
@@ -267,13 +301,13 @@ describe('sendReply resolver', () => {
           },
         },
       });
-      assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.IN_PROGRESS);
+      assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR);
       assert.equal(ctx.kvs.store.size, 1);
     });
 
-    test('storage down: nothing is posted, because the double-send guard cannot work', async () => {
+    test('storage down: nothing is posted, because the double-send guard cannot work (review N1)', async () => {
       const ctx = setup({ kvs: fakeKvs({ failSet: true }) });
-      assert.equal((await ctx.sendReply(request())).error.code, 'try-again');
+      assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.NOT_PREPARED);
       assert.equal(posts(ctx.jira).length, 0);
     });
   });
@@ -346,6 +380,49 @@ describe('sendReply resolver', () => {
     test('a different text, or the same text on another ticket, is a different key', () => {
       assert.notEqual(replyGuardKey(ISSUE_ID, REPLY), replyGuardKey(ISSUE_ID, `${REPLY} Thanks.`));
       assert.notEqual(replyGuardKey(ISSUE_ID, REPLY), replyGuardKey('10002', REPLY));
+    });
+
+    test('a whitespace-only difference is the same reply', async () => {
+      const ctx = setup();
+      await ctx.sendReply(request({ text: 'Line one.\nLine two.' }));
+      const again = await ctx.sendReply(request({ text: 'Line one.\r\n\n  Line two.' }));
+      assert.deepEqual(again, { ok: true, duplicate: true });
+      assert.equal(posts(ctx.jira).length, 1);
+    });
+
+    test('after a successful post, the new comment id is marked: no text, no accountId', async () => {
+      const ctx = setup();
+      await ctx.sendReply(request());
+      const marker = ctx.kvs.store.get(replyCommentKey(ISSUE_ID, '30000'));
+      assert.ok(marker, 'the comment marker is stored');
+      assert.deepEqual(marker.value, { at: AT });
+      assert.deepEqual(marker.options.ttl, { value: REPLY_GUARD_MINUTES, unit: 'MINUTES' });
+      assert.equal(replyCommentKey(ISSUE_ID, '30000'), 'caresignal-reply-comment:10001:30000');
+    });
+
+    test('the guard is written before the post, the marker after it', async () => {
+      const order = [];
+      const kvs = fakeKvs();
+      const set = kvs.set;
+      kvs.set = async (key, ...rest) => {
+        order.push(`set ${key.startsWith(REPLY_GUARD_PREFIX) ? 'guard' : 'marker'}`);
+        return set(key, ...rest);
+      };
+      const jira = fakeJira();
+      const requestJira = async (path, init = {}) => {
+        if (init.method === 'POST') order.push('post');
+        return jira.requestJira(path, init);
+      };
+      const sendReply = createReplyResolver({ requestJira, kvs, logger: quiet(), now: () => new Date(AT) });
+      assert.equal((await sendReply(request())).ok, true);
+      assert.deepEqual(order, ['set guard', 'post', 'set guard', 'set marker']);
+    });
+
+    test('a failed comment marker still reports the reply as sent', async () => {
+      const ctx = setup({ kvs: fakeKvs({ failSetFor: (key) => key.startsWith('caresignal-reply-comment:') }) });
+      const result = await ctx.sendReply(request());
+      assert.deepEqual(result, { ok: true, sentAt: AT });
+      assert.equal(posts(ctx.jira).length, 1);
     });
 
     test('an edited reply can be sent after the first one', async () => {
@@ -432,6 +509,75 @@ describe('sendReply resolver', () => {
   });
 });
 
+describe('sendReply after an unclear failure (review S3)', () => {
+  const T0 = Date.parse(AT);
+  const clocked = (options = {}) => {
+    let ms = T0;
+    const clock = () => ms;
+    const kvs = fakeKvs({ clock, ...options.kvs });
+    const ctx = setup({ ...options, kvs, now: () => new Date(ms) });
+    return { ...ctx, advance: (byMs) => (ms += byMs), clock };
+  };
+  const MIN = 60 * 1000;
+
+  test('the claim is written again with a ttl of about 2 minutes, holding only a state and a time', async () => {
+    const ctx = clocked({ jira: { post: 502 } });
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR);
+    const stored = ctx.kvs.store.get(replyGuardKey(ISSUE_ID, REPLY));
+    assert.deepEqual(stored.value, { state: 'unclear', at: AT });
+    assert.deepEqual(stored.options.ttl, { value: REPLY_UNCLEAR_MINUTES, unit: 'MINUTES' });
+    assert.equal(REPLY_UNCLEAR_MINUTES, 2);
+  });
+
+  test('within the 2 minutes a retry never posts; after them it can send again', async () => {
+    let status = 504;
+    const ctx = clocked({ jira: { post: () => response(status, status < 300 ? { id: '30009' } : null) } });
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR);
+    status = 201;
+    ctx.advance(MIN);
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR, 'one minute later: still blocked');
+    ctx.advance(55 * 1000);
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR, '1:55 later: still blocked');
+    assert.equal(posts(ctx.jira).length, 1, 'never a second POST inside the window');
+    ctx.advance(10 * 1000);
+    const result = await ctx.sendReply(request());
+    assert.equal(result.ok, true, 'after about 2 minutes the agent can send again');
+    assert.equal(posts(ctx.jira).length, 2);
+  });
+
+  test('when storage keeps an expired unclear claim, only one of two retries posts', async () => {
+    let status = 500;
+    const ctx = clocked({ kvs: { honourTtl: false }, jira: { post: () => response(status, status < 300 ? { id: '30009' } : null) } });
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR);
+    status = 201;
+    ctx.advance(2 * MIN + 1000);
+    const [a, b] = await Promise.all([ctx.sendReply(request()), ctx.sendReply(request())]);
+    assert.equal(posts(ctx.jira).length, 2, 'the first POST and exactly one retry');
+    const real = [a, b].filter((r) => r.ok && !r.duplicate);
+    assert.equal(real.length, 1);
+  });
+
+  test('a claim left "sending" by a call that died counts as unclear, then expires the same way', async () => {
+    const ctx = clocked();
+    const key = replyGuardKey(ISSUE_ID, REPLY);
+    await ctx.kvs.set(key, { state: 'sending', at: AT }, { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: REPLY_GUARD_MINUTES, unit: 'MINUTES' } });
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.IN_PROGRESS, 'a call may still be posting');
+    ctx.advance(SENDING_STALE_MS);
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR);
+    ctx.advance(2 * MIN);
+    assert.equal((await ctx.sendReply(request())).ok, true);
+    assert.equal(posts(ctx.jira).length, 1);
+  });
+
+  test('if the shorter claim cannot be written, the sending claim still blocks', async () => {
+    const ctx = clocked({ jira: { post: 503 }, kvs: { failSetFor: (key, value) => value && value.state === 'unclear' } });
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.UNCLEAR);
+    assert.equal(ctx.kvs.store.get(replyGuardKey(ISSUE_ID, REPLY)).value.state, 'sending');
+    assert.equal((await ctx.sendReply(request())).error.code, REPLY_ERROR.IN_PROGRESS);
+    assert.equal(posts(ctx.jira).length, 1);
+  });
+});
+
 describe('Send reply panel helpers', () => {
   const crisisView = { state: 'signals', crisis: true, signals: [{ category: 'self_harm', label: 'Self-harm', crisis: true, confidence: 'high' }] };
   const plainView = { state: 'signals', crisis: false, signals: [{ category: 'bereavement', label: 'Bereavement', confidence: 'high' }] };
@@ -439,14 +585,34 @@ describe('Send reply panel helpers', () => {
   test('the label: "Send reply", or "Send reply (crisis procedure first)" when the crisis banner shows', () => {
     assert.equal(SEND_REPLY_LABEL, 'Send reply');
     assert.equal(SEND_REPLY_CRISIS_LABEL, 'Send reply (crisis procedure first)');
-    assert.deepEqual(sendReplyButton(plainView), { label: 'Send reply', appearance: 'default', crisis: false });
-    assert.deepEqual(sendReplyButton(crisisView), { label: 'Send reply (crisis procedure first)', appearance: 'subtle', crisis: true });
+    assert.deepEqual(sendReplyButton(plainView), { label: 'Send reply', appearance: 'default', confirmAppearance: 'default', crisis: false });
+    assert.deepEqual(sendReplyButton(crisisView), {
+      label: 'Send reply (crisis procedure first)',
+      appearance: 'subtle',
+      confirmAppearance: 'default',
+      crisis: true,
+    });
     assert.equal(sendReplyButton(null).label, 'Send reply');
   });
 
-  test('never the primary action', () => {
+  test('never the primary action, and "Yes, send to customer" is a default button on every ticket (review N3)', () => {
     assert.notEqual(sendReplyButton(plainView).appearance, 'primary');
     assert.notEqual(sendReplyButton(crisisView).appearance, 'primary');
+    assert.equal(sendReplyButton(plainView).confirmAppearance, 'default');
+    assert.equal(sendReplyButton(crisisView).confirmAppearance, 'default');
+    const source = readFileSync(new URL('../src/frontend/index.jsx', import.meta.url), 'utf8');
+    assert.match(source, /appearance=\{button\.confirmAppearance\}/);
+  });
+
+  test('a failed invoke is "could not confirm", never "not sent" (review S2)', () => {
+    const source = readFileSync(new URL('../src/frontend/index.jsx', import.meta.url), 'utf8');
+    assert.match(source, /call\('sendReply', \{ text \}, SEND_UNKNOWN\)/);
+    assert.equal(
+      replyErrorText({ code: SEND_UNKNOWN }),
+      "CareSignal couldn't confirm whether the reply was sent. Check the ticket's comments before trying again."
+    );
+    assert.doesNotMatch(replyErrorText({ code: SEND_UNKNOWN }), /not sent/);
+    assert.equal(replyNotice({ ok: false, error: { code: SEND_UNKNOWN } }).appearance, 'warning');
   });
 
   test('the draft check: trimmed text, or why it cannot be sent', () => {
@@ -460,7 +626,22 @@ describe('Send reply panel helpers', () => {
   });
 
   test('friendly error text for every sendReply error', () => {
-    const codes = ['not-signed-in', 'no-permission', 'not-found', REPLY_EMPTY, REPLY_TOO_LONG, 'not-service-desk', 'reply-in-progress', 'try-again', 'unexpected', 'no-issue'];
+    const codes = [
+      'not-signed-in',
+      'no-permission',
+      'not-found',
+      REPLY_EMPTY,
+      REPLY_TOO_LONG,
+      'not-service-desk',
+      'reply-in-progress',
+      'reply-unclear',
+      'reply-not-prepared',
+      'reply-rejected',
+      SEND_UNKNOWN,
+      'try-again',
+      'unexpected',
+      'no-issue',
+    ];
     const texts = new Set();
     for (const code of codes) {
       const text = replyErrorText({ code });
@@ -470,14 +651,31 @@ describe('Send reply panel helpers', () => {
     assert.equal(texts.size, codes.length, 'each code has its own text');
     assert.match(replyErrorText({ code: 'not-signed-in' }), /signed in to send a reply/);
     assert.match(replyErrorText({ code: 'no-permission' }), /permission to add a public comment/);
-    assert.match(replyErrorText({ code: 'reply-in-progress' }), /Check the comments/);
+    assert.match(replyErrorText({ code: 'reply-in-progress' }), /Check the ticket's comments/);
+    assert.match(replyErrorText({ code: 'reply-unclear' }), /If the reply isn't in the comments, you can try again in about 2 minutes\.$/);
+    assert.doesNotMatch(replyErrorText({ code: 'reply-unclear' }), /not sent/);
+    // Storage, not Jira (review N1); no "try again" for a permanent 4xx (N2).
+    assert.equal(replyErrorText({ code: 'reply-not-prepared' }), "CareSignal couldn't prepare the reply. Try again in a moment.");
+    assert.doesNotMatch(replyErrorText({ code: 'reply-not-prepared' }), /Jira/);
+    assert.match(replyErrorText({ code: 'reply-rejected' }), /^Jira didn't accept this reply/);
+    assert.doesNotMatch(replyErrorText({ code: 'reply-rejected' }), /try again/i);
     // An unknown code, or none, still says the reply was not sent.
     assert.equal(replyErrorText({ code: 'something-new' }), replyErrorText({ code: 'unexpected' }));
     assert.match(replyErrorText(undefined), /reply was not sent/);
   });
 
   test('the notice after sending', () => {
-    assert.deepEqual(replyNotice({ ok: true, sentAt: AT }), { appearance: 'success', text: 'Reply sent to the customer.' });
+    // With the time, in the agent's locale (review N4).
+    assert.deepEqual(replyNotice({ ok: true, sentAt: '2026-11-03T14:32:00.000Z' }, 'en-GB'), {
+      appearance: 'success',
+      text: `Reply sent to the customer at ${formatTime('2026-11-03T14:32:00.000Z', 'en-GB')}.`,
+    });
+    assert.match(replyNotice({ ok: true, sentAt: AT }, 'en-GB').text, /^Reply sent to the customer at \d{2}:\d{2}\.$/);
+    assert.equal(formatTime('2026-11-03T14:32:00.000Z', 'en-GB').length, 5);
+    assert.match(formatTime('2026-11-03T14:32:00.000Z', 'en-US'), /[AP]M/);
+    // No time (or a bad one): the plain text.
+    assert.deepEqual(replyNotice({ ok: true }), { appearance: 'success', text: 'Reply sent to the customer.' });
+    assert.equal(replyNotice({ ok: true, sentAt: 'nonsense' }).text, REPLY_SENT_TEXT);
     assert.equal(REPLY_SENT_TEXT, 'Reply sent to the customer.');
     assert.deepEqual(replyNotice({ ok: true, duplicate: true }), { appearance: 'information', text: REPLY_ALREADY_SENT_TEXT });
     assert.equal(replyNotice({ ok: false, error: { code: 'no-permission' } }).appearance, 'error');

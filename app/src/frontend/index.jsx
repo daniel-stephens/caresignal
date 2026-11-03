@@ -68,6 +68,7 @@ import {
   sendReplyButton,
   replyDraftCheck,
   replyNotice,
+  SEND_UNKNOWN,
   SEND_REPLY_CONFIRM_LABEL,
   SEND_REPLY_CONFIRM_TITLE,
   SEND_REPLY_CONFIRM_TEXT,
@@ -96,12 +97,16 @@ const HEADER_STYLE = xcss({
 });
 
 // Call a resolver and always get { ok, ... } back, even if invoke rejects.
-const call = async (name, payload) => {
+// `failCode` is the code used when there is no usable answer: 'unexpected'
+// by default. sendReply passes SEND_UNKNOWN, because a failed invoke (a
+// network drop or a timeout) does not tell us whether the reply was posted
+// (PR #73 review S2).
+const call = async (name, payload, failCode = 'unexpected') => {
   try {
     const result = await invoke(name, payload);
-    return result && typeof result === 'object' ? result : { ok: false, error: { code: 'unexpected' } };
+    return result && typeof result === 'object' ? result : { ok: false, error: { code: failCode } };
   } catch {
-    return { ok: false, error: { code: 'unexpected' } };
+    return { ok: false, error: { code: failCode } };
   }
 };
 
@@ -452,7 +457,7 @@ const SendReplyControl = ({ view, draft, send, onStart, onCancel, onSend }) => {
         <TextArea aria-labelledby={SEND_PREVIEW_HEADING_ID} value={send.text} isReadOnly minimumRows={4} resize="vertical" />
         <Inline space="space.100" alignBlock="center">
           <LoadingButton
-            appearance={button.crisis ? 'default' : 'primary'}
+            appearance={button.confirmAppearance}
             isLoading={sending}
             isDisabled={sending}
             onClick={onSend}
@@ -495,7 +500,7 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
     sendingRef.current = true;
     const text = send.text;
     setSend({ step: 'sending', text, result: null });
-    const result = await call('sendReply', { text });
+    const result = await call('sendReply', { text }, SEND_UNKNOWN);
     sendingRef.current = false;
     if (!mounted.current) return;
     // Sent (or already sent): collapse the confirm and say so. An error
