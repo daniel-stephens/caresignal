@@ -553,8 +553,21 @@ describe('energy preset is byte-identical to the behaviour before #37', () => {
 
   // Issue #39: the new `outcome` field is left out of the byte comparison
   // and checked on its own below; see withoutOutcomeField.
+  // Issue #71: `nextStepGroups` is display only. It must hold exactly the
+  // flat `nextSteps`, each once, so it is left out of the byte comparison.
+  const checkGroups = (snapshot) => {
+    for (const entry of snapshot) {
+      for (const view of [entry.view, entry.comment.view]) {
+        if (!view || !Array.isArray(view.nextSteps)) continue;
+        const grouped = view.nextStepGroups.flatMap((g) => g.steps);
+        assert.deepEqual([...grouped].sort(), [...view.nextSteps].sort(), entry.id);
+      }
+    }
+  };
+
   const check = (snapshot) => {
     checkOutcomes(snapshot);
+    checkGroups(snapshot);
     const now = fixtureOf(withoutOutcomeField(snapshot));
     for (const [id, sample] of Object.entries(fixture.samples)) {
       assert.deepEqual(now.samples[id], sample, id);

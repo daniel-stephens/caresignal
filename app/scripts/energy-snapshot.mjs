@@ -231,6 +231,10 @@ const VIEW_FIELDS_39 = [
   'canDecide',
   'supportRevision',
 ];
+// Issue #71 added `nextStepGroups` to the panel view: the same `nextSteps`,
+// grouped by category for display. It is left out of the comparison too, and
+// test/settings.test.mjs checks that it holds exactly the `nextSteps`.
+const VIEW_FIELDS_71 = ['nextStepGroups'];
 const drop = (object, fields) => {
   if (object && typeof object === 'object') for (const field of fields) delete object[field];
 };
@@ -240,8 +244,8 @@ export const withoutOutcomeField = (snapshot) =>
     const copy = structuredClone(entry);
     drop(copy.issue.property, PROPERTY_FIELDS_39);
     drop(copy.comment.property, PROPERTY_FIELDS_39);
-    drop(copy.view, VIEW_FIELDS_39);
-    drop(copy.comment.view, VIEW_FIELDS_39);
+    drop(copy.view, [...VIEW_FIELDS_39, ...VIEW_FIELDS_71]);
+    drop(copy.comment.view, [...VIEW_FIELDS_39, ...VIEW_FIELDS_71]);
     return copy;
   });
 

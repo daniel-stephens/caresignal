@@ -26,6 +26,10 @@ import ForgeReconciler, {
   Select,
   Spinner,
   Stack,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   Toggle,
   User,
@@ -39,7 +43,6 @@ import {
   SAVE_TEXT,
   SAVED_TEXT,
   UNCHANGED_TEXT,
-  AUDIT_TITLE,
   AUDIT_EMPTY_TEXT,
   AUDIT_HELP,
   FALLBACK_TEXT,
@@ -52,9 +55,16 @@ import {
   formDefaults,
   settingsFromForm,
   auditRows,
+  SETTINGS_TABS,
+  settingsTabIndex,
+  defaultSettingsTab,
 } from './settingsView.js';
 import { formatDateTime } from './view.js';
-import { GetStarted } from './GetStarted.jsx';
+import { GetStarted, useGetStarted } from './GetStarted.jsx';
+import { Card } from './Card.jsx';
+
+// UI Kit Tabs need an id.
+const TABS_ID = 'caresignal-settings-tabs';
 
 // Call a resolver and always get { ok, ... } back, even if invoke rejects.
 const call = async (name, payload) => {
@@ -109,6 +119,8 @@ const SettingsForm = ({ data, onSaved }) => {
   };
 
   const presetField = register('preset');
+  // Each section keeps its heading and sits in its own Card (issue #71), with
+  // more room between the fields, so the form reads as five calm groups.
   return (
     <Form onSubmit={handleSubmit(save)}>
       <Stack space="space.300">
@@ -118,59 +130,69 @@ const SettingsForm = ({ data, onSaved }) => {
           </SectionMessage>
         ) : null}
 
-        <Stack space="space.100">
-          <Heading size="small">Industry</Heading>
-          <Stack space="space.050">
-            <Label labelFor={getFieldId('preset')}>{FIELD_TEXT.preset.label}</Label>
-            <Select
-              {...presetField}
-              inputId={getFieldId('preset')}
-              options={presetSelectOptions()}
-              onChange={(option) => {
-                setPreset(option && option.value);
-                return presetField.onChange(option);
-              }}
-            />
-            <HelperMessage>{FIELD_TEXT.preset.help}</HelperMessage>
-            {PRESET_REGISTER_TEXT[preset] ? <Text color="color.text.subtle">{PRESET_REGISTER_TEXT[preset]}</Text> : null}
+        <Card>
+          <Stack space="space.150">
+            <Heading size="small">Industry</Heading>
+            <Stack space="space.050">
+              <Label labelFor={getFieldId('preset')}>{FIELD_TEXT.preset.label}</Label>
+              <Select
+                {...presetField}
+                inputId={getFieldId('preset')}
+                options={presetSelectOptions()}
+                onChange={(option) => {
+                  setPreset(option && option.value);
+                  return presetField.onChange(option);
+                }}
+              />
+              <HelperMessage>{FIELD_TEXT.preset.help}</HelperMessage>
+              {PRESET_REGISTER_TEXT[preset] ? <Text color="color.text.subtle">{PRESET_REGISTER_TEXT[preset]}</Text> : null}
+            </Stack>
           </Stack>
-        </Stack>
+        </Card>
 
-        <Stack space="space.150">
-          <Heading size="small">Automatic actions on escalated tickets</Heading>
-          <ToggleField name="raisePriority" register={register} getFieldId={getFieldId} />
-          <Stack space="space.050">
-            <Label labelFor={getFieldId('targetPriority')}>{FIELD_TEXT.targetPriority.label}</Label>
-            <Select
-              {...register('targetPriority')}
-              inputId={getFieldId('targetPriority')}
-              options={priorityOptions(data.priorities, data.settings && data.settings.targetPriority)}
-            />
-            <HelperMessage>{FIELD_TEXT.targetPriority.help}</HelperMessage>
-            {data.priorities ? null : <Text color="color.text.subtle">{PRIORITIES_UNAVAILABLE_TEXT}</Text>}
+        <Card>
+          <Stack space="space.250">
+            <Heading size="small">Automatic actions on escalated tickets</Heading>
+            <ToggleField name="raisePriority" register={register} getFieldId={getFieldId} />
+            <Stack space="space.050">
+              <Label labelFor={getFieldId('targetPriority')}>{FIELD_TEXT.targetPriority.label}</Label>
+              <Select
+                {...register('targetPriority')}
+                inputId={getFieldId('targetPriority')}
+                options={priorityOptions(data.priorities, data.settings && data.settings.targetPriority)}
+              />
+              <HelperMessage>{FIELD_TEXT.targetPriority.help}</HelperMessage>
+              {data.priorities ? null : <Text color="color.text.subtle">{PRIORITIES_UNAVAILABLE_TEXT}</Text>}
+            </Stack>
+            <ToggleField name="addNote" register={register} getFieldId={getFieldId} />
           </Stack>
-          <ToggleField name="addNote" register={register} getFieldId={getFieldId} />
-        </Stack>
+        </Card>
 
-        <Stack space="space.150">
-          <Heading size="small">Checking</Heading>
-          <ToggleField name="aiCheck" register={register} getFieldId={getFieldId} />
-          <ToggleField name="monitorComments" register={register} getFieldId={getFieldId} />
-        </Stack>
-
-        <Stack space="space.150">
-          <Heading size="small">Agent panel</Heading>
-          <ToggleField name="showHistory" register={register} getFieldId={getFieldId} />
-        </Stack>
-
-        <Stack space="space.150">
-          <Heading size="small">Audit log</Heading>
-          <Stack space="space.050">
-            <Label labelFor={getFieldId('auditRetentionYears')}>{FIELD_TEXT.auditRetentionYears.label}</Label>
-            <Select {...register('auditRetentionYears')} inputId={getFieldId('auditRetentionYears')} options={retentionOptions()} />
-            <HelperMessage>{FIELD_TEXT.auditRetentionYears.help}</HelperMessage>
+        <Card>
+          <Stack space="space.250">
+            <Heading size="small">Checking</Heading>
+            <ToggleField name="aiCheck" register={register} getFieldId={getFieldId} />
+            <ToggleField name="monitorComments" register={register} getFieldId={getFieldId} />
           </Stack>
-        </Stack>
+        </Card>
+
+        <Card>
+          <Stack space="space.250">
+            <Heading size="small">Agent panel</Heading>
+            <ToggleField name="showHistory" register={register} getFieldId={getFieldId} />
+          </Stack>
+        </Card>
+
+        <Card>
+          <Stack space="space.250">
+            <Heading size="small">Audit log</Heading>
+            <Stack space="space.050">
+              <Label labelFor={getFieldId('auditRetentionYears')}>{FIELD_TEXT.auditRetentionYears.label}</Label>
+              <Select {...register('auditRetentionYears')} inputId={getFieldId('auditRetentionYears')} options={retentionOptions()} />
+              <HelperMessage>{FIELD_TEXT.auditRetentionYears.help}</HelperMessage>
+            </Stack>
+          </Stack>
+        </Card>
 
         <Box>
           {/* type="submit" sends the Form, which runs handleSubmit(save). */}
@@ -183,12 +205,12 @@ const SettingsForm = ({ data, onSaved }) => {
   );
 };
 
-// The change log: who, when, what.
+// The change log: who, when, what. On its own tab, named AUDIT_TITLE
+// ("Recent changes"), so it has no second heading.
 const AuditLog = ({ audit }) => {
   const rows = auditRows(audit);
   return (
-    <Stack space="space.100">
-      <Heading size="small">{AUDIT_TITLE}</Heading>
+    <Stack space="space.150">
       <Text color="color.text.subtle">{AUDIT_HELP}</Text>
       {rows.length === 0 ? (
         <Text>{AUDIT_EMPTY_TEXT}</Text>
@@ -221,6 +243,32 @@ const App = () => {
   const [notice, setNotice] = useState(null);
   // Changes on every load, so the form starts again from the saved values.
   const [formKey, setFormKey] = useState(0);
+  // The Get started checks (issue #56). They load in parallel with the
+  // settings and can take a few seconds (the AI check has a 5 second
+  // timeout), so nothing on the page waits for them.
+  const getStarted = useGetStarted();
+  // The selected tab's key (see SETTINGS_TABS). The tabs show at once, on
+  // Settings, with each tab showing its own spinner until its data is in.
+  const [tab, setTab] = useState('settings');
+  // True once the admin clicks a tab. Until then, the tab is chosen again
+  // when the checks arrive (defaultSettingsTab, issue #71); after that the
+  // page never moves them away from the tab they chose.
+  const [chosen, setChosen] = useState(false);
+  // True once the checks have picked the tab, so it is only picked once.
+  const [picked, setPicked] = useState(false);
+
+  useEffect(() => {
+    if (chosen || picked) return;
+    if (getStarted.data || getStarted.error) {
+      setPicked(true);
+      setTab(defaultSettingsTab(getStarted.data || null));
+    }
+  }, [chosen, picked, getStarted.data, getStarted.error]);
+
+  const chooseTab = (index) => {
+    setChosen(true);
+    setTab(SETTINGS_TABS[index] ? SETTINGS_TABS[index].key : 'start');
+  };
 
   const load = useCallback(async () => {
     const result = await call('getSettings');
@@ -254,58 +302,75 @@ const App = () => {
     }
   };
 
-  let body;
-  if (error) {
-    body = (
-      <SectionMessage appearance="error">
-        <Text>{settingsErrorText(error)}</Text>
-      </SectionMessage>
-    );
-  } else if (!data) {
-    body = <Spinner size="medium" label="Loading CareSignal settings" />;
-  } else {
-    body = (
-      <Stack space="space.400">
-        {data.source === 'fallback' ? (
-          <SectionMessage appearance="warning">
-            <Text>{FALLBACK_TEXT}</Text>
-          </SectionMessage>
-        ) : null}
-        {data.newer === true ? (
-          <SectionMessage appearance="warning">
-            <Text>{NEWER_TEXT}</Text>
-          </SectionMessage>
-        ) : null}
-        {notice ? (
-          <SectionMessage appearance={notice.appearance}>
-            <Text>{notice.text}</Text>
-          </SectionMessage>
-        ) : null}
-        {data.updatedAt ? (
-          <Text size="small" color="color.text.subtle">
-            Last saved {formatDateTime(data.updatedAt)}
-          </Text>
-        ) : null}
-        <SettingsForm key={formKey} data={data} onSaved={onSaved} />
-        <AuditLog audit={data.audit} />
-      </Stack>
-    );
-  }
+  // What getSettings gave back is shown on two tabs: the form on Settings,
+  // the change log on Recent changes. Both show the same error or spinner
+  // until it has loaded.
+  const pending = error ? (
+    <SectionMessage appearance="error">
+      <Text>{settingsErrorText(error)}</Text>
+    </SectionMessage>
+  ) : !data ? (
+    <Spinner size="medium" label="Loading CareSignal settings" />
+  ) : null;
+
+  const settingsTab = (
+    <Stack space="space.300">
+      <Text>{PAGE_INTRO}</Text>
+      {pending || (
+        <Stack space="space.300">
+          {data.source === 'fallback' ? (
+            <SectionMessage appearance="warning">
+              <Text>{FALLBACK_TEXT}</Text>
+            </SectionMessage>
+          ) : null}
+          {data.newer === true ? (
+            <SectionMessage appearance="warning">
+              <Text>{NEWER_TEXT}</Text>
+            </SectionMessage>
+          ) : null}
+          {notice ? (
+            <SectionMessage appearance={notice.appearance}>
+              <Text>{notice.text}</Text>
+            </SectionMessage>
+          ) : null}
+          {data.updatedAt ? (
+            <Text size="small" color="color.text.subtle">
+              Last saved {formatDateTime(data.updatedAt)}
+            </Text>
+          ) : null}
+          <SettingsForm key={formKey} data={data} onSaved={onSaved} />
+        </Stack>
+      )}
+    </Stack>
+  );
+
+  const changesTab = pending || <AuditLog audit={data.audit} />;
+
+  const panels = {
+    start: <GetStarted data={getStarted.data} error={getStarted.error} refreshing={getStarted.refreshing} onRefresh={getStarted.load} />,
+    settings: settingsTab,
+    changes: changesTab,
+  };
 
   // No page heading: Jira already shows the module title ("CareSignal
-  // settings", PAGE_TITLE) at the top of an admin page. The two sections
-  // have their own headings.
-  // "Get started" (issue #56) comes first: it loads on its own, so the
-  // settings form never waits for the health checks.
+  // settings", PAGE_TITLE) at the top of an admin page. Each tab names its
+  // part of the page. The tabs show straight away on Settings, so the form
+  // appears as soon as getSettings returns. When the Get started checks
+  // arrive they may move the page to Get started, but only if the admin has
+  // not clicked a tab yet.
   return (
-    <Stack space="space.500">
-      <GetStarted />
-      <Stack space="space.300">
-        <Heading size="medium">Settings</Heading>
-        <Text>{PAGE_INTRO}</Text>
-        {body}
-      </Stack>
-    </Stack>
+    <Tabs id={TABS_ID} selected={settingsTabIndex(tab)} onChange={chooseTab}>
+      <TabList>
+        {SETTINGS_TABS.map((t) => (
+          <Tab key={t.key}>{t.label}</Tab>
+        ))}
+      </TabList>
+      {SETTINGS_TABS.map((t) => (
+        <TabPanel key={t.key}>
+          <Box paddingBlockStart="space.300">{panels[t.key]}</Box>
+        </TabPanel>
+      ))}
+    </Tabs>
   );
 };
 

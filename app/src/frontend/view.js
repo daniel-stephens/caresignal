@@ -316,3 +316,159 @@ export const historyDisplay = (result, locale) => {
   if (items.length === 0) return null;
   return { items, seenBefore: history.seenBefore === true, more: history.more === true, shared: history.shared === true };
 };
+
+// ---------------------------------------------------------------------------
+// Panel layout (issue #71): a summary header at the top, each quote once, and
+// tabs for the reply, the next steps and the Priority Services Register.
+// ---------------------------------------------------------------------------
+
+const signalsOf = (view) => (Array.isArray(view && view.signals) ? view.signals : []);
+
+/**
+ * The status lozenge in the summary header. A ticket an agent marked as a
+ * support need is stored as "confirmed", but it is not resolved: the header
+ * says "Support need" in blue (SUPPORT_LOZENGE, the same as in the earlier
+ * flagged tickets list), never the green of "Confirmed" (issue #39). A dismissed ticket always says "Dismissed".
+ */
+export const headerStatusLozenge = (view) => {
+  if (view && view.outcome === 'support' && view.status !== 'dismissed') {
+    return SUPPORT_LOZENGE;
+  }
+  return reviewLozenge(view && view.status);
+};
+
+/**
+ * The signal categories at a glance, for the summary header:
+ *   [{ key, title, confidence, crisis, fromComment, raisedByComment }]
+ * with the same title, lozenges and "from a comment" tags as signalDisplay.
+ */
+export const signalGlance = (view) =>
+  signalsOf(view).map((signal, i) => {
+    const shown = signalDisplay(signal);
+    return {
+      key: `${(signal && signal.category) || 'signal'}-${i}`,
+      title: shown.title,
+      confidence: shown.confidence,
+      crisis: shown.crisis,
+      fromComment: shown.fromComment,
+      raisedByComment: shown.raisedByComment,
+    };
+  });
+
+/** The small "Checked … · priority raised · internal note added" line, or ''. */
+export const checkedLine = (view, locale) => {
+  const when = formatDateTime(view && view.detectedAt, locale);
+  if (!when) return '';
+  return `Checked ${when}${view.priorityRaised ? ' · priority raised' : ''}${view.noteAdded ? ' · internal note added' : ''}`;
+};
+
+// The heading over the quotes, under the summary header.
+export const EVIDENCE_TITLE = 'Why CareSignal flagged this';
+
+/**
+ * Why the ticket was flagged: each quote once, under the signals it backs.
+ * Several categories that quote the same words share one line, such as
+ * "Bereavement · Financial hardship" over one quote. Returns
+ *   [{ key, labels, quote, prefix, note, subtle }]
+ * where a quote line has `quote` (and `prefix` "Summary" or "From a comment"
+ * or null), and a note line (the blocked AI check text, or "No quoted text
+ * was stored") has `note` instead, with `subtle` for the "no quotes" line.
+ * Lines keep the order of the signals.
+ */
+export const evidenceDisplay = (view) => {
+  const lines = [];
+  const byQuote = new Map();
+  const addQuote = (title, quote, prefix) => {
+    const id = `${prefix || ''}|${quote}`;
+    const line = byQuote.get(id);
+    if (line) {
+      if (!line.labels.includes(title)) line.labels.push(title);
+      return;
+    }
+    const added = { key: `q-${lines.length}`, labels: [title], quote, prefix, note: null, subtle: false };
+    byQuote.set(id, added);
+    lines.push(added);
+  };
+  for (const signal of signalsOf(view)) {
+    const shown = signalDisplay(signal);
+    for (const quote of shown.evidence) addQuote(shown.title, quote, null);
+    for (const quote of shown.subjectEvidence) addQuote(shown.title, quote, shown.subjectPrefix);
+    for (const quote of shown.commentEvidence) addQuote(shown.title, quote, shown.commentPrefix);
+    for (const [note, subtle] of [
+      [shown.note, false],
+      [shown.emptyText, true],
+    ]) {
+      if (note) lines.push({ key: `n-${lines.length}`, labels: [shown.title], quote: null, prefix: null, note, subtle });
+    }
+  }
+  return lines;
+};
+
+// Headings for the next step groups that are not a category.
+export const STEPS_FIRST_TITLE = 'Do this first';
+export const STEPS_OTHER_TITLE = 'Other steps';
+
+/**
+ * The Next steps tab: [{ key, title, steps }]. Uses the grouped steps from
+ * the view (`nextStepGroups`, see groupNextSteps in
+ * ../detection/guidance.js), with each category's name as its title. A view
+ * without groups shows the flat list under no title, so nothing is lost.
+ */
+export const nextStepsDisplay = (view) => {
+  const flat = (Array.isArray(view && view.nextSteps) ? view.nextSteps : []).filter((s) => typeof s === 'string' && s);
+  const groups = Array.isArray(view && view.nextStepGroups) ? view.nextStepGroups : null;
+  if (!groups) return flat.length ? [{ key: 'all', title: null, steps: flat }] : [];
+  const nameOf = (category) => {
+    const signal = signalsOf(view).find((s) => s && s.category === category);
+    return (signal && signal.label) || category;
+  };
+  return groups
+    .filter((g) => g && Array.isArray(g.steps) && g.steps.length)
+    .map((g) => ({
+      key: g.key || g.category || 'group',
+      title: g.key === 'first' ? STEPS_FIRST_TITLE : g.category ? nameOf(g.category) : STEPS_OTHER_TITLE,
+      steps: g.steps,
+    }));
+};
+
+/**
+ * The PSR suggestions grouped by quote: [{ key, needs, why, prefix }], so
+ * two needs found in the same sentence (Oxygen concentrator and Oxygen use)
+ * share one quote. Built from psrDisplay, so a dismissed ticket has none.
+ */
+export const psrGroups = (view) => {
+  const groups = [];
+  const byQuote = new Map();
+  for (const item of psrDisplay(view)) {
+    const id = `${item.prefix || ''}|${item.why}`;
+    const group = byQuote.get(id);
+    if (group) {
+      if (!group.needs.includes(item.need)) group.needs.push(item.need);
+      continue;
+    }
+    const added = { key: item.key, needs: [item.need], why: item.why, prefix: item.prefix };
+    byQuote.set(id, added);
+    groups.push(added);
+  }
+  return groups;
+};
+
+// The tab labels under the summary header.
+export const TAB_REPLY = 'Reply';
+export const TAB_STEPS = 'Next steps';
+
+/**
+ * Which tabs the panel shows, in order: [{ key, label }]. Reply comes first,
+ * so it is the default. Each tab is shown only when it has something in it:
+ * the PSR tab only with PSR suggestions, and the Next steps tab also holds
+ * the FCA note for the financial services preset.
+ */
+export const panelTabs = (view) => {
+  const tabs = [];
+  if (view && view.reply) tabs.push({ key: 'reply', label: TAB_REPLY });
+  if (nextStepsDisplay(view).length || (view && view.registerNote && view.status !== 'dismissed')) {
+    tabs.push({ key: 'steps', label: TAB_STEPS });
+  }
+  if (psrDisplay(view).length) tabs.push({ key: 'psr', label: PSR_TITLE });
+  return tabs;
+};

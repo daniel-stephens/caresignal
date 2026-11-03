@@ -19,9 +19,14 @@ import ForgeReconciler, {
   Spinner,
   Stack,
   Strong,
+  Tab,
+  TabList,
+  TabPanel,
+  Tabs,
   Text,
   TextArea,
   User,
+  xcss,
 } from '@forge/react';
 import { invoke } from '@forge/bridge';
 import {
@@ -31,20 +36,24 @@ import {
   CHECKING_TEXT,
   CRISIS_TITLE,
   DECISION_HELP,
-  statusLozenge,
-  signalDisplay,
+  EVIDENCE_TITLE,
+  headerStatusLozenge,
+  signalGlance,
+  checkedLine,
+  evidenceDisplay,
+  nextStepsDisplay,
+  panelTabs,
   crisisBanner,
   formatDateTime,
   errorText,
   decisionText,
   panelBody,
   noticeFor,
-  PSR_TITLE,
   PSR_INTRO_TEXT,
   PSR_CONSENT_TEXT,
   PSR_COPY_TITLE,
   PSR_COPY_HELP,
-  psrDisplay,
+  psrGroups,
   FROM_COMMENT_TEXT,
   RAISED_BY_COMMENT_TEXT,
   HISTORY_TITLE,
@@ -64,6 +73,18 @@ import { AGENT_TITLE, AGENT_READ_ONLY_TEXT, agentPreferencesDisplay } from './pr
 const REPLY_HEADING_ID = 'caresignal-reply-heading';
 // The same for the "Copy PSR summary" heading and its text area.
 const PSR_SUMMARY_HEADING_ID = 'caresignal-psr-summary-heading';
+// UI Kit Tabs need an id.
+const TABS_ID = 'caresignal-panel-tabs';
+
+// The summary header at the top of a flagged ticket (issue #71): a light
+// border and rounded corners set it apart from the evidence and tabs below.
+// Only properties UI Kit's xcss allows (border colour, width, style, radius).
+const HEADER_STYLE = xcss({
+  borderColor: 'color.border',
+  borderWidth: 'border.width',
+  borderStyle: 'solid',
+  borderRadius: 'radius.medium',
+});
 
 // Call a resolver and always get { ok, ... } back, even if invoke rejects.
 const call = async (name, payload) => {
@@ -180,66 +201,72 @@ const Footer = () => (
   </Text>
 );
 
-// One signal. What to show comes from signalDisplay (./view.js), so a blocked
-// AI check is shown as "AI check blocked", never as a medical finding.
-const SignalItem = ({ signal }) => {
-  const shown = signalDisplay(signal);
+// One signal category in the summary header: its name and its lozenges. What
+// to show comes from signalGlance (./view.js), so a blocked AI check is shown
+// as "AI check blocked", never as a medical finding.
+const SignalChip = ({ item }) => (
+  <Inline space="space.050" alignBlock="center" shouldWrap>
+    <Strong>{item.title}</Strong>
+    {item.confidence ? <Lozenge appearance={item.confidence.appearance}>{item.confidence.text}</Lozenge> : null}
+    {item.crisis ? (
+      <Lozenge appearance="removed" isBold>
+        {CRISIS_TITLE}
+      </Lozenge>
+    ) : null}
+    {/* A later customer comment added this signal or its crisis flag
+        (issue #27), or only raised the confidence of a ticket signal. */}
+    {item.fromComment ? <Lozenge appearance="new">{FROM_COMMENT_TEXT}</Lozenge> : null}
+    {item.raisedByComment ? <Lozenge appearance="default">{RAISED_BY_COMMENT_TEXT}</Lozenge> : null}
+  </Inline>
+);
+
+// A quote, with "Summary: " or "From a comment: " in front when it did not
+// come from the ticket description.
+const Quote = ({ quote, prefix }) => (
+  <Text>
+    {prefix ? `${prefix}: ` : ''}
+    <Em>“{quote}”</Em>
+  </Text>
+);
+
+// Why the ticket was flagged: each quote once, under the categories it backs
+// (see evidenceDisplay in ./view.js).
+const EvidenceSection = ({ view }) => {
+  const lines = evidenceDisplay(view);
+  if (lines.length === 0) return null;
   return (
-    <Stack space="space.050">
-      <Inline space="space.100" alignBlock="center" shouldWrap>
-        <Strong>{shown.title}</Strong>
-        {shown.confidence ? <Lozenge appearance={shown.confidence.appearance}>{shown.confidence.text}</Lozenge> : null}
-        {shown.crisis ? <Lozenge appearance="removed" isBold>{CRISIS_TITLE}</Lozenge> : null}
-        {/* A later customer comment added this signal or its crisis flag
-            (issue #27), or only raised the confidence of a ticket signal. */}
-        {shown.fromComment ? <Lozenge appearance="new">{FROM_COMMENT_TEXT}</Lozenge> : null}
-        {shown.raisedByComment ? <Lozenge appearance="default">{RAISED_BY_COMMENT_TEXT}</Lozenge> : null}
-      </Inline>
-      {shown.evidence.map((quote, i) => (
-        <Text key={i}>
-          <Em>“{quote}”</Em>
-        </Text>
+    <Stack space="space.150">
+      <Heading size="xsmall">{EVIDENCE_TITLE}</Heading>
+      {lines.map((line) => (
+        <Stack key={line.key} space="space.025">
+          <Text size="small" weight="semibold" color="color.text.subtle">
+            {line.labels.join(' · ')}
+          </Text>
+          {line.quote ? <Quote quote={line.quote} prefix={line.prefix} /> : null}
+          {line.note ? <Text color={line.subtle ? 'color.text.subtle' : 'color.text'}>{line.note}</Text> : null}
+        </Stack>
       ))}
-      {/* A quote from the ticket summary, not the description. */}
-      {shown.subjectEvidence.map((quote, i) => (
-        <Text key={`subject-${i}`}>
-          {shown.subjectPrefix}: <Em>“{quote}”</Em>
-        </Text>
-      ))}
-      {/* A quote from a later customer comment. */}
-      {shown.commentEvidence.map((quote, i) => (
-        <Text key={`comment-${i}`}>
-          {shown.commentPrefix}: <Em>“{quote}”</Em>
-        </Text>
-      ))}
-      {shown.note ? <Text>{shown.note}</Text> : null}
-      {shown.emptyText ? <Text color="color.text.subtle">{shown.emptyText}</Text> : null}
     </Stack>
   );
 };
 
-// Priority Services Register suggestions (issue #25): each suggested need
-// with the quote behind it, the consent line, and a read-only text area with
-// a summary the agent can copy into their CRM. Nothing is shown when there
-// are no suggestions, or once the ticket is dismissed (see buildView).
+// Priority Services Register suggestions (issue #25), on their own tab: the
+// needs grouped by the quote behind them, the consent line, and a read-only
+// text area with a summary the agent can copy into their CRM. Nothing is
+// shown when there are no suggestions, or once the ticket is dismissed (see
+// buildView); the tab itself is then hidden too (see panelTabs).
 const PsrSection = ({ view }) => {
-  const items = psrDisplay(view);
-  if (items.length === 0) return null;
+  const groups = psrGroups(view);
+  if (groups.length === 0) return null;
   return (
-    <Stack space="space.100">
-      <Heading size="small">{PSR_TITLE}</Heading>
+    <Stack space="space.150">
       <Text color="color.text.subtle">{PSR_INTRO_TEXT}</Text>
-      {items.map((item) => (
-        <Stack key={item.key} space="space.050">
+      {groups.map((group) => (
+        <Stack key={group.key} space="space.025">
           <Text>
-            <Strong>{item.need}</Strong>
+            <Strong>{group.needs.join(' · ')}</Strong>
           </Text>
-          {item.why ? (
-            <Text>
-              {item.prefix ? `${item.prefix}: ` : ''}
-              <Em>“{item.why}”</Em>
-            </Text>
-          ) : null}
+          {group.why ? <Quote quote={group.why} prefix={group.prefix} /> : null}
         </Stack>
       ))}
       <SectionMessage appearance="information">
@@ -364,74 +391,21 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
     setReply(view.reply);
   }, [view.reply]);
 
-  const status = statusLozenge(view.status);
+  const status = headerStatusLozenge(view);
   const decidedLine = decisionText(view);
   const banner = crisisBanner(view);
+  const glance = signalGlance(view);
+  const checked = checkedLine(view);
+  const tabs = panelTabs(view);
+  const steps = nextStepsDisplay(view);
 
-  return (
-    <Stack space="space.200">
-      {banner ? (
-        <SectionMessage appearance="error" title={banner.title}>
-          <Stack space="space.100">
-            <Text>{banner.text}</Text>
-            {view.crisisStep ? (
-              <Text>
-                <Strong>First step: </Strong>
-                {view.crisisStep}
-              </Text>
-            ) : null}
-          </Stack>
-        </SectionMessage>
-      ) : null}
-
-      {/* Issue #39: a support need an agent marked. Never under a crisis
-          banner. */}
-      {!banner ? <SupportSection view={view} deciding={deciding} onMarkSupport={onMarkSupport} /> : null}
-
-      {notice}
-
-      <Inline space="space.100" alignBlock="center" shouldWrap>
-        <Strong>Status</Strong>
-        <Lozenge appearance={status.appearance}>{status.text}</Lozenge>
-      </Inline>
-      {decidedLine ? (
-        <Inline space="space.050" alignBlock="center" shouldWrap>
-          <Text color="color.text.subtle">{decidedLine}</Text>
-          {view.decidedBy ? <User accountId={view.decidedBy} /> : <Text>{view.decidedByFormer ? 'a former user' : 'an unknown user'}</Text>}
-        </Inline>
-      ) : null}
-      {view.detectedAt ? (
-        <Text size="small" color="color.text.subtle">
-          Checked {formatDateTime(view.detectedAt)}
-          {view.priorityRaised ? ' · priority raised' : ''}
-          {view.noteAdded ? ' · internal note added' : ''}
-        </Text>
-      ) : null}
-
-      <Stack space="space.150">
-        <Heading size="small">Signals</Heading>
-        {view.signals.map((signal) => (
-          <SignalItem key={signal.category} signal={signal} />
-        ))}
-      </Stack>
-
-      {view.nextSteps.length ? (
+  // What each tab shows. Built from panelTabs, so a tab with nothing in it
+  // (no PSR suggestions, or a dismissed ticket) is not shown at all.
+  const tabPanel = (key) => {
+    if (key === 'reply') {
+      return (
         <Stack space="space.100">
-          <Heading size="small">Suggested next steps</Heading>
-          <List type="ordered">
-            {view.nextSteps.map((step, i) => (
-              <ListItem key={i}>{step}</ListItem>
-            ))}
-          </List>
-        </Stack>
-      ) : null}
-
-      <PsrSection view={view} />
-      <RegisterNote view={view} />
-
-      {view.reply ? (
-        <Stack space="space.100">
-          <Heading size="small" id={REPLY_HEADING_ID}>
+          <Heading size="xsmall" id={REPLY_HEADING_ID}>
             Suggested reply
           </Heading>
           <TextArea
@@ -451,44 +425,144 @@ const SignalsView = ({ view, notice, deciding, onDecide, onMarkSupport }) => {
               </Button>
             </Box>
           ) : null}
+          {/* #40: Send reply button goes here (caresignal-19) */}
         </Stack>
+      );
+    }
+    if (key === 'steps') {
+      return (
+        <Stack space="space.200">
+          {steps.map((group) => (
+            <Stack key={group.key} space="space.050">
+              {group.title ? <Heading size="xsmall">{group.title}</Heading> : null}
+              <List type="unordered">
+                {group.steps.map((step) => (
+                  <ListItem key={step}>{step}</ListItem>
+                ))}
+              </List>
+            </Stack>
+          ))}
+          <RegisterNote view={view} />
+        </Stack>
+      );
+    }
+    return <PsrSection view={view} />;
+  };
+
+  return (
+    <Stack space="space.200">
+      {/* A crisis always comes first, above everything else. */}
+      {banner ? (
+        <SectionMessage appearance="error" title={banner.title}>
+          <Stack space="space.100">
+            <Text>{banner.text}</Text>
+            {view.crisisStep ? (
+              <Text>
+                <Strong>First step: </Strong>
+                {view.crisisStep}
+              </Text>
+            ) : null}
+          </Stack>
+        </SectionMessage>
       ) : null}
 
-      {/* On a marked ticket the decision is the mark: Confirm and Dismiss are
-          hidden, and "Move back to Priority Care" above undoes it (round 4,
-          N3). */}
-      {view.canDecide !== false ? (
-        <Stack space="space.100">
-          <Heading size="small">Your decision</Heading>
-          <Text color="color.text.subtle">{DECISION_HELP}</Text>
-          {/* An Inline keeps Confirm and Dismiss side by side. A ButtonGroup
-              inside this Stack spread the two buttons across the panel. */}
-          <Inline space="space.100" alignBlock="center">
-            <LoadingButton
-              appearance="primary"
-              isLoading={deciding === 'confirm'}
-              isDisabled={Boolean(deciding) || view.status === 'confirmed'}
-              onClick={() => onDecide('confirm')}
-            >
-              Confirm
-            </LoadingButton>
-            <LoadingButton
-              appearance="default"
-              isLoading={deciding === 'dismiss'}
-              isDisabled={Boolean(deciding) || view.status === 'dismissed'}
-              onClick={() => onDecide('dismiss')}
-            >
-              Dismiss
-            </LoadingButton>
+      {/* Issue #39: the note on a support need an agent marked. Never under
+          the crisis banner. */}
+      {!banner ? <SupportSection view={view} deciding={deciding} onMarkSupport={onMarkSupport} /> : null}
+
+      {notice}
+
+      {/* The summary header (issue #71): status, the categories at a glance,
+          and the decision, so the agent does not scroll to decide. */}
+      <Box padding="space.200" xcss={HEADER_STYLE}>
+        <Stack space="space.150">
+          <Inline space="space.100" alignBlock="center" shouldWrap>
+            <Strong>Status</Strong>
+            <Lozenge appearance={status.appearance}>{status.text}</Lozenge>
           </Inline>
-          {/* Issue #39: an agent can mark a Priority Care ticket as a
-              support need. A quiet secondary action, never under a crisis
-              banner (the server never sends canMarkSupport for a crisis
-              either, see buildView in ../resolvers/panel.js). */}
-          {view.canMarkSupport && !banner ? (
-            <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
+
+          <Inline space="space.200" rowSpace="space.100" alignBlock="center" shouldWrap>
+            {glance.map((item) => (
+              <SignalChip key={item.key} item={item} />
+            ))}
+          </Inline>
+
+          {/* On a marked ticket the decision is the mark: Confirm and Dismiss
+              are hidden, and "Move back to Priority Care" above undoes it
+              (round 4, N3). */}
+          {view.canDecide !== false ? (
+            <Stack space="space.075">
+              {/* An Inline keeps Confirm and Dismiss side by side. A
+                  ButtonGroup inside a Stack spread the two buttons across the
+                  panel. */}
+              <Inline space="space.100" alignBlock="center" shouldWrap>
+                <LoadingButton
+                  appearance="primary"
+                  isLoading={deciding === 'confirm'}
+                  isDisabled={Boolean(deciding) || view.status === 'confirmed'}
+                  onClick={() => onDecide('confirm')}
+                >
+                  Confirm
+                </LoadingButton>
+                <LoadingButton
+                  appearance="default"
+                  isLoading={deciding === 'dismiss'}
+                  isDisabled={Boolean(deciding) || view.status === 'dismissed'}
+                  onClick={() => onDecide('dismiss')}
+                >
+                  Dismiss
+                </LoadingButton>
+              </Inline>
+              <Text size="small" color="color.text.subtle">
+                {DECISION_HELP}
+              </Text>
+              {/* A quiet secondary action: mark a Priority Care ticket as a
+                  support need (issue #39). Never on crisis or abuse. */}
+              {view.canMarkSupport && !banner ? (
+                <MarkSupportControl view={view} deciding={deciding} onMarkSupport={onMarkSupport} />
+              ) : null}
+            </Stack>
+          ) : null}
+
+          {decidedLine ? (
+            <Inline space="space.050" alignBlock="center" shouldWrap>
+              <Text size="small" color="color.text.subtle">
+                {decidedLine}
+              </Text>
+              {view.decidedBy ? (
+                <User accountId={view.decidedBy} />
+              ) : (
+                <Text size="small">{view.decidedByFormer ? 'a former user' : 'an unknown user'}</Text>
+              )}
+            </Inline>
+          ) : null}
+          {checked ? (
+            <Text size="small" color="color.text.subtle">
+              {checked}
+            </Text>
           ) : null}
         </Stack>
+      </Box>
+
+      <EvidenceSection view={view} />
+
+      {/* Reply first, so it is the default tab. The key changes when a tab
+          comes or goes (for example the PSR tab after Dismiss), so the tabs
+          start again on Reply instead of pointing at a missing tab. The
+          reply draft lives in this component, so it is kept. */}
+      {tabs.length ? (
+        <Tabs id={TABS_ID} key={tabs.map((t) => t.key).join('-')}>
+          <TabList>
+            {tabs.map((t) => (
+              <Tab key={t.key}>{t.label}</Tab>
+            ))}
+          </TabList>
+          {tabs.map((t) => (
+            <TabPanel key={t.key}>
+              <Box paddingBlockStart="space.200">{tabPanel(t.key)}</Box>
+            </TabPanel>
+          ))}
+        </Tabs>
       ) : null}
     </Stack>
   );
