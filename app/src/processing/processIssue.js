@@ -93,14 +93,17 @@ export const PROPERTY_VERSION = 3;
  * `supportMarked: "true"` (or `true`, as the round 4 build stored it), and no
  * crisis. A "support" written by an earlier
  * build of PR #52 (no `supportMarked`) does not count: CareSignal never
- * lowers urgency automatically.
+ * lowers urgency automatically. A ticket with any abuse signal, at any
+ * confidence, is never read as marked either (PR #52 review round 6, S2):
+ * marking refuses it, and a comment that adds one re-opens the ticket.
  */
 export const isMarkedSupport = (property) =>
   Boolean(property) &&
   property.outcome === 'support' &&
   isTrue(property.supportMarked) &&
   property.crisis !== 'true' &&
-  !hasCrisis(property.signals);
+  !hasCrisis(property.signals) &&
+  !(Array.isArray(property.signals) && property.signals.some((s) => s && s.category === 'abuse'));
 
 /**
  * The outcome of a stored property: "support" only when an agent marked it

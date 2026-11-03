@@ -72,6 +72,15 @@
 // then shortens it further, like a long ticket, see truncateTicket in
 // ../detection/llm.js). A comment is checked once: an edited comment fires
 // the same event, but its id is already recorded, so it is not checked again.
+// One exception (PR #52 review round 6, N2): on a ticket an agent marked as
+// a support need, an edited comment whose id is only in `quietComments` and
+// whose text is no longer calm (see calmText) is checked again, so "Thanks"
+// edited to say more re-opens the ticket. A comment that already has a
+// record is never checked again; an edit that adds a signal to a ticket
+// that is not marked is not checked again either, exactly as before #39.
+// A comment with an attachment (a photo or a file that adfToText drops,
+// see hasUnreadContent in ./adf.js) is never calm, and on a marked ticket a
+// photo with no text is checked instead of skipped as empty (round 6, S1).
 //
 // Concurrency and idempotency
 // ---------------------------
@@ -134,7 +143,7 @@ import {
   shouldReopen,
 } from '../detection/commentMerge.js';
 import { MODERATED_REASON, isModerated } from '../shared/status.js';
-import { adfToText } from './adf.js';
+import { adfToText, hasUnreadContent } from './adf.js';
 import { commentEvents, actionEvents, noAudit } from '../audit/events.js';
 import {
   GET,
@@ -434,7 +443,11 @@ export const mergeCommentIntoProperty = (current, { commentId, signals, at, toke
   // Re-open a ticket an agent marked as a support need (see the status
   // rules above). Any other comment leaves the human mark alone: outcome
   // "support" and not escalated.
-  const supportReopened = marked && newInformation;
+  // Round 6 (S2): a marked ticket never keeps an abuse signal. Marking
+  // refuses a ticket with any abuse signal (canMarkSupport in
+  // ../resolvers/panel.js), so one that arrives later, at any confidence
+  // and even from a calm comment, re-opens the ticket like a crisis does.
+  const supportReopened = marked && (newInformation || merged.signals.some((s) => s && s.category === 'abuse'));
   const keepMark = marked && !supportReopened;
   const reopened = (current.status === 'dismissed' && shouldReopen(merged.changes)) || supportReopened;
   const escalate =
@@ -672,19 +685,43 @@ export const processComment = async (issueId, commentId, options = {}) => {
   const text = commentText(comment.body).slice(0, MAX_COMMENT_CHARS);
   if (isOwnNote(text, comment.author)) return { outcome: 'skipped', reason: 'own-note', errors: [] };
   if (!isCustomerSide(comment.author, fields.reporter)) return { outcome: 'skipped', reason: 'not-customer', errors: [] };
-  if (text.trim() === '') return { outcome: 'skipped', reason: 'empty', errors: [] };
+  // A photo, a file or anything else adfToText cannot read (PR #52 review
+  // round 6, S1). It only matters on a ticket an agent marked as a support
+  // need, see `calm` and `blank` below.
+  const unread = hasUnreadContent(comment.body);
+  const blank = text.trim() === '';
+  // No text and nothing hidden: skipped at once, exactly as before #39.
+  if (blank && !unread) return { outcome: 'skipped', reason: 'empty', errors: [] };
   // Is the comment only a short thank-you (issue #39, see
   // bringsNewInformation)? The reporter's name words let their own sign-off
-  // pass. Worked out once and passed to every merge below.
+  // pass. Worked out once and passed to every merge below. A comment with an
+  // attachment is never calm: "Thanks." plus a photo of a final-warning
+  // letter is more than a thank-you, and only a person can read the photo.
   const names = reporterNames(fields.reporter);
-  const calm = calmText(text, names);
+  const calm = !unread && calmText(text, names);
+  // Round 6 (N2): Jira sends the same event when a comment is edited. A
+  // comment whose id is in `quietComments` was checked and found nothing,
+  // so it is skipped as already checked, exactly as before #39, with one
+  // exception: on a ticket an agent marked as a support need, a comment
+  // that is not calm now (the customer edited "Thanks" to say more) is
+  // checked again, so it re-opens the ticket.
+  const reopensSupport = (p) => isMarkedSupport(p) && !calm;
+  const seenQuiet = (p) => isQuiet(p, id) && !reopensSupport(p);
 
   // 3. A quick look at the property, so a repeat delivery or a full ticket
   //    costs no detection call. The merge below checks again.
   const early = await readProperty(requestJira, issueId);
+  // A comment with no text but a photo or file (S1): only a ticket an agent
+  // marked as a support need goes on, so the photo re-opens it (and a retry
+  // of a run that already stored its record). On every other ticket it is
+  // skipped as empty, exactly as before #39, at the cost of one property
+  // read.
+  if (blank && !(early && (isMarkedSupport(early) || recordFor(early, id)))) {
+    return { outcome: 'skipped', reason: 'empty', errors: [] };
+  }
   if (!early) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
   const earlyRecord = recordFor(early, id);
-  if ((earlyRecord && !needsActions(early, earlyRecord, settings)) || (!earlyRecord && isQuiet(early, id))) {
+  if ((earlyRecord && !needsActions(early, earlyRecord, settings)) || (!earlyRecord && seenQuiet(early))) {
     // Write this comment's audit events again (issue #55): if the first
     // delivery's audit write failed, this is the only chance. Same ids, so
     // a duplicate changes nothing.
@@ -710,7 +747,10 @@ export const processComment = async (issueId, commentId, options = {}) => {
       const timeoutMs = llmTimeBudget(startedMs, clock(), base.timeoutMs ?? DEFAULT_TIMEOUT_MS, commentReserveMs(settleMs));
       if (timeoutMs > 0) llmOption = { ...base, timeoutMs };
     }
-    detection = await detect(text, { llm: llmOption, log: logger });
+    // A photo or file with no text (S1, only on a marked ticket, see above)
+    // has nothing to detect: no LLM call, no signals; it goes on to re-open
+    // the ticket (5a, 5b).
+    detection = blank ? { signals: [] } : await detect(text, { llm: llmOption, log: logger });
     // Comment monitoring off (see crisisOnly above): only a crisis goes on.
     if (crisisOnly && !hasCrisis(detection.signals)) return { outcome: 'skipped', reason: 'comments-off', errors: [] };
   }
@@ -739,12 +779,11 @@ export const processComment = async (issueId, commentId, options = {}) => {
   if (ownSignals && ownSignals.length === 0) {
     const current = await readProperty(requestJira, issueId);
     if (!current) return { outcome: 'deferred', reason: 'not-checked', errors: [] };
-    if (recordFor(current, id) || isQuiet(current, id)) {
+    if (recordFor(current, id) || seenQuiet(current)) {
       return { outcome: 'skipped', reason: 'already-checked', property: current, errors: [] };
     }
     quietCurrent = current;
   }
-  const reopensSupport = (p) => isMarkedSupport(p) && !calm;
   if (quietCurrent !== null && !reopensSupport(quietCurrent)) {
     const current = quietCurrent;
     // Over the cap (round 4, B3; only a marked or escalated ticket gets
@@ -763,7 +802,7 @@ export const processComment = async (issueId, commentId, options = {}) => {
         settleMs,
         mutate: (latest) => {
           if (!latest) return { done: { outcome: 'deferred', reason: 'not-checked', errors: [] } };
-          if (recordFor(latest, id) || isQuiet(latest, id)) {
+          if (recordFor(latest, id) || seenQuiet(latest)) {
             return { done: { outcome: 'skipped', reason: 'already-checked', property: latest, errors: [] } };
           }
           // Marked since the first read: this comment re-opens it (5b).
