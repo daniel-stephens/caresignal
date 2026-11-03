@@ -32,8 +32,13 @@ const APOSTROPHES = /['‘’‚‛′ʼ`´]/g;
 // apostrophes ("thats") and single spaces.
 const THANKS = '(?:thanks|thank you|thankyou|many thanks|cheers|ta|thx|ty)';
 const MORE = '(?: (?:so|very) much| a lot| again)*';
+// What we are thanked for. Never "everything", nor any other phrase that can
+// read as a farewell ("thank you for everything", "for all you've done",
+// "over the years", "goodbye", "take care of yourselves"): saying goodbye is
+// a recognised warning sign, so such a comment is not calm and re-opens a
+// marked ticket (PR #52 review round 6, S3).
 const THANKS_FOR =
-  '(?: for (?:your help|the help|all your help|all the help|helping|that|this|everything|the update|letting me know|getting back to me|sorting (?:that|this|it|everything)(?: out)?))?';
+  '(?: for (?:your help|the help|all your help|all the help|helping|that|this|the update|letting me know|getting back to me|sorting (?:that|this|it)(?: out)?))?';
 const ACK =
   '(?:ok|okay|ok then|okay then|great|lovely|perfect|brilliant|wonderful|fantastic|excellent|noted|received|got it|understood|all good|sounds good|that sounds good|(?:that is|thats) (?:fine|great|lovely|perfect|brilliant|wonderful|all)|much appreciated|appreciated|will do|no problem)';
 const GREETING = '(?:hi|hello|hiya|hey|good (?:morning|afternoon|evening))';
