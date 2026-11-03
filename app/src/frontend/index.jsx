@@ -347,6 +347,12 @@ const DecisionControls = ({ view, deciding, onDecide, onMarkSupport, showMark })
       mounted.current = false;
     };
   }, []);
+  // When Mark is no longer offered (for example after a mark or a crisis),
+  // close the inline confirm, so it never reopens by itself if Mark comes
+  // back later.
+  useEffect(() => {
+    if (!showMark) setConfirming(false);
+  }, [showMark]);
   const busy = Boolean(deciding);
   return (
     <Stack space="space.075">

@@ -39,7 +39,15 @@ describe('report: an empty median tile says why', () => {
 
   test('a figure that could not be worked out: the usual reason', () => {
     assert.equal(medianNote({ median: MISSING, responded: MISSING }), FAILED_REASON);
+  });
+
+  test('no response row at all (the flagged tickets could not be read): the usual reason', () => {
     assert.equal(medianNote(null), FAILED_REASON);
+    assert.equal(medianNote(undefined), FAILED_REASON);
+    const display = { identified: { tiles: [] }, response: { rows: [] }, review: { items: [] }, actions: { items: [] } };
+    const median = overviewTiles(display, null, null).find((t) => t.key === 'median');
+    assert.equal(median.value, MISSING);
+    assert.equal(median.note, FAILED_REASON);
   });
 
   test('every tile has a note field; only the median tile can set it', () => {

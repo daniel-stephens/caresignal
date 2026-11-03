@@ -99,6 +99,7 @@ import {
 import { summaryCsv, ticketsCsv, csvFileName } from './reportCsv.js';
 import {
   CATEGORY_PALETTE,
+  NO_REPLY_TIMES_TEXT,
   overviewTiles,
   categoryChartData,
   responseChartData,
@@ -236,7 +237,9 @@ const Covers = ({ children }) => (
 // A heading with its small "what this covers" line under it.
 const SectionHead = ({ title, covers }) => (
   <Stack space="space.050">
-    <Heading size="small">{title}</Heading>
+    <Heading size="small" as="h2">
+      {title}
+    </Heading>
     {covers ? <Covers>{covers}</Covers> : null}
   </Stack>
 );
@@ -343,7 +346,7 @@ const Overview = ({ result, display, baseline }) => {
           empty={
             response
               ? 'Every time to first reply is 48 hours or more, so they are listed below instead of charted.'
-              : 'No reply times to compare, so there is no time-to-first-reply chart.'
+              : `${NO_REPLY_TIMES_TEXT}, so there is no time-to-first-reply chart.`
           }
         >
           <BarChart
@@ -608,14 +611,19 @@ const ReviewActions = ({ display }) => (
 const ConsumerDuty = ({ display }) => (
   <Stack space="space.300">
     <Stack space="space.150">
-      <Heading size="small">How this supports the Consumer Duty</Heading>
+      {/* Heading levels: h2 for a tab's sections, h3 for cards inside one. */}
+      <Heading size="small" as="h2">
+        How this supports the Consumer Duty
+      </Heading>
       <SectionMessage appearance="information">
         <Text>{NOT_COMPLIANCE_TEXT}</Text>
       </SectionMessage>
       {display.duty.map((p) => (
         <Card key={p.title} padding="space.200">
           <Stack space="space.075">
-            <Heading size="xsmall">{p.title}</Heading>
+            <Heading size="xsmall" as="h3">
+              {p.title}
+            </Heading>
             <Text>{p.text}</Text>
           </Stack>
         </Card>
@@ -624,7 +632,9 @@ const ConsumerDuty = ({ display }) => (
 
     <Card padding="space.200" subdued>
       <Stack space="space.100">
-        <Heading size="xsmall">About this data</Heading>
+        <Heading size="xsmall" as="h3">
+          About this data
+        </Heading>
         <List type="unordered">
           {display.about.map((line) => (
             <ListItem key={line}>{line}</ListItem>
